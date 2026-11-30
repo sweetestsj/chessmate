@@ -1,0 +1,8 @@
+[
+{"name":"status:ready","color":"0E8A16","description":"Ready for work"},
+{"name":"in-progress","color":"FBCA04","description":"Currently in-progress"},
+{"name":"in-review","color":"5319E7","description":"PR open"},
+{"name":"done","color":"BFD4F2","description":"Completed"},
+{"name":"feature","color":"1D76DB","description":"New feature request"},
+{"name":"bug","color":"D93F0B","description":"Defect found"}
+]
