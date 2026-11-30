@@ -24,3 +24,13 @@ Invoke a role as a subagent with its prompt file plus an issue number, e.g.
 - Work on a feature branch, open a PR; never push to `main`.
 - Small PRs, tests included, `npm test` must pass.
 - Don't merge or close issues unless your role says so.
+
+## Human gate (required)
+Nothing reaches `main` without the owner (sweetestsj). Flow per issue:
+1. Dev implements on branch `issue-<n>-<slug>` with tests, comments summary, labels `in-review` (no PR yet).
+2. Reviewer reviews the branch diff and QA runs/extends tests; each posts an explicit `APPROVE` or `CHANGES` comment on the issue.
+3. Dev addresses CHANGES; loop until both approve.
+4. Only after both APPROVE, the Orchestrator opens the PR for the owner with links to both approvals. The owner merges. Agents never merge.
+
+## Fair play
+Rated-game use shows a warning only (no auto-disable).

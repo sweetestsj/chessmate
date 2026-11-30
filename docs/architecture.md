@@ -18,7 +18,7 @@ chess.com page --(content script)--> board.js: DOM -> FEN
 - M1: reliable board->FEN parsing incl. side to move, castling, flipped board
 - M2: Stockfish WASM integration, detect "my turn", best-move arrow overlay
 - M3: LLM rationale panel (brief, concise, beginner friendly)
-- M4: learning-mode toggle, settings, polish
+- M4: fair-play warning, settings, polish
 
 ## DOM notes
 chess.com renders pieces as children of `wc-chess-board` / `chess-board` with classes like
@@ -26,4 +26,4 @@ chess.com renders pieces as children of `wc-chess-board` / `chess-board` with cl
 Screenshots of reference states belong in `docs/fixtures/`.
 
 ## Fair-play
-Learning mode (default ON) disables suggestions unless the game is vs a bot or unrated.
+Decision: show a visible warning that engine help in rated games violates chess.com fair-play policy. No auto-disable.
