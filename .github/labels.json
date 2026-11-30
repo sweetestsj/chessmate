@@ -1,8 +1,52 @@
 [
-{"name":"status:ready","color":"0E8A16","description":"Ready for work"},
-{"name":"in-progress","color":"FBCA04","description":"Currently in-progress"},
-{"name":"in-review","color":"5319E7","description":"PR open"},
-{"name":"done","color":"BFD4F2","description":"Completed"},
-{"name":"feature","color":"1D76DB","description":"New feature request"},
-{"name":"bug","color":"D93F0B","description":"Defect found"}
+ {
+  "name": "status:ready",
+  "color": "0E8A16",
+  "description": "Ready for work"
+ },
+ {
+  "name": "in-progress",
+  "color": "FBCA04",
+  "description": "Currently in-progress"
+ },
+ {
+  "name": "in-review",
+  "color": "5319E7",
+  "description": "PR open"
+ },
+ {
+  "name": "done",
+  "color": "BFD4F2",
+  "description": "Completed"
+ },
+ {
+  "name": "feature",
+  "color": "1D76DB",
+  "description": "New feature request"
+ },
+ {
+  "name": "bug",
+  "color": "D93F0B",
+  "description": "Defect found"
+ },
+ {
+  "name": "reviewer:approved",
+  "color": "0E8A16",
+  "description": "Reviewer agent approved this PR"
+ },
+ {
+  "name": "reviewer:changes",
+  "color": "D93F0B",
+  "description": "Reviewer agent requested changes"
+ },
+ {
+  "name": "qa:approved",
+  "color": "0E8A16",
+  "description": "QA agent approved this PR"
+ },
+ {
+  "name": "qa:changes",
+  "color": "D93F0B",
+  "description": "QA agent requested changes"
+ }
 ]

@@ -30,7 +30,8 @@ Nothing reaches `main` without the owner (sweetestsj). Flow per issue:
 1. Dev implements on branch `issue-<n>-<slug>` with tests, comments summary, labels `in-review` (no PR yet).
 2. Reviewer reviews the branch diff and QA runs/extends tests; each posts an explicit `APPROVE` or `CHANGES` comment on the issue.
 3. Dev addresses CHANGES; loop until both approve.
-4. Only after both APPROVE, the Orchestrator opens the PR for the owner with links to both approvals. The owner merges. Agents never merge.
+4. Verdicts are visible on the PR: once the PR exists, Reviewer and QA each (a) post their verdict + comments on the PR, and (b) set exactly one of their labels on it: `reviewer:approved` / `reviewer:changes`, `qa:approved` / `qa:changes` (remove the opposite label). Re-review after fixes replaces the label. A PR is mergeable by the owner only with both `*:approved` labels.
+5. Only after both APPROVE, the Orchestrator opens the PR for the owner with links to both approvals. The owner merges. Agents never merge.
 
 ## Fair play
 Rated-game use shows a warning only (no auto-disable).
