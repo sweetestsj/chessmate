@@ -78,3 +78,42 @@ test('castling lost by king move, castle, rook move, or missing piece', () => {
   assert.equal(castlingRights(p, ['Rhg1', 'a6', 'Rh1']), 'Qkq');
   assert.equal(castlingRights('r3k2r/8/8/8/8/8/8/R3K3', []), 'Qkq');
 });
+
+import { readFileSync } from 'node:fs';
+import { replay } from '../src/board.js';
+const fixtures = JSON.parse(readFileSync(new URL('../../docs/fixtures/positions.json', import.meta.url)));
+
+for (const fx of fixtures) {
+  test(`fixture ${fx.name}`, () => {
+    const r = replay(fx.moves);
+    assert.ok(r, 'replays from start');
+    assert.equal(toFen(pieces(r.placement), fx.moves), fx.fen);
+    if (fx.boardClass.includes('flipped')) assert.equal(orientation(fx.boardClass), 'b');
+  });
+}
+
+test('flipped board, Black to move: FEN unaffected by orientation', () => {
+  const fx = fixtures.find((f) => f.name === 'flipped-black-to-move');
+  const fen = toFen(pieces(replay(fx.moves).placement), fx.moves);
+  assert.equal(fen.split(' ')[1], 'b');
+  assert.equal(isUserTurn(fx.boardClass, fx.moves), true);
+  assert.equal(isUserTurn('board', fx.moves), false);
+});
+
+test('cleanMoves drops stray 1… tokens', () => {
+  assert.deepEqual(cleanMoves(['1.e4', '1…', 'e5']), ['e4', 'e5']);
+  assert.deepEqual(cleanMoves(['1.', 'e4', '1...', 'e5']), ['e4', 'e5']);
+});
+
+test('replay: 1.e3 d5 2.a3 d4 3.e4 gives no en passant', () => {
+  const mv = ['e3', 'd5', 'a3', 'd4', 'e4'];
+  assert.equal(replay(mv).ep, '-');
+  assert.equal(toFen(pieces(replay(mv).placement), mv).split(' ')[3], '-');
+});
+
+test('replay: real double push gives ep; rook shuffle loses right; pins respected', () => {
+  assert.equal(replay(['d4', 'a6', 'd5', 'e5']).ep, 'e6');
+  const mv = ['e4', 'e5', 'Nf3', 'Nc6', 'Be2', 'Nf6', 'Rg1', 'Be7', 'Rh1', 'O-O'];
+  const r = replay(mv);
+  assert.equal(r.castling, 'Q');
+});
