@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createTurnController, watchBoard, readState, moveText } from '../src/turn.js';
+
+function harness(over = {}) {
+  const timers = [];
+  const log = [];
+  let state = { userTurn: true, fen: 'F1' };
+  const calls = [];
+  const c = createTurnController({
+    getState: () => state,
+    analyze: async (fen) => { calls.push(fen); return { best: { from: 'e2', to: 'e4' }, fen }; },
+    onArrow: (b, r, fen) => log.push(['arrow', fen]),
+    onClear: () => log.push(['clear']),
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: (id) => { timers[id - 1] = null; },
+    ...over,
+  });
+  const flush = async () => { for (const t of timers.splice(0)) if (t) await t(); };
+  return { c, log, calls, flush, set: (s) => { state = s; } };
+}
+
+test('debounces, analyzes once, dedupes same FEN', async () => {
+  const h = harness();
+  h.c.notify(); h.c.notify(); h.c.notify();
+  await h.flush();
+  assert.deepEqual(h.calls, ['F1']);
+  assert.deepEqual(h.log.filter((l) => l[0] === 'arrow'), [['arrow', 'F1']]);
+  h.c.notify(); await h.flush();
+  assert.equal(h.calls.length, 1);
+});
+test('new FEN clears arrow and re-analyzes; debounce collapses rapid changes', async () => {
+  const h = harness();
+  h.c.notify(); await h.flush();
+  h.set({ userTurn: true, fen: 'F2' }); h.c.notify();
+  h.set({ userTurn: true, fen: 'F3' }); h.c.notify();
+  await h.flush();
+  assert.deepEqual(h.calls, ['F1', 'F3']);
+});
+test('not user turn clears and skips analysis', async () => {
+  const h = harness();
+  h.set({ userTurn: false, fen: 'X' });
+  h.c.notify(); await h.flush();
+  assert.equal(h.calls.length, 0);
+  assert.ok(h.log.some((l) => l[0] === 'clear'));
+});
+test('turn lost while pending cancels; stale result discarded', async () => {
+  const h = harness();
+  h.c.notify();
+  h.set({ userTurn: false, fen: 'F1' });
+  h.c.notify(); await h.flush();
+  assert.equal(h.calls.length, 0);
+  // stale: analysis in flight when position changes
+  let release;
+  const h2 = harness({ analyze: (fen) => new Promise((r) => { release = () => r({ best: { from: 'a2', to: 'a3' } }); }) });
+  h2.c.notify();
+  const p = h2.flush();
+  h2.set({ userTurn: false, fen: 'F1' }); h2.c.notify();
+  release(); await p;
+  assert.equal(h2.log.filter((l) => l[0] === 'arrow').length, 0);
+});
+test('analysis error resets so same FEN retries', async () => {
+  let n = 0, errs = 0;
+  const h = harness({ analyze: async () => { if (n++ === 0) throw new Error('boom'); return { best: { from: 'e2', to: 'e4' } }; }, onError: () => errs++ });
+  h.c.notify(); await h.flush();
+  assert.equal(errs, 1);
+  h.c.notify(); await h.flush();
+  assert.equal(n, 2);
+});
+
+// --- DOM wiring with fakes ---
+function node(text, fig) {
+  return { textContent: text, contains: () => false, querySelector: () => (fig ? { getAttribute: () => fig } : null) };
+}
+const START = ['wr1', 'wn', 'wb', 'wq', 'wk', 'wb', 'wn', 'wr'];
+test('moveText prepends figurine letter', () => {
+  assert.equal(moveText(node('f3', 'N')), 'Nf3');
+  assert.equal(moveText(node(' e4 ')), 'e4');
+});
+test('readState builds FEN, turn and flipped orientation', () => {
+  const pieces = [];
+  const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
+  back.forEach((p, i) => { pieces.push({ className: `piece w${p} square-${i + 1}1` }, { className: `piece b${p} square-${i + 1}8` }); });
+  for (let i = 1; i <= 8; i++) pieces.push({ className: `piece wp square-${i}2` }, { className: `piece bp square-${i}7` });
+  const board = { className: 'board', querySelectorAll: () => pieces };
+  const doc = { querySelectorAll: () => [node('e4')] };
+  const s = readState(board, doc);
+  assert.equal(s.moves.length, 1);
+  assert.equal(s.userTurn, false); // white to... black to move, board bottom is white
+  board.className = 'board flipped';
+  assert.equal(readState(board, doc).userTurn, true);
+  assert.match(s.fen, /^rnbqkbnr\/pppppppp\/8\/8\/8\/8\/PPPPPPPP\/RNBQKBNR b /);
+});
+test('watchBoard handles board replacement', () => {
+  let cb; let found = null;
+  class Obs { constructor(f) { cb = f; } observe() {} disconnect() {} }
+  const doc = { documentElement: {}, querySelector: () => found };
+  const ev = [];
+  const b1 = { id: 1 }, b2 = { id: 2 };
+  const w = watchBoard({ doc, ObserverCtor: Obs, attach: (b) => ev.push(['a', b.id]), detach: (b) => ev.push(['d', b.id]), notify: (b) => ev.push(['n', b.id]) });
+  assert.deepEqual(ev, []); // no board yet
+  found = b1; cb();
+  found = b2; cb();
+  found = null; cb();
+  assert.deepEqual(ev, [['a', 1], ['n', 1], ['d', 1], ['a', 2], ['n', 2], ['d', 2]]);
+  found = b1; cb(); w.stop();
+  assert.deepEqual(ev.slice(-3), [['a', 1], ['n', 1], ['d', 1]]);
+});
