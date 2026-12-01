@@ -147,3 +147,138 @@ export function moveFacts(fen, best) {
 }
 
 export function sanOf(fen, best) { return moveFacts(fen, best)?.san || null; }
+
+// ---- legal move generation / move application (used by blunder.js to attribute moves from consecutive FENs) ----
+const PROMOS = ['q', 'r', 'b', 'n'];
+
+function boardToPlacement(board) {
+  const rows = [];
+  for (let r = 7; r >= 0; r--) {
+    let s = '', empty = 0;
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (!p) empty++;
+      else { if (empty) { s += empty; empty = 0; } s += p; }
+    }
+    rows.push(s + (empty || ''));
+  }
+  return rows.join('/');
+}
+
+/** All legal moves for the side to move as UCI strings (promotions expanded to q/r/b/n). [] for an invalid FEN. */
+export function legalMoves(fen) {
+  const pos = parseFen(fen);
+  if (!pos) return [];
+  const { board, turn: color, castling, ep } = pos;
+  const enemy = color === 'w' ? 'b' : 'w';
+  const out = [];
+  const push = (f, r, x, y, promo) => out.push(sq(f, r) + sq(x, y) + (promo || ''));
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const p = board[r][f];
+    if (!p || colorOf(p) !== color) continue;
+    const t = p.toLowerCase();
+    const targets = []; // [x, y, epCapture]
+    if (t === 'p') {
+      const dr = color === 'w' ? 1 : -1;
+      for (const [x, y] of attacks(board, f, r, p)) {
+        if (board[y][x] && colorOf(board[y][x]) === enemy) targets.push([x, y, false]);
+        else if (!board[y][x] && sq(x, y) === ep && y === (color === 'w' ? 5 : 2)) targets.push([x, y, true]);
+      }
+      if (board[r + dr] && board[r + dr][f] === null) {
+        targets.push([f, r + dr, false]);
+        if (r === (color === 'w' ? 1 : 6) && board[r + 2 * dr][f] === null) targets.push([f, r + 2 * dr, false]);
+      }
+    } else {
+      for (const [x, y] of attacks(board, f, r, p)) if (!board[y][x] || colorOf(board[y][x]) !== color) targets.push([x, y, false]);
+    }
+    for (const [x, y, epc] of targets) {
+      const b = board.map((row) => row.slice());
+      b[y][x] = p; b[r][f] = null;
+      if (epc) b[r][x] = null;
+      if (inCheck(b, color)) continue;
+      if (t === 'p' && (y === 7 || y === 0)) for (const pr of PROMOS) push(f, r, x, y, pr);
+      else push(f, r, x, y);
+    }
+    if (t === 'k' && f === 4 && r === (color === 'w' ? 0 : 7) && !inCheck(board, color)) {
+      for (const [right, rookF, dir] of [[color === 'w' ? 'K' : 'k', 7, 1], [color === 'w' ? 'Q' : 'q', 0, -1]]) {
+        if (!castling.includes(right) || board[r][rookF] !== (color === 'w' ? 'R' : 'r')) continue;
+        const between = dir === 1 ? [5, 6] : [1, 2, 3];
+        if (between.some((x) => board[r][x])) continue;
+        const safe = [f + dir, f + 2 * dir].every((x) => {
+          const b = board.map((row) => row.slice());
+          b[r][x] = p; b[r][f] = null;
+          return !inCheck(b, color);
+        });
+        if (safe) push(f, r, f + 2 * dir, r);
+      }
+    }
+  }
+  return out;
+}
+
+/** FEN after playing a legal UCI move (clocks reset to "0 1"), or null if the move is not legal. */
+export function applyMove(fen, uci) {
+  const m0 = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/i.exec(typeof uci === 'string' ? uci : '');
+  if (!m0 || !parseFen(fen)) return null;
+  return applyUnchecked(fen, uci, true);
+}
+
+/** Like applyMove but `check=false` skips the legality check (caller guarantees the move came from legalMoves). */
+function applyUnchecked(fen, uci, check = false) {
+  const pos = parseFen(fen);
+  const m = /^([a-h])([1-8])([a-h])([1-8])([qrbn])?$/i.exec(typeof uci === 'string' ? uci : '');
+  if (!pos || !m) return null;
+  const f1 = m[1].toLowerCase().charCodeAt(0) - 97, r1 = +m[2] - 1, f2 = m[3].toLowerCase().charCodeAt(0) - 97, r2 = +m[4] - 1;
+  const piece = pos.board[r1][f1];
+  if (!piece || colorOf(piece) !== pos.turn) return null;
+  const t = piece.toLowerCase();
+  const promoting = t === 'p' && (r2 === 7 || r2 === 0);
+  const promo = promoting ? (m[5] || 'q').toLowerCase() : null;
+  if (!promoting && m[5]) return null;
+  const want = sq(f1, r1) + sq(f2, r2) + (promo || '');
+  if (check && !legalMoves(fen).includes(want)) return null;
+  const board = pos.board.map((row) => row.slice());
+  const target = board[r2][f2];
+  if (t === 'p' && !target && f1 !== f2) board[r1][f2] = null; // en passant
+  board[r2][f2] = promo ? (pos.turn === 'w' ? promo.toUpperCase() : promo) : piece;
+  board[r1][f1] = null;
+  if (t === 'k' && Math.abs(f2 - f1) === 2) { const rf = f2 > f1 ? 7 : 0; board[r2][f2 > f1 ? 5 : 3] = board[r2][rf]; board[r2][rf] = null; }
+  let rights = pos.castling === '-' ? '' : pos.castling;
+  const drop = (c) => { rights = rights.replace(c, ''); };
+  if (piece === 'K') { drop('K'); drop('Q'); }
+  if (piece === 'k') { drop('k'); drop('q'); }
+  for (const [s, c] of [['a1', 'Q'], ['h1', 'K'], ['a8', 'q'], ['h8', 'k']]) if (want.startsWith(s) || want.slice(2, 4) === s) drop(c);
+  const epSq = t === 'p' && Math.abs(r2 - r1) === 2 ? sq(f1, (r1 + r2) / 2) : '-';
+  return `${boardToPlacement(board)} ${pos.turn === 'w' ? 'b' : 'w'} ${rights || '-'} ${epSq} 0 1`;
+}
+
+/** Position identity ignoring clocks/castling/ep: "placement turn". Returns null for an invalid FEN. */
+export function positionKey(fen) {
+  const pos = parseFen(fen);
+  return pos ? `${boardToPlacement(pos.board)} ${pos.turn}` : null;
+}
+
+/**
+ * Find the sequence of 1..maxPlies legal UCI moves leading from prevFen to curFen (compared by positionKey).
+ * Returns [uci,...] or null when the positions are not connected (takeback, new game, jump...).
+ */
+export function findMovePath(prevFen, curFen, maxPlies = 2) {
+  const target = positionKey(curFen);
+  if (!target || !positionKey(prevFen)) return null;
+  const grid = (k) => k.split(' ')[0].replace(/\d/g, (d) => '.'.repeat(+d)).replace(/\//g, '');
+  const tg = grid(target);
+  const diff = (k) => { const g = grid(k); let n = 0; for (let i = 0; i < 64; i++) if (g[i] !== tg[i]) n++; return n; };
+  const walk = (fen, depth) => {
+    const nexts = [];
+    for (const u of legalMoves(fen)) {
+      const next = applyUnchecked(fen, u);
+      if (!next) continue;
+      const k = positionKey(next);
+      if (k === target) return [u];
+      if (depth > 1 && diff(k) <= 4) nexts.push([u, next]); // a single move changes at most 4 squares: prune the rest
+    }
+    for (const [u, next] of nexts) { const rest = walk(next, depth - 1); if (rest) return [u, ...rest]; }
+    return null;
+  };
+  return walk(prevFen, maxPlies);
+}

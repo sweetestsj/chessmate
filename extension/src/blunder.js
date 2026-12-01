@@ -1,0 +1,234 @@
+// Blunder detector. Pure logic (win-probability, classification, loss text) plus a tracker that attributes the move
+// played between two observed positions and judges it with engine evals (injected, cached). No DOM here.
+import { findMovePath, applyMove, positionKey, sanOf, parseFen } from './san.js';
+
+export const BLUNDER_KEY = 'chessmate.blunderAlerts';
+export const DEFAULT_BLUNDER_ENABLED = true;
+
+/** Win-probability drop (0..1, mover's point of view) at which a move is classed. Same cut-offs as Lichess (10/20/30 %). */
+export const THRESHOLDS = Object.freeze({ inaccuracy: 0.10, mistake: 0.20, blunder: 0.30 });
+/** If both evals are at least this good (same side) the game is already decided: never flag. */
+export const DECIDED_CP = 800;
+export const MATE_CP = 10000;
+const LOGISTIC_K = 0.00368208; // Lichess' centipawn -> win% coefficient
+
+/** Centipawns (mover POV) -> win probability 0..1. */
+export function winProb(cp) {
+  const c = Math.max(-MATE_CP, Math.min(MATE_CP, Number(cp)));
+  if (!Number.isFinite(c)) return 0.5;
+  return 0.5 + 0.5 * (2 / (1 + Math.exp(-LOGISTIC_K * c)) - 1);
+}
+
+/**
+ * UCI score -> {cp, mate} (side-to-move POV) or null if there is no score.
+ * Accepts engine results ({evalCp, mate}) or already-normalised ({cp, mate}). `mate` 0 = the side to move is mated.
+ */
+export function scoreOf(r) {
+  if (!r || typeof r !== 'object') return null;
+  const mate = Number.isFinite(r.mate) ? r.mate : null;
+  const cp = Number.isFinite(r.evalCp) ? r.evalCp : Number.isFinite(r.cp) ? r.cp : null;
+  if (mate != null) return { cp: null, mate };
+  return cp != null ? { cp, mate: null } : null;
+}
+
+/** Score -> centipawn-equivalent number (mate = +-(10000 - n), so shorter mates are slightly bigger). */
+export function scoreToCp(s) {
+  if (!s) return null;
+  if (s.mate != null) return s.mate > 0 ? MATE_CP - Math.min(s.mate, 99) : -(MATE_CP - Math.min(-s.mate, 99));
+  return s.cp;
+}
+
+/** Same score from the other side's point of view. (`mate: 0` = side to move is mated, so for the other side it is mate delivered.) */
+export const negate = (s) => (s ? { cp: s.cp == null ? null : -s.cp, mate: s.mate == null ? null : (s.mate === 0 ? 1 : -s.mate) } : null);
+
+/**
+ * Classify one move from the mover's point of view. before/after are scores ({cp,mate}) for the mover.
+ * Returns { level: 'blunder'|'mistake'|'inaccuracy'|null, drop, lossCp, decided, missedMate, allowedMate } or null (no data).
+ */
+export function classify(before, after, { thresholds = THRESHOLDS, decidedCp = DECIDED_CP } = {}) {
+  const b = scoreToCp(before), a = scoreToCp(after);
+  if (b == null || a == null) return null;
+  const drop = winProb(b) - winProb(a);
+  const decided = (b >= decidedCp && a >= decidedCp) || (b <= -decidedCp && a <= -decidedCp);
+  let level = null;
+  if (!decided) {
+    if (drop >= thresholds.blunder) level = 'blunder';
+    else if (drop >= thresholds.mistake) level = 'mistake';
+    else if (drop >= thresholds.inaccuracy) level = 'inaccuracy';
+  }
+  return {
+    level, drop, lossCp: Math.max(0, b - a), decided,
+    missedMate: before.mate != null && before.mate > 0 && !(after.mate != null && after.mate > 0),
+    allowedMate: after.mate != null && after.mate <= 0 && !(before.mate != null && before.mate <= 0),
+  };
+}
+
+/** "~2.8 pawns" / "a forced mate" / "a win" style amount for the banner. */
+export function lossText(c) {
+  if (!c) return '';
+  if (c.missedMate) return 'a forced mate';
+  if (c.allowedMate) return 'the game (you allowed mate)';
+  const pawns = c.lossCp / 100;
+  return pawns >= 10 ? '~10+ pawns' : `~${pawns.toFixed(1)} pawns`;
+}
+
+/** Banner text for a verdict. */
+export function bannerText(v) {
+  if (!v) return '';
+  const better = v.best?.san ? `, better was ${v.best.san}` : '';
+  if (v.kind === 'user') return `Blunder: you lost ${lossText(v.classification)}${better}`;
+  return `Opponent blundered! Take the gain${v.best?.san ? `: ${v.best.san}` : ''}`;
+}
+
+const uciOf = (m) => (m ? `${m.from}${m.to}${m.promotion || ''}` : '');
+const sideOf = (fen) => parseFen(fen)?.turn || null;
+
+// ---- settings persistence (chrome.storage.local, key chessmate.blunderAlerts, default on) ----
+const defaultStorage = () => globalThis.chrome?.storage?.local;
+export async function loadBlunderEnabled(storage = defaultStorage()) {
+  try {
+    const v = storage ? (await storage.get(BLUNDER_KEY))?.[BLUNDER_KEY] : undefined;
+    return typeof v === 'boolean' ? v : DEFAULT_BLUNDER_ENABLED;
+  } catch { return DEFAULT_BLUNDER_ENABLED; }
+}
+export async function saveBlunderEnabled(on, storage = defaultStorage()) {
+  const v = !!on;
+  if (!storage) return v;
+  try { await storage.set({ [BLUNDER_KEY]: v }); } catch { /* ignore: applies for this session */ }
+  return v;
+}
+export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFAULT_BLUNDER_ENABLED);
+
+/**
+ * Tracker. observe({fen, moves, orient}) on every board change (cheap, dedupes). `orient` = colour at the bottom
+ * ('w'|'b'), i.e. the user's colour. Judges a move only when the new position follows the previous observed one by
+ * exactly 1-2 legal plies AND the move list grew by the same amount (so first observation, new game, takeback,
+ * flipped board and arbitrary jumps never produce a flag).
+ *
+ * Deps: peek(fen) -> engine result|null (cache lookup, stm POV, optional .lines/.best),
+ *       request(fen) -> Promise<result> (may reject: engine failure => no verdict),
+ *       onVerdict(verdict|null), enabled() -> bool.
+ * Verdict: { kind:'user'|'opp', level:'blunder', fen, prevFen, ply, move:{uci,from,to,san}, best:{uci,san}|null,
+ *            classification, text }.
+ * A user verdict lives for 2 plies (shown while the opponent replies), an opponent verdict for 1.
+ */
+export function createBlunderTracker({
+  peek, request, onVerdict = () => {}, enabled = () => true, onError = () => {},
+  thresholds = THRESHOLDS, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
+} = {}) {
+  let st = null; // last accepted position {fen,key,moves,orient}
+  let epoch = 0; // bumps on any reset: in-flight judgements from older epochs are dropped
+  let ply = 0; // plies since the epoch began
+  let current = null; // live verdict
+  let pending = null; // unattributable change waiting to settle: {key, timer}
+  const memo = new Map(); // positionKey -> side-to-move score derived while judging (saves engine calls)
+  const MAX_AGE = { user: 2, opp: 1 };
+
+  const setVerdict = (v) => { current = v; try { onVerdict(v); } catch (e) { onError(e); } };
+  const clearVerdict = () => { if (current) setVerdict(null); };
+  const dropPending = () => { if (pending) { clearTimer(pending.timer); pending = null; } };
+  function hardReset(next) {
+    epoch++; ply = 0; memo.clear(); dropPending(); clearVerdict();
+    st = next || null;
+  }
+
+  const stmScore = (fen) => {
+    const m = memo.get(positionKey(fen));
+    if (m) return m;
+    const r = peek(fen);
+    return r ? scoreOf(r) : null;
+  };
+  const getRes = async (fen) => peek(fen) || request(fen);
+
+  async function judge(prevFen, curFen, uci, myEpoch, myPly, mover, userColor) {
+    try {
+      const kind = mover === userColor ? 'user' : 'opp';
+      // mover's score before the move (stm of prevFen = mover)
+      let prevRes = peek(prevFen);
+      let before = stmScore(prevFen);
+      if (!before) { prevRes = await getRes(prevFen); before = scoreOf(prevRes); }
+      if (!before) return;
+      // mover's score after the move: prefer the line of the same move from the earlier MultiPV search
+      let after = null;
+      let curRes = null;
+      const line = prevRes?.lines?.find((l) => uciOf(l.best) === uci && scoreOf(l));
+      if (line) after = scoreOf(line);
+      else {
+        curRes = await getRes(curFen);
+        const s = scoreOf(curRes);
+        after = s ? negate(s) : null;
+      }
+      if (myEpoch !== epoch) return; // stale: game/position context changed while waiting
+      if (!after) return;
+      memo.set(positionKey(curFen), negate(after)); // stm-of-curFen POV, reused when the next ply is judged
+      const c = classify(before, after, { thresholds, decidedCp });
+      if (!c || c.level !== 'blunder') return;
+      let best = null;
+      if (kind === 'user') {
+        const b = prevRes?.best;
+        best = b ? { uci: uciOf(b), san: sanOf(prevFen, b) } : null;
+      } else {
+        curRes = curRes || peek(curFen) || (await getRes(curFen).catch(() => null));
+        const b = curRes?.best;
+        best = b ? { uci: uciOf(b), san: sanOf(curFen, b) } : null;
+        if (myEpoch !== epoch) return;
+      }
+      if (ply - myPly >= MAX_AGE[kind]) return; // too late to be useful
+      const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
+      const v = {
+        kind, level: 'blunder', fen: curFen, prevFen, ply: myPly,
+        move: { uci, from: m[1], to: m[2], san: sanOf(prevFen, uci) },
+        best, classification: c,
+      };
+      v.text = bannerText(v);
+      setVerdict(v);
+    } catch (e) {
+      if (myEpoch === epoch && e && e.name !== 'AbortError' && e.name !== 'DroppedError') onError(e);
+    }
+  }
+
+  function accept(next, path) {
+    // walk the path ply by ply so a premove / lagging DOM (2 plies at once) is judged move by move
+    let fen = st.fen;
+    const userColor = next.orient;
+    for (const uci of path) {
+      const mover = sideOf(fen);
+      const after = applyMove(fen, uci);
+      ply++;
+      if (current && ply - current.ply >= MAX_AGE[current.kind]) clearVerdict();
+      judge(fen, after, uci, epoch, ply, mover, userColor);
+      fen = after;
+    }
+    st = next;
+  }
+
+  function observe(state) {
+    try {
+      if (!enabled()) { if (st || current) hardReset(null); return; }
+      const { fen, moves, orient } = state || {};
+      const key = positionKey(fen);
+      if (!key || !Array.isArray(moves) || (orient !== 'w' && orient !== 'b')) return;
+      if (st && st.key === key && st.orient === orient) { dropPending(); return; }
+      const next = { fen, key, moves: moves.slice(), orient };
+      if (!st) { hardReset(next); return; }
+      if (pending && pending.key === key && pending.n === moves.length) return; // already known to be unattributable: no re-search per DOM mutation
+      const gap = moves.length - st.moves.length;
+      const connected = st.orient === orient && gap >= 1 && gap <= 2 && st.moves.every((m, i) => m === moves[i]);
+      const path = connected ? findMovePath(st.fen, fen, gap) : null;
+      if (path && path.length === gap) { dropPending(); accept(next, path); return; }
+      // not attributable. The DOM may be mid-update (board changed before the move list): wait for it to settle
+      // before treating this as a reset, so a lagging move list does not lose the next judgement.
+      dropPending();
+      pending = { key, n: moves.length, timer: setTimer(() => { pending = null; hardReset(next); }, settleMs) };
+    } catch (e) { onError(e); }
+  }
+
+  return {
+    observe,
+    reset() { hardReset(null); },
+    get verdict() { return current; },
+    get ply() { return ply; },
+    get epoch() { return epoch; },
+    clearVerdict,
+  };
+}

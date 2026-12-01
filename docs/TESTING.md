@@ -95,4 +95,19 @@ Mode toggle: Orthodox vs Gimmicky (issue #16)
 - [ ] Panel clicks: mode buttons are clickable, everything else in the panel still lets clicks through to the page. Check the control fits the 260px panel width (no wrapping) at a few zoom levels.
 - [ ] Engine strength unaffected: Orthodox moves are sensible with MultiPV 5 / 1s search; CPU stays calm.
 
+Blunder detector (issue #18)
+Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *deliberately* hang a piece, e.g. as White 1.d4 e5 2.dxe5 then later put your queen on an attacked square. To see an opponent blunder, play a weak bot (Beginner/Easy) and wait for it to hang something. Do not use this in rated games.
+- [ ] Options page has "Blunder alerts" (checkbox, **on** by default); toggling persists across reload and takes effect immediately on open chess.com tabs (marks/banner disappear when switched off).
+- [ ] **Your blunder (A)**: after you hang a queen/rook (or miss a mate and lose material) the destination square of your move gets a red/orange tinted square with a solid border, a round red badge with `??`, it flashes and the badge shakes; the panel shows a red banner with a warning sign: "Blunder: you lost ~X pawns, better was <SAN>" (or "a forced mate"). Banner stays while the opponent replies, disappears when you move again. Marks fade after ~8 s.
+- [ ] **Opponent blunder (B)**: after the bot hangs a piece, its destination square gets a gold-tinted square with a green target ring and a green diamond badge with `!`, glow pulse; the panel shows a green banner with a target icon: "Opponent blundered! Take the gain: <SAN>"; the best-move arrow is thicker, gold-outlined and pulses, and shows the engine's best move even in Gimmicky mode.
+- [ ] (A) and (B) are distinguishable **without colour** (circle `??` + shake vs target ring + diamond `!` + pulse; solid vs dashed banner border; different icons). Check with a grayscale/colour-blind filter.
+- [ ] Flip the board (play as Black): marks land on the correct squares for both kinds, banner kinds are not swapped (your move = A, bot's move = B).
+- [ ] Normal moves, small inaccuracies and moves in an already won/lost game (|eval| > ~8 pawns both before and after) show no blunder marks.
+- [ ] No false flags: reload the page mid-game, start a new game, resign, take back a move, or flip the board: no blunder banner appears from those events.
+- [ ] Marks never block clicks/drags on the board (pointer-events none); the suggestion arrow and the marks coexist.
+- [ ] OS "Reduce motion" on: marks and banner are static (no shake/flash/pulse) but still differ in shape/colour/icon.
+- [ ] CPU stays calm: one extra ~0.7 s analysis only when your move was outside the engine's top 5, none otherwise.
+- [ ] Console (`[ChessMate]`) has no errors; with the engine failing nothing is flagged.
+- Not verifiable offline: chess.com DOM class names/animations, SMIL animations on the live board, real timing against bots.
+
 Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).

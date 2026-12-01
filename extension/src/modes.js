@@ -189,6 +189,7 @@ export function createSuggestionController({ mode = DEFAULT_MODE, render, onClea
   return {
     setResult(res, fen) { cached = { res, fen }; draw(); },
     setMode(id) { const m = normalizeMode(id); if (m === current) return current; current = m; onMode(m); draw(); return m; },
+    redraw() { draw(); },
     clear() { cached = null; onClear(); },
     getMode: () => current,
     get hasResult() { return cached !== null; },

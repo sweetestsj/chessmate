@@ -1,5 +1,6 @@
 import { getSettings, saveSettings } from './rationale.js';
 import { validateSettings, permissionOrigin } from './settings-ui.js';
+import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
 import { FAIRPLAY_TITLE, FAIRPLAY_TEXT, LEARNING_TEXT } from './fairplay.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -24,6 +25,8 @@ async function init() {
   $('learning').textContent = LEARNING_TEXT;
   const s = await getSettings();
   for (const f of FIELDS) $(f).value = s[f] || '';
+  $('blunderAlerts').checked = await loadBlunderEnabled();
+  $('blunderAlerts').addEventListener('change', () => { saveBlunderEnabled($('blunderAlerts').checked); setStatus(`Blunder alerts ${$('blunderAlerts').checked ? 'on' : 'off'}.`, 'ok'); });
   $('save').addEventListener('click', async () => {
     const v = {};
     for (const f of FIELDS) v[f] = $(f).value.trim();
