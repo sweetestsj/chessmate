@@ -3,16 +3,15 @@
 // a running low job for a high one (the preempted job is re-queued, never lost). Pure: engine + timers injected.
 import { positionKey } from './san.js';
 
-const isAbort = (e) => e && e.name === 'AbortError';
 const satisfies = (have, want) => have.multipv >= want.multipv && have.movetime >= want.movetime;
 
 /**
- * createAnalysisScheduler({ analyze(fen,{movetime,multipv}) -> Promise<res>, stop?() , cacheSize = 64, maxLow = 3 })
+ * createAnalysisScheduler({ analyze(fen,{movetime,multipv}) -> Promise<res>, cacheSize = 64, maxLow = 3 })
  *  get(fen,{movetime=1000,multipv=1,priority='low'}) -> Promise<res>  (rejects on engine failure / dropped job)
  *  peek(fen) -> cached res | null (any quality)
  *  clear() -> drop cache + pending low jobs
  */
-export function createAnalysisScheduler({ analyze, stop = () => {}, cacheSize = 64, maxLow = 3 } = {}) {
+export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } = {}) {
   if (typeof analyze !== 'function') throw new Error('analyze required');
   const cache = new Map(); // key -> {res, multipv, movetime}  (insertion order = LRU order)
   const queue = []; // pending jobs
@@ -41,11 +40,15 @@ export function createAnalysisScheduler({ analyze, stop = () => {}, cacheSize = 
         const job = pickNext();
         running = job;
         try {
-          const res = await analyze(job.fen, { movetime: job.opts.movetime, multipv: job.opts.multipv });
+          // Preemption never calls the engine's stop (async => it could kill the *next* job): we just stop waiting
+          // and start the next analyze(), which makes the engine cancel the previous search itself.
+          const mine = analyze(job.fen, { movetime: job.opts.movetime, multipv: job.opts.multipv });
+          mine.catch(() => {});
+          const res = await Promise.race([mine, new Promise((_, rej) => { job.abort = () => rej(Object.assign(new Error('preempted'), { name: 'AbortError', preempt: true })); })]);
           if (res && (res.evalCp != null || res.mate != null || res.best)) remember(job.fen, res, job.opts);
           for (const w of job.waiters) w.resolve(res);
         } catch (e) {
-          if (job.preempted && isAbort(e)) { job.preempted = false; queue.push(job); } // retry after the high job
+          if (e && e.preempt) { job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
           else for (const w of job.waiters) w.reject(e);
         } finally { running = null; }
       }
@@ -65,7 +68,7 @@ export function createAnalysisScheduler({ analyze, stop = () => {}, cacheSize = 
         if (priority === 'high' && same.priority !== 'high') { same.priority = 'high'; if (same !== running) preemptIfNeeded(); }
         return;
       }
-      const job = { fen, opts, priority, waiters: [{ resolve, reject }], preempted: false };
+      const job = { fen, opts, priority, waiters: [{ resolve, reject }] };
       queue.push(job);
       if (priority === 'low') { // bound the back-fill backlog: drop the oldest low jobs
         const lows = queue.filter((j) => j.priority === 'low');
@@ -80,10 +83,8 @@ export function createAnalysisScheduler({ analyze, stop = () => {}, cacheSize = 
   }
 
   function preemptIfNeeded() {
-    if (running && running.priority === 'low' && queue.some((j) => j.priority === 'high')) {
-      running.preempted = true;
-      try { stop(); } catch { /* ignore */ }
-    }
+    // any running job yields to a *different* queued high job (a low job, or a stale high one after a takeback/quick move)
+    if (running && running.abort && queue.some((j) => j.priority === 'high' && (positionKey(j.fen) || j.fen) !== (positionKey(running.fen) || running.fen))) running.abort();
   }
 
   return {

@@ -218,6 +218,13 @@ export function legalMoves(fen) {
 
 /** FEN after playing a legal UCI move (clocks reset to "0 1"), or null if the move is not legal. */
 export function applyMove(fen, uci) {
+  const m0 = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/i.exec(typeof uci === 'string' ? uci : '');
+  if (!m0 || !parseFen(fen)) return null;
+  return applyUnchecked(fen, uci, true);
+}
+
+/** Like applyMove but `check=false` skips the legality check (caller guarantees the move came from legalMoves). */
+function applyUnchecked(fen, uci, check = false) {
   const pos = parseFen(fen);
   const m = /^([a-h])([1-8])([a-h])([1-8])([qrbn])?$/i.exec(typeof uci === 'string' ? uci : '');
   if (!pos || !m) return null;
@@ -229,7 +236,7 @@ export function applyMove(fen, uci) {
   const promo = promoting ? (m[5] || 'q').toLowerCase() : null;
   if (!promoting && m[5]) return null;
   const want = sq(f1, r1) + sq(f2, r2) + (promo || '');
-  if (!legalMoves(fen).includes(want)) return null;
+  if (check && !legalMoves(fen).includes(want)) return null;
   const board = pos.board.map((row) => row.slice());
   const target = board[r2][f2];
   if (t === 'p' && !target && f1 !== f2) board[r1][f2] = null; // en passant
@@ -258,13 +265,19 @@ export function positionKey(fen) {
 export function findMovePath(prevFen, curFen, maxPlies = 2) {
   const target = positionKey(curFen);
   if (!target || !positionKey(prevFen)) return null;
+  const grid = (k) => k.split(' ')[0].replace(/\d/g, (d) => '.'.repeat(+d)).replace(/\//g, '');
+  const tg = grid(target);
+  const diff = (k) => { const g = grid(k); let n = 0; for (let i = 0; i < 64; i++) if (g[i] !== tg[i]) n++; return n; };
   const walk = (fen, depth) => {
+    const nexts = [];
     for (const u of legalMoves(fen)) {
-      const next = applyMove(fen, u);
+      const next = applyUnchecked(fen, u);
       if (!next) continue;
-      if (positionKey(next) === target) return [u];
-      if (depth > 1) { const rest = walk(next, depth - 1); if (rest) return [u, ...rest]; }
+      const k = positionKey(next);
+      if (k === target) return [u];
+      if (depth > 1 && diff(k) <= 4) nexts.push([u, next]); // a single move changes at most 4 squares: prune the rest
     }
+    for (const [u, next] of nexts) { const rest = walk(next, depth - 1); if (rest) return [u, ...rest]; }
     return null;
   };
   return walk(prevFen, maxPlies);

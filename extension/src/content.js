@@ -24,7 +24,6 @@ function getEngine() {
 // Single scheduler in front of the engine: caches per position, the user's-turn analysis (high) preempts blunder back-fill (low).
 const scheduler = createAnalysisScheduler({
   analyze: async (fen, o) => (await getEngine()).analyze(fen, o),
-  stop: () => { enginePromise && enginePromise.then((e) => e.stop()).catch(() => {}); },
 });
 
 export function start(doc = document) {

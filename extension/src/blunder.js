@@ -211,15 +211,15 @@ export function createBlunderTracker({
       if (st && st.key === key && st.orient === orient) { dropPending(); return; }
       const next = { fen, key, moves: moves.slice(), orient };
       if (!st) { hardReset(next); return; }
+      if (pending && pending.key === key && pending.n === moves.length) return; // already known to be unattributable: no re-search per DOM mutation
       const gap = moves.length - st.moves.length;
       const connected = st.orient === orient && gap >= 1 && gap <= 2 && st.moves.every((m, i) => m === moves[i]);
       const path = connected ? findMovePath(st.fen, fen, gap) : null;
       if (path && path.length === gap) { dropPending(); accept(next, path); return; }
       // not attributable. The DOM may be mid-update (board changed before the move list): wait for it to settle
       // before treating this as a reset, so a lagging move list does not lose the next judgement.
-      if (pending && pending.key === key) return;
       dropPending();
-      pending = { key, timer: setTimer(() => { pending = null; hardReset(next); }, settleMs) };
+      pending = { key, n: moves.length, timer: setTimer(() => { pending = null; hardReset(next); }, settleMs) };
     } catch (e) { onError(e); }
   }
 

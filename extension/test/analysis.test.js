@@ -19,7 +19,7 @@ function fakeEngine() {
 const tick = () => new Promise((r) => setImmediate(r));
 
 test('cache: same position (ignoring clocks) is not re-analysed; weaker request is satisfied by stronger result', async () => {
-  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, stop: e.stop });
+  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze });
   const p = s.get(FEN_A, { movetime: 1000, multipv: 5, priority: 'high' });
   await tick(); e.finish(0); await p;
   const r = await s.get(FEN_A.replace(' 0 1', ' 7 9'), { movetime: 700, multipv: 1 });
@@ -31,7 +31,7 @@ test('cache: same position (ignoring clocks) is not re-analysed; weaker request 
 });
 
 test('dedupes in-flight requests for the same position', async () => {
-  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, stop: e.stop });
+  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze });
   const a = s.get(FEN_A, { priority: 'high', multipv: 5, movetime: 1000 });
   const b = s.get(FEN_A, { priority: 'low', multipv: 1, movetime: 700 });
   await tick(); assert.equal(e.calls.length, 1); e.finish(0);
@@ -39,7 +39,7 @@ test('dedupes in-flight requests for the same position', async () => {
 });
 
 test('high priority preempts a running low job; the low job is re-queued and still completes', async () => {
-  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, stop: e.stop });
+  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze });
   const low = s.get(FEN_B, { priority: 'low', multipv: 1, movetime: 700 });
   await tick(); assert.equal(e.calls[0].fen, FEN_B);
   const high = s.get(FEN_C, { priority: 'high', multipv: 5, movetime: 1000 });
@@ -52,7 +52,7 @@ test('high priority preempts a running low job; the low job is re-queued and sti
 });
 
 test('low backlog is bounded (oldest dropped); engine failure rejects and does not wedge the queue', async () => {
-  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, stop: e.stop, maxLow: 2 });
+  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, maxLow: 2 });
   const fens = ['4k3/8/8/8/8/8/8/4K3 w - - 0 1', '4k3/8/8/8/8/8/8/3K4 w - - 0 1', '4k3/8/8/8/8/8/8/2K5 w - - 0 1', '4k3/8/8/8/8/8/8/1K6 w - - 0 1', '4k3/8/8/8/8/8/8/K7 w - - 0 1'];
   const ps = fens.map((f) => s.get(f, { priority: 'low' }).then(() => 'ok', (x) => x.name));
   await tick();
@@ -72,4 +72,33 @@ test('LRU cache size bounded; clear() drops state; bad input rejects', async () 
   s.clear(); assert.equal(s.size, 0);
   await assert.rejects(s.get(''), /fen required/);
   assert.throws(() => createAnalysisScheduler({}), /analyze required/);
+});
+
+test('stale high job (takeback / quick move) is preempted by a newer high job and still cached afterwards', async () => {
+  const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze });
+  const stale = s.get(FEN_B, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick();
+  const fresh = s.get(FEN_C, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick(); await tick();
+  assert.equal(e.calls[1].fen, FEN_C, 'newer high job starts immediately');
+  e.finish(1); await fresh;
+  await tick(); await tick();
+  assert.equal(e.calls[2].fen, FEN_B, 'stale job re-run afterwards, its waiters still get a result');
+  e.finish(2); assert.equal((await stale).evalCp, 10);
+});
+
+test('no stop() race: preemption never cancels the job that replaced the preempted one', async () => {
+  // engine that, like the real one, cancels the previous analyze() when a new one starts
+  const rejects = []; const started = [];
+  const analyze = (fen) => new Promise((resolve, reject) => { rejects.forEach((r) => r(Object.assign(new Error('c'), { name: 'AbortError' }))); rejects.length = 0; rejects.push(reject); started.push({ fen, resolve: () => resolve({ evalCp: 1, best: { from: 'a1', to: 'a2' } }) }); });
+  const s = createAnalysisScheduler({ analyze });
+  const low = s.get(FEN_B, { priority: 'low' });
+  await tick();
+  const high = s.get(FEN_C, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick(); await tick();
+  started.find((x) => x.fen === FEN_C).resolve();
+  assert.equal((await high).evalCp, 1); // not AbortError
+  await tick(); await tick();
+  started.filter((x) => x.fen === FEN_B).at(-1).resolve();
+  assert.equal((await low).evalCp, 1);
 });

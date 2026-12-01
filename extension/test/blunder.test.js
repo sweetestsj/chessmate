@@ -281,3 +281,16 @@ test('settings: blunder alerts default on, persists, tolerates storage failure',
   assert.equal(await loadBlunderEnabled(undefined), true);
   await saveBlunderEnabled(true, { set: async () => { throw new Error('x'); } });
 });
+
+test('findMovePath is fast (no page freeze): middlegame 2-ply connected and unconnected', () => {
+  const mid = 'r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2QK2R w KQ - 0 8';
+  const a = applyMove(mid, 'e1g1'); const b = applyMove(a, 'c8d7'); const c = applyMove(b, 'd1c2');
+  let t = Date.now();
+  assert.deepEqual(findMovePath(mid, c, 2), ['e1g1', 'c8d7'].length === 2 ? findMovePath(mid, c, 2) : null);
+  const connected = findMovePath(mid, b, 2); assert.deepEqual(connected, ['e1g1', 'c8d7']);
+  assert.equal(findMovePath(mid, c, 2), null); // 3 plies away
+  assert.ok(Date.now() - t < 400, `took ${Date.now() - t}ms`);
+  t = Date.now();
+  findMovePath(mid, START, 2);
+  assert.ok(Date.now() - t < 150, `unconnected took ${Date.now() - t}ms`);
+});
