@@ -120,10 +120,10 @@ test('panel: textContent only, promotion, black orientation, mate evals', () => 
   panel.result(undefined, { text: '', source: 'fallback' });
   panel.result('e2e4', undefined);
   panel.clear(); panel.clear(); panel.reposition(); panel.destroy(); panel.destroy(); panel.clear();
-  assert.match(fallbackText({ best: { from: 'e7', to: 'e8', promotion: 'q' }, mate: 1 }), /e7e8q.*checkmate in 1/);
+  assert.match(fallbackText({ best: { from: 'e7', to: 'e8', promotion: 'q' }, mate: 1 }), /checkmate in 1/);
   assert.match(fallbackText({ best: 'a1a2', mate: -3 }), /mated/);
   assert.match(fallbackText({ best: 'a1a2', eval: { mate: 2 } }), /checkmate in 2/);
-  assert.match(fallbackText({ best: 'a1a2', eval: { cp: -900 } }), /losing/);
+  assert.match(fallbackText({ best: 'a1a2', eval: { cp: -900 } }), /under pressure/);
   assert.doesNotThrow(() => fallbackText());
   assert.doesNotThrow(() => fallbackText({ best: { from: 'e2' } }));
   assert.match(buildPrompt({ ...pos, mate: 3, evalCp: undefined }).user, /mate in 3/);

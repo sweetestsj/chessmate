@@ -10,7 +10,7 @@ const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: asy
 test('prompt contains fen/best/pv/eval and forbids other moves', () => {
   const { system, user } = buildPrompt(pos);
   assert.match(user, /rnbqkbnr/); assert.match(user, /e2e4/); assert.match(user, /e7e5/); assert.match(user, /\+0\.35/);
-  assert.match(system, /Do NOT suggest/); assert.match(system, /1-2/);
+  assert.match(system, /Do NOT mention/); assert.match(system, /ONE or TWO sentences/);
 });
 test('sanitizer strips markdown/html/newlines and caps', () => {
   assert.equal(sanitize('**Great** <b>move</b>!\n\n- It controls the center.'), 'Great move! It controls the center.');
@@ -20,9 +20,9 @@ test('sanitizer strips markdown/html/newlines and caps', () => {
   assert.equal(sanitize(null), '');
 });
 test('fallback text', () => {
-  assert.equal(fallbackText(pos), "Stockfish likes e2e4; you're slightly better.");
-  assert.match(fallbackText({ best: 'a1a2', mate: 2 }), /mate in 2/);
-  assert.match(fallbackText({ best: 'a1a2', evalCp: -500 }), /losing/);
+  assert.match(fallbackText(pos), /Centre control/);
+  assert.match(fallbackText({ best: 'a1a2', mate: 2 }), /checkmate in 2/);
+  assert.match(fallbackText({ best: 'a1a2', evalCp: -500 }), /under pressure/);
 });
 test('llm success', async () => {
   const r = await svc(ok('**It** controls the centre.')).explain(pos);

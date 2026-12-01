@@ -60,4 +60,13 @@ Panel + LLM (M3)
 - [ ] Rapid moves: stale explanations don't overwrite the newer position.
 - [ ] Each provider you have a key for (OpenAI, Anthropic, Gemini) works.
 
+"Why this move" panel (issue #12)
+- [ ] Heading shows the move in SAN (e.g. `Nf3`, `O-O`, `Qxf7#`), not coordinates; a "Why" label and 1-2 sentences follow.
+- [ ] With a Gemini key: text is a teaching-style principle (development / centre / king safety / tactic / material), **under 50 words**, no markdown, no other moves mentioned. Try 5+ positions incl. a capture, a check, castling.
+- [ ] Source line says "Source: AI"; if the call fails it says e.g. "Source: basic tip · AI error: HTTP 404 model not found · check options" (never shows the key). Test with a wrong key, a wrong model name in options, and offline.
+- [ ] Without a key: basic tip is principle-based (e.g. "Development: the knight comes out toward the centre..."), "no API key" + link opens options.
+- [ ] Placement on the play-bots page: panel sits beside the board in the free area of the right column (below the bot chat bubble/"Play Bots" header, around/below the move list, above the bottom buttons). It does NOT cover the chat bubble, header, move list, or buttons. Check at a few window widths/zoom levels; when too narrow it moves to the bottom-right corner, never over the board.
+- [ ] Collapse button (–/+) hides/shows the text; the rest of the page stays clickable (clicks pass through the panel except the button/link).
+- [ ] Verify the Gemini default model (`gemini-3.5-flash-lite`, thinking disabled) responds; a custom model name in options works.
+
 Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).

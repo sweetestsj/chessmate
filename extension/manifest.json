@@ -20,6 +20,7 @@
         "src/overlay.js",
         "src/panel.js",
         "src/rationale.js",
+        "src/san.js",
         "src/turn.js",
         "src/board.js",
         "src/engine.js",
