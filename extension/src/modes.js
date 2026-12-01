@@ -14,7 +14,7 @@ export const GIMMICKY = Object.freeze({
   maxLossCp: 50,     // an alternative may be at most this much worse than Stockfish's best line
   decisiveCp: 300,   // never trade across +-this boundary (winning -> merely better, or equal -> losing)
   minAdvantage: 1,   // an alternative must out-score the best move on the "unorthodoxy" scale by at least this
-  minScore: 2,       // ...and reach at least this score, so it is genuinely offbeat
+  minScore: 1,       // ...and reach at least this score, so it is genuinely offbeat
 });
 
 const FILES = 'abcdefgh';
@@ -46,6 +46,7 @@ export function gimmickScore(fen, move) {
     if (x2 === 0 || x2 === 7) add(3, 'flank-pawn');
     else if (x2 === 1 || x2 === 6) add(2, 'flank-pawn');
     else if (x2 === 3 || x2 === 4) add(-3);
+    else add(1, 'flank-pawn'); // c/f-file pawns: slightly off the d/e main roads
     // quiet lever: a non-capturing pawn move that attacks an enemy pawn
     if (!f.captured) {
       const dy = white ? 1 : -1;
@@ -105,8 +106,9 @@ export function selectGimmicky(res, fen, opts = {}) {
     .sort((a, b) => (a.multipv ?? 99) - (b.multipv ?? 99));
   const fb = (note) => orthodoxFrom(res, 'gimmicky', { fallback: true, note });
   const bestUci = uciOf(res.best);
-  // the engine's best line = the one that starts with the bestmove (fall back to rank 1)
-  const top = lines.find((l) => uciOf(l.best) === bestUci) || lines[0];
+  // reference = rank-1 line of the (complete) MultiPV iteration; `bestmove` can come from a deeper, partial iteration
+  // when the search is cut by time, so every candidate is compared with the same-depth rank-1 eval.
+  const top = lines[0];
   if (!top) return fb('No alternatives analysed — showing the best move.');
   if (top.mate != null || res.mate != null) return fb('Forced mate in the position — showing the best move.');
   if (typeof top.evalCp !== 'number') return fb('No alternatives analysed — showing the best move.');
