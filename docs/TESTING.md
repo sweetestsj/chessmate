@@ -19,7 +19,7 @@ Automated: `cd extension && npm test` (node only; no browser). Everything below 
 Use an **unrated** game vs computer or a puzzle/analysis board (don't use engine help in rated games).
 
 Banner (M4)
-- [ ] On first visit to any `chess.com` page a red fair-play banner shows at the top.
+- [ ] On first visit to an `https://www.chess.com/*` page a red fair-play banner shows at the top.
 - [ ] Click **I understand**: it disappears; reload and open another chess.com tab: it stays gone.
 - [ ] Clear it again: DevTools -> Application -> Extension storage, or `chrome.storage.local.remove('chessmate.fairplayDismissed')` in the service worker console; banner returns.
 - [ ] Banner does not cover/break move buttons badly; nothing is disabled when it shows.

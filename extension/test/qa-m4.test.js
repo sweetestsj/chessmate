@@ -16,7 +16,7 @@ test('QA M4: every module imported by content.js/panel.js is web accessible', ()
     for (const m of src.matchAll(/from '\.\/([\w-]+)\.js'/g)) assert.ok(war.includes(`src/${m[1]}.js`), `${f} imports ${m[1]}`);
   }
 });
-test('QA M4: provider names from Object.prototype are rejected', { todo: 'BUG: PROVIDERS[v.provider] accepts inherited keys; use Object.hasOwn' }, () => {
+test('QA M4: provider names from Object.prototype are rejected', () => {
   for (const p of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
     assert.equal(validateSettings({ provider: p }).ok, false, `provider ${p} must be invalid`);
   }

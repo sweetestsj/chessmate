@@ -19,7 +19,7 @@ export function parseEndpoint(endpoint) {
 /** Validate form values. Returns { ok, errors: {field: msg}, warnings: [msg] }. */
 export function validateSettings(v = {}) {
   const errors = {}, warnings = [];
-  if (!PROVIDERS[v.provider]) errors.provider = 'Choose a provider.';
+  if (!Object.hasOwn(PROVIDERS, v.provider)) errors.provider = 'Choose a provider.';
   if (v.endpoint && !parseEndpoint(v.endpoint)) errors.endpoint = 'Endpoint must be a valid https:// URL (http:// is allowed only for localhost).';
   if (v.model && /\s/.test(v.model)) errors.model = 'Model name must not contain spaces.';
   if (v.apiKey && /\s/.test(v.apiKey)) errors.apiKey = 'API key must not contain spaces or line breaks.';
