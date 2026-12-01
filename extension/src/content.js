@@ -1,9 +1,9 @@
 import { createOverlay, updateArrow, removeArrow } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { fallbackText } from './rationale.js';
+import { maybeShowBanner } from './fairplay.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 
-// TODO(M4): fair-play warning placeholder (chess.com fair-play policy). Not implemented yet.
 
 // Engine is owned by engine.js (createEngine({workerFactory})). Loaded lazily so a missing
 // engine never breaks overlay/turn wiring.
@@ -18,6 +18,7 @@ function getEngine() {
 }
 
 export function start(doc = document) {
+  maybeShowBanner({ doc }).catch(() => {}); // warning only; never blocks or disables anything
   let board = null;
   const send = (m) => chrome.runtime.sendMessage(m);
   const panel = createPanel({ doc, getBoard: () => board, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
