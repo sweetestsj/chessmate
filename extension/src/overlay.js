@@ -70,31 +70,146 @@ export function createOverlay(boardEl, doc = boardEl.ownerDocument) {
   return svg;
 }
 
-/** Draw/replace the arrow for `move` ({from,to}). Orientation read from the board class. */
-export function updateArrow(boardEl, move, doc = boardEl.ownerDocument) {
+const ARROW_ATTR = 'data-chessmate-arrow';
+const MARKS_ATTR = 'data-chessmate-marks';
+
+const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
+const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
+const dropChild = (svg, attr) => { const c = findChild(svg, attr); if (c && c.parentNode) c.parentNode.removeChild(c); };
+
+function anim(doc, tag, attrs) {
+  const a = doc.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) a.setAttribute(k, String(v));
+  return a;
+}
+
+/**
+ * Draw/replace the arrow for `move` ({from,to}). Orientation read from the board class. Leaves blunder marks alone.
+ * opts.emphasis (opponent blundered: "take the gain"): thicker, gold-green, pulsing (pulse skipped when reduced motion).
+ */
+export function updateArrow(boardEl, move, doc = boardEl.ownerDocument, opts = {}) {
   if (!move) return removeArrow(boardEl);
-  const geo = arrowGeometry(move.from, move.to, orientation(boardEl.className || ''));
+  const emph = !!opts.emphasis;
+  const geo = arrowGeometry(move.from, move.to, orientation(boardEl.className || ''), emph ? { width: 4, headLength: 6.5, headWidth: 9 } : {});
   if (!geo) return removeArrow(boardEl);
   const svg = createOverlay(boardEl, doc);
-  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  dropChild(svg, ARROW_ATTR);
+  const colour = emph ? '#1fbf4d' : '#2f9e44';
   const g = doc.createElementNS(NS, 'g');
-  g.setAttribute('opacity', '0.8');
-  g.setAttribute('fill', '#2f9e44');
+  g.setAttribute(ARROW_ATTR, '1');
+  g.setAttribute('opacity', emph ? '0.95' : '0.8');
+  g.setAttribute('fill', colour);
   const line = doc.createElementNS(NS, 'line');
   for (const [k, v] of Object.entries(geo.line)) line.setAttribute(k, String(v));
-  line.setAttribute('stroke', '#2f9e44');
+  line.setAttribute('stroke', colour);
   line.setAttribute('stroke-width', String(geo.strokeWidth));
   line.setAttribute('stroke-linecap', 'round');
   const head = doc.createElementNS(NS, 'polygon');
   head.setAttribute('points', geo.headPoints);
+  if (emph) { head.setAttribute('stroke', '#ffd43b'); head.setAttribute('stroke-width', '1'); line.setAttribute('stroke-opacity', '1'); }
   g.appendChild(line);
   g.appendChild(head);
+  if (emph && !(opts.reducedMotion ?? prefersReducedMotion(doc))) {
+    g.appendChild(anim(doc, 'animate', { attributeName: 'opacity', values: '0.95;0.55;0.95', dur: '1.1s', repeatCount: 'indefinite' }));
+  }
   svg.appendChild(g);
   return svg;
 }
 
-/** Remove the arrow (and the overlay element). Safe to call repeatedly. */
+/** Remove the arrow; the overlay element goes too unless blunder marks are still showing. Safe to call repeatedly. */
 export function removeArrow(boardEl) {
   const svg = boardEl && findOverlay(boardEl);
-  if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
+  if (!svg) return;
+  dropChild(svg, ARROW_ATTR);
+  if (!findChild(svg, MARKS_ATTR) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+// ---- blunder marks -------------------------------------------------------------------------------------------
+
+/** True when the user asked the OS/browser for reduced motion. */
+export function prefersReducedMotion(doc) {
+  try { return !!doc?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches; } catch { return false; }
+}
+
+/** Square -> board-relative box in the 0-100 viewBox (flip aware) plus its centre and badge anchor (top-right corner). */
+export function squareBox(square, orient = 'w') {
+  const c = squareCenter(square, orient);
+  if (!c) return null;
+  const s = 12.5;
+  return { x: c.x - s / 2, y: c.y - s / 2, size: s, cx: c.x, cy: c.y, bx: c.x + s / 2 - 2.6, by: c.y - s / 2 + 2.6 };
+}
+
+/**
+ * Pure description of a blunder mark, so shape/colour differences are testable.
+ *  kind 'user' : red/orange tinted square with a solid red border, round red "??" badge; shakes + flashes.
+ *  kind 'opp'  : gold-tinted square with a green target ring, green diamond "!" badge; pulses (glow).
+ * Returns { kind, shapes: [{tag, attrs, text?, anims: [{tag, attrs}]}] } or null for an invalid square.
+ * `animate:false` (reduced motion) drops every anim; the shapes themselves still differ, so the kinds stay distinguishable.
+ */
+export function blunderMarkShapes(kind, square, orient = 'w', { animate = true, fadeMs = 8000 } = {}) {
+  const b = squareBox(square, orient);
+  if (!b) return null;
+  const f = (n) => Math.round(n * 100) / 100;
+  const fade = (animate && fadeMs > 1500) ? [{ tag: 'animate', attrs: { attributeName: 'opacity', from: 1, to: 0, begin: `${(fadeMs - 1200) / 1000}s`, dur: '1.2s', fill: 'freeze' } }] : [];
+  const shapes = [];
+  if (kind === 'user') {
+    shapes.push({ tag: 'rect', attrs: { x: f(b.x), y: f(b.y), width: b.size, height: b.size, fill: '#e03131', 'fill-opacity': 0.45, stroke: '#ff4d00', 'stroke-width': 1.3 },
+      anims: animate ? [{ tag: 'animate', attrs: { attributeName: 'fill-opacity', values: '0.45;0.95;0.45', dur: '0.4s', repeatCount: 4 } }] : [] });
+    shapes.push({ tag: 'circle', attrs: { cx: f(b.bx), cy: f(b.by), r: 4.2, fill: '#d6001c', stroke: '#ffffff', 'stroke-width': 0.7 },
+      anims: animate ? [{ tag: 'animateTransform', attrs: { attributeName: 'transform', type: 'translate', values: '0 0;-1.4 0;1.4 0;-1.4 0;1.4 0;0 0', dur: '0.5s', repeatCount: 3 } }] : [] });
+    shapes.push({ tag: 'text', text: '??', attrs: { x: f(b.bx), y: f(b.by + 1.5), 'text-anchor': 'middle', 'font-size': 4.6, 'font-weight': 800, fill: '#ffffff', 'font-family': 'system-ui, sans-serif' }, anims: [] });
+  } else {
+    shapes.push({ tag: 'rect', attrs: { x: f(b.x), y: f(b.y), width: b.size, height: b.size, fill: '#ffd43b', 'fill-opacity': 0.32 },
+      anims: animate ? [{ tag: 'animate', attrs: { attributeName: 'fill-opacity', values: '0.15;0.55;0.15', dur: '1.2s', repeatCount: 4 } }] : [] });
+    shapes.push({ tag: 'circle', attrs: { cx: f(b.cx), cy: f(b.cy), r: 5.2, fill: 'none', stroke: '#1fbf4d', 'stroke-width': 1.1 },
+      anims: animate ? [{ tag: 'animate', attrs: { attributeName: 'r', values: '4.4;6.2;4.4', dur: '1.2s', repeatCount: 4 } }] : [] });
+    shapes.push({ tag: 'circle', attrs: { cx: f(b.cx), cy: f(b.cy), r: 1.4, fill: '#1fbf4d' }, anims: [] });
+    const d = 4.6;
+    shapes.push({ tag: 'polygon', attrs: { points: `${f(b.bx)},${f(b.by - d)} ${f(b.bx + d)},${f(b.by)} ${f(b.bx)},${f(b.by + d)} ${f(b.bx - d)},${f(b.by)}`, fill: '#1fbf4d', stroke: '#ffd43b', 'stroke-width': 0.8 }, anims: [] });
+    shapes.push({ tag: 'text', text: '!', attrs: { x: f(b.bx), y: f(b.by + 1.6), 'text-anchor': 'middle', 'font-size': 5, 'font-weight': 800, fill: '#ffffff', 'font-family': 'system-ui, sans-serif' }, anims: [] });
+  }
+  return { kind, shapes, fade };
+}
+
+const markTimers = new WeakMap();
+
+/** Remove any blunder marks (and cancel their fade timer). Removes the overlay svg if nothing else is on it. */
+export function clearBlunderMarks(boardEl, clearTimer = clearTimeout) {
+  if (!boardEl) return;
+  const t = markTimers.get(boardEl);
+  if (t != null) { clearTimer(t); markTimers.delete(boardEl); }
+  const svg = findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, MARKS_ATTR);
+  if (!findChild(svg, ARROW_ATTR) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Show a blunder mark ({kind:'user'|'opp', square}) on the destination square. Replaces earlier marks, fades out after
+ * `fadeMs` and is then removed. pointer-events stay none (inherited from the overlay svg).
+ */
+export function showBlunderMarks(boardEl, mark, doc = boardEl.ownerDocument, opts = {}) {
+  const { fadeMs = 8000, setTimer = setTimeout, clearTimer = clearTimeout } = opts;
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  if (!mark) return clearBlunderMarks(boardEl, clearTimer);
+  const spec = blunderMarkShapes(mark.kind, mark.square, orientation(boardEl.className || ''), { animate: !reduced, fadeMs });
+  if (!spec) return clearBlunderMarks(boardEl, clearTimer);
+  const svg = createOverlay(boardEl, doc);
+  const oldT = markTimers.get(boardEl);
+  if (oldT != null) clearTimer(oldT);
+  dropChild(svg, MARKS_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(MARKS_ATTR, mark.kind);
+  g.setAttribute('pointer-events', 'none');
+  for (const sh of spec.shapes) {
+    const e = doc.createElementNS(NS, sh.tag);
+    for (const [k, v] of Object.entries(sh.attrs)) e.setAttribute(k, String(v));
+    if (sh.text != null) e.textContent = sh.text;
+    for (const a of sh.anims) e.appendChild(anim(doc, a.tag, a.attrs));
+    g.appendChild(e);
+  }
+  for (const a of spec.fade) g.appendChild(anim(doc, a.tag, a.attrs));
+  svg.appendChild(g);
+  markTimers.set(boardEl, setTimer(() => { markTimers.delete(boardEl); clearBlunderMarks(boardEl, clearTimer); }, fadeMs));
+  return svg;
 }

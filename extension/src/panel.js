@@ -1,5 +1,6 @@
 // Side panel (M3). All text goes through textContent, never innerHTML.
 import { moveFacts } from './san.js';
+import { prefersReducedMotion } from './overlay.js';
 
 const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
@@ -57,7 +58,7 @@ export function reasonLine(source, reason) {
 
 export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {}, modes = [], getMode = () => null, onModeChange = () => {} } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null;
+  let root = null, els = null, collapsed = false, activeMode = null, hasSuggestion = false, bannerSpec = null;
 
   function build() {
     root = doc.createElement('div');
@@ -106,6 +107,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       els.modeBtns[m.id] = b;
     }
     applyMode(activeMode ?? getMode());
+    applyBanner();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
   }
@@ -122,11 +124,61 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
   }
 
   function applyCollapsed() {
-    els.body.style.display = collapsed ? 'none' : 'block';
+    els.body.style.display = collapsed || !hasSuggestion ? 'none' : 'block';
+    els.move.style.display = hasSuggestion ? 'block' : 'none';
     els.toggle.textContent = collapsed ? '+' : '–';
     els.toggle.setAttribute('aria-expanded', String(!collapsed));
     els.toggle.setAttribute('aria-label', collapsed ? 'Expand ChessMate panel' : 'Collapse ChessMate panel');
   }
+  // Blunder banner. User blunder: red/orange + warning icon (shakes); opponent blunder: green/gold + target icon (glows).
+  const BANNERS = {
+    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', role: 'alert', label: 'Your blunder' },
+    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
+  };
+  // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
+  // while it is active the panel is a flex column and CSS `order` puts the banner right under the header.
+  function applyBanner() {
+    if (!els) return;
+    const b = bannerSpec && BANNERS[bannerSpec.kind];
+    if (!els.banner) {
+      if (!b) return;
+      els.banner = doc.createElement('div');
+      Object.assign(els.banner.style, { margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35', color: '#ffffff', order: '0' });
+      root.appendChild(els.banner);
+    }
+    const flex = !!b;
+    root.style.flexDirection = flex ? 'column' : '';
+    if (root.style.display !== 'none') root.style.display = flex ? 'flex' : 'block';
+    els.head.style.order = flex ? '-1' : '';
+    for (const e of [els.move, els.body, els.modes]) e.style.order = flex ? '1' : '';
+    if (!b) { els.banner.style.display = 'none'; els.banner.textContent = ''; return; }
+    els.banner.textContent = `${b.icon} ${bannerSpec.text}`;
+    els.banner.style.display = 'block';
+    els.banner.style.background = b.bg;
+    els.banner.style.border = `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`;
+    els.banner.setAttribute('role', b.role);
+    els.banner.setAttribute('aria-label', b.label);
+    els.banner.setAttribute('data-chessmate-banner', bannerSpec.kind);
+    if (typeof els.banner.animate === 'function' && !prefersReducedMotion(doc)) {
+      try {
+        els.banner.animate(bannerSpec.kind === 'user'
+          ? [{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(0)' }]
+          : [{ boxShadow: '0 0 0 rgba(255,212,59,0)' }, { boxShadow: '0 0 14px rgba(255,212,59,0.95)' }, { boxShadow: '0 0 0 rgba(255,212,59,0)' }],
+        bannerSpec.kind === 'user' ? { duration: 500, iterations: 3 } : { duration: 1100, iterations: 4 });
+      } catch { /* animation is decoration only */ }
+    }
+  }
+  function setBanner(spec) {
+    bannerSpec = spec && spec.text ? { kind: spec.kind, text: String(spec.text) } : null;
+    if (bannerSpec && !root) build();
+    if (!root) return;
+    if (bannerSpec) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
+    applyBanner();
+    applyCollapsed();
+    if (!bannerSpec && !hasSuggestion) root.style.display = 'none';
+    else if (!bannerSpec) root.style.display = 'block';
+  }
+
   function setCollapsed(v) { collapsed = !!v; if (els) applyCollapsed(); }
 
   function place() {
@@ -136,7 +188,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     root.style.left = `${p.left}px`; root.style.top = `${p.top}px`; root.style.width = `${p.width}px`;
   }
 
-  function show() { if (!root) build(); place(); root.style.display = 'block'; }
+  function show() { if (!root) build(); place(); root.style.display = bannerSpec ? 'flex' : 'block'; }
 
   function setHint(source, reason) {
     els.hint.textContent = '';
@@ -148,24 +200,30 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
 
   return {
     thinking(best, san, note) {
+      hasSuggestion = true;
       show();
+      applyCollapsed();
       els.move.textContent = heading(best, san);
       els.text.textContent = 'Thinking…';
       els.note.textContent = note || '';
       els.hint.textContent = '';
     },
     result(best, { text, source, reason, san, note } = {}) {
+      hasSuggestion = true;
       show();
+      applyCollapsed();
       els.move.textContent = heading(best, san);
       els.note.textContent = note || '';
       els.text.textContent = text || '';
       setHint(source, reason);
     },
     setMode(id) { applyMode(id); },
+    setBanner,
+    getBanner: () => bannerSpec,
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
-    clear() { if (root) { root.style.display = 'none'; els.text.textContent = ''; els.note.textContent = ''; els.move.textContent = ''; els.hint.textContent = ''; } },
+    clear() { hasSuggestion = false; if (root) { root.style.display = bannerSpec ? 'flex' : 'none'; applyCollapsed(); els.text.textContent = ''; els.note.textContent = ''; els.move.textContent = ''; els.hint.textContent = ''; } },
     destroy() { if (root) { root.remove(); root = null; els = null; } },
   };
 }
