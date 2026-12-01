@@ -87,7 +87,7 @@ test('fallback: principle-based, < 50 words, SAN-free of coordinates, never thro
   }
 });
 
-test('gemini request: model substituted, key in header not URL, thinking off for 2.5-flash, generous tokens', () => {
+test('gemini request: model substituted, key in header not URL, thinking off for 2.5-flash, generous tokens (2.5 legacy)', () => {
   const r = buildRequest({ provider: 'gemini', apiKey: KEY, model: 'gemini-2.5-flash' }, { system: 's', user: 'u' });
   assert.match(r.endpoint, /models\/gemini-2\.5-flash:generateContent$/);
   assert.ok(!r.endpoint.includes(KEY)); assert.equal(r.init.headers['x-goog-api-key'], KEY);
@@ -95,6 +95,15 @@ test('gemini request: model substituted, key in header not URL, thinking off for
   assert.equal(b.generationConfig.thinkingConfig.thinkingBudget, 0); assert.ok(b.generationConfig.maxOutputTokens >= 256);
   const pro = JSON.parse(buildRequest({ provider: 'gemini', apiKey: KEY, model: 'gemini-2.5-pro' }, { system: 's', user: 'u' }).init.body);
   assert.equal(pro.generationConfig.thinkingConfig, undefined);
+});
+test('gemini 3.x request: thinkingLevel low (never budget/minimal), no temperature, default is gemini-flash-latest', () => {
+  const body = (model) => JSON.parse(buildRequest({ provider: 'gemini', apiKey: KEY, model }, { system: 's', user: 'u' }).init.body);
+  for (const m of [undefined, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']) {
+    const g = body(m).generationConfig;
+    assert.deepEqual(g.thinkingConfig, { thinkingLevel: 'low' }, String(m));
+    assert.equal(g.temperature, undefined); assert.ok(g.maxOutputTokens >= 512);
+  }
+  assert.match(buildRequest({ provider: 'gemini', apiKey: KEY }, { system: 's', user: 'u' }).endpoint, /models\/gemini-flash-latest:generateContent$/);
 });
 test('gemini parsing: thought parts skipped, multi-part joined', async () => {
   assert.equal(extractText('gemini', { candidates: [{ content: { parts: [{ text: 'hidden', thought: true }, { text: 'Control the ' }, { text: 'centre.' }] } }] }), 'Control the centre.');
@@ -109,7 +118,7 @@ test('gemini failure shapes -> fallback with short, key-free reason', async () =
     [resp(200, { promptFeedback: { blockReason: 'SAFETY' } }), /empty response \(SAFETY\)/],
     [resp(200, {}), /empty response/],
     [{ ok: true, status: 200, json: async () => { throw new Error('bad json ' + KEY); } }, /bad response/],
-    [resp(404, { error: { message: `models/gemini-1.5-flash is not found ${KEY}` } }), /HTTP 404 model not found/],
+    [resp(404, { error: { message: `models/gemini-1.5-flash is not found ${KEY}` } }), /HTTP 404 models\/gemini-1\.5-flash is not found \*\*\* - set Model in options/],
     [resp(400, { error: { message: `API key not valid ${KEY}` } }), /HTTP 400/],
     [resp(403, { error: { message: 'denied' } }), /HTTP 403/], [resp(429, {}), /HTTP 429 rate limited/],
     [resp(500, { error: { message: `Internal ${KEY}` } }), /HTTP 500/], [resp(503, 'not-json'), /HTTP 503/],
@@ -117,9 +126,17 @@ test('gemini failure shapes -> fallback with short, key-free reason', async () =
   for (const [res, re] of shapes) {
     const r = await gem(res).explain(pos);
     assert.equal(r.source, 'fallback'); assert.match(r.reason, re); assert.ok(r.text);
-    assert.ok(!JSON.stringify(r).includes(KEY), 'key never leaks'); assert.ok(r.reason.length <= 80);
+    assert.ok(!JSON.stringify(r).includes(KEY), 'key never leaks'); assert.ok(r.reason.length <= (/HTTP 404/.test(r.reason) ? 160 : 80));
     assert.ok(words(r.text) < 50);
   }
+});
+test('gemini 404: provider message snippet (<=120, key redacted) + hint', async () => {
+  const msg = `This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.8-flash. ${KEY} We recommend the Interactions API`;
+  const r = await gem(resp(404, { error: { message: msg } })).explain(pos);
+  assert.match(r.reason, /^HTTP 404 This model models\/gemini-2\.5-flash is no longer available/);
+  assert.match(r.reason, / - set Model in options$/);
+  assert.ok(!r.reason.includes(KEY)); assert.ok(r.reason.length <= 160);
+  assert.match((await gem(resp(404, {})).explain(pos)).reason, /^HTTP 404 model not found - set Model in options$/);
 });
 test('reasons: no key, timeout, network error, no leak of fetch error text', async () => {
   const svc = (fetchImpl, s = {}) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, timeoutMs: 20, ...s }), fetchImpl });

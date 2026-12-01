@@ -6,7 +6,7 @@ import { moveFacts } from './san.js';
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-6-luna' },
   anthropic: { label: 'Anthropic', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-haiku-5-5' },
-  gemini: { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-3.5-flash-lite' },
+  gemini: { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-flash-latest' },
 };
 export const DEFAULT_SETTINGS = { provider: 'openai', endpoint: '', model: '', apiKey: '', timeoutMs: 8000 };
 const STORAGE_KEY = 'chessmate.settings';
@@ -161,10 +161,18 @@ export function buildRequest(settings, { system, user }) {
     body = { model, max_tokens: 120, system, messages: [{ role: 'user', content: user }] };
   } else if (provider === 'gemini') {
     h['x-goog-api-key'] = settings.apiKey;
-    // Gemini 2.5 "thinking" models spend output tokens on hidden thoughts; with a small cap the visible text comes back
-    // empty. Disable thinking where allowed (not for pro, which rejects budget 0) and leave generous headroom.
-    const generationConfig = { maxOutputTokens: 512, temperature: 0.3 };
-    if (/gemini-2\.5-(flash|flash-lite)/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    // Thinking models spend output tokens on hidden thoughts; with a small cap the visible text comes back empty.
+    // - Gemini 2.5 flash/flash-lite: thinkingBudget 0 disables thinking (pro rejects 0, so it is left alone).
+    // - Gemini 3.x flash + the *-latest aliases: use thinkingLevel 'low' (3.8 Flash rejects 'minimal' with HTTP 400, and
+    //   thinkingBudget must not be sent alongside a level). Google advises leaving temperature at its default (1.0) on
+    //   Gemini 3, so it is omitted there.
+    // Thought parts are still filtered in extractText and maxOutputTokens leaves generous headroom.
+    const generationConfig = { maxOutputTokens: 1024 };
+    if (/gemini-3[\w.-]*|gemini-(flash|flash-lite)-latest/i.test(model)) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
+    else {
+      generationConfig.temperature = 0.3;
+      if (/gemini-2\.5-(flash|flash-lite)/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
     body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: user }] }], generationConfig };
   } else {
     h.authorization = `Bearer ${settings.apiKey}`;
@@ -180,15 +188,15 @@ export function extractText(provider, json) {
 }
 
 /** Short, key-free reason string for the UI. Never contains the API key. */
-export function safeReason(msg, key) {
+export function safeReason(msg, key, max = 80) {
   let r = String(msg ?? '').replace(/\s+/g, ' ').trim();
   if (key) r = r.split(String(key)).join('***');
   r = r.replace(/AIza[\w-]{10,}|sk-[\w-]{8,}/g, '***');
-  return r.length > 80 ? r.slice(0, 79) + '…' : r;
+  return r.length > max ? r.slice(0, max - 1) + '…' : r;
 }
 const STATUS_TEXT = { 400: 'bad request', 401: 'bad key', 403: 'key not allowed', 404: 'model not found', 429: 'rate limited' };
 
-class AiError extends Error {}
+class AiError extends Error { constructor(m, max) { super(m); this.max = max; } }
 
 /** createRationaleService({getSettings, fetchImpl}).explain({fen,best,pv,eval}) -> {text, source:'llm'|'fallback', reason?} */
 export function createRationaleService({ getSettings: gs = getSettings, fetchImpl = globalThis.fetch?.bind(globalThis) } = {}) {
@@ -211,6 +219,11 @@ export function createRationaleService({ getSettings: gs = getSettings, fetchImp
           let detail = '';
           try { const j = await res.json(); detail = j?.error?.message || (typeof j?.error === 'string' ? j.error : ''); } catch { /* ignore */ }
           const word = STATUS_TEXT[res.status] || '';
+          if (res.status === 404) {
+            // The provider message says why (e.g. "model no longer available"); show a short, key-free snippet.
+            const snip = safeReason(detail, settings.apiKey, 120);
+            throw new AiError(`HTTP 404 ${snip || word} - set Model in options`, 160);
+          }
           throw new AiError(`HTTP ${res.status}${word ? ' ' + word : ''}${detail && !word ? ' ' + detail : ''}`);
         }
         let json;
@@ -227,7 +240,7 @@ export function createRationaleService({ getSettings: gs = getSettings, fetchImp
       return { text, source: 'llm' };
     } catch (e) {
       // never surface/log anything that could contain the key: only our own short messages, redacted
-      return fb(e instanceof AiError ? safeReason(e.message, settings.apiKey) : 'network error');
+      return fb(e instanceof AiError ? safeReason(e.message, settings.apiKey, e.max || 80) : 'network error');
     } finally { clearTimeout(timer); }
   }
   return { explain };

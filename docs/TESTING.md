@@ -14,11 +14,11 @@ Automated: `cd extension && npm test` (node only; no browser). Everything below 
 3. In ChessMate's options page enter:
    - **Provider:** Google Gemini
    - **Endpoint:** leave empty (the built-in Gemini endpoint is used)
-   - **Model:** leave empty for the default (`gemini-3.5-flash-lite`), or type another Gemini model id
+   - **Model:** leave empty for the default (`gemini-flash-latest`), or type another Gemini model id
    - **API key:** paste the key, then **Save** (expect "Saved.")
 4. Keep the key private; it is stored only in `chrome.storage.local` and sent only to Google in a request header.
 
-Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku-5-5`, Gemini `gemini-3.5-flash-lite`.
+Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku-5-5`, Gemini `gemini-flash-latest` (a Google alias for the newest Flash model; pin e.g. `gemini-3.8-flash` if you want a fixed model).
 
 ## 1. Load the extension
 1. Open `chrome://extensions`, enable **Developer mode** (top right).
@@ -63,10 +63,24 @@ Panel + LLM (M3)
 "Why this move" panel (issue #12)
 - [ ] Heading shows the move in SAN (e.g. `Nf3`, `O-O`, `Qxf7#`), not coordinates; a "Why" label and 1-2 sentences follow.
 - [ ] With a Gemini key: text is a teaching-style principle (development / centre / king safety / tactic / material), **under 50 words**, no markdown, no other moves mentioned. Try 5+ positions incl. a capture, a check, castling.
-- [ ] Source line says "Source: AI"; if the call fails it says e.g. "Source: basic tip · AI error: HTTP 404 model not found · check options" (never shows the key). Test with a wrong key, a wrong model name in options, and offline.
+- [ ] Source line says "Source: AI"; if the call fails it says e.g. "Source: basic tip · AI error: HTTP 404 This model models/… is no longer available … - set Model in options · check options" (never shows the key). Test with a wrong key, a wrong model name in options, and offline.
 - [ ] Without a key: basic tip is principle-based (e.g. "Development: the knight comes out toward the centre..."), "no API key" + link opens options.
 - [ ] Placement on the play-bots page: panel sits beside the board in the free area of the right column (below the bot chat bubble/"Play Bots" header, around/below the move list, above the bottom buttons). It does NOT cover the chat bubble, header, move list, or buttons. Check at a few window widths/zoom levels; when too narrow it moves to the bottom-right corner, never over the board.
 - [ ] Collapse button (–/+) hides/shows the text; the rest of the page stays clickable (clicks pass through the panel except the button/link).
-- [ ] Verify the Gemini default model (`gemini-3.5-flash-lite`, thinking disabled) responds; a custom model name in options works.
+- [ ] Verify the Gemini default model (`gemini-flash-latest`, `thinkingLevel: low`) responds; a custom model name in options works.
+
+## Troubleshooting Gemini (HTTP 404 / empty answers)
+Models get retired (e.g. `gemini-2.5-flash` now returns 404 "no longer available to new users"). Check what **your** key can use. Replace `PASTE_REAL_KEY_HERE` with your key (don't paste it into issues or chat):
+```bash
+# list models your key can call generateContent on
+curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200" \
+  | jq -r '.models[] | select(.supportedGenerationMethods | index("generateContent")) | .name'
+
+# test one model exactly as ChessMate calls it (Gemini 3.x: thinkingLevel low; 3.8 Flash rejects "minimal")
+curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" -H "content-type: application/json" \
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent" \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Say hi in 5 words."}]}],"generationConfig":{"maxOutputTokens":1024,"thinkingConfig":{"thinkingLevel":"low"}}}' | jq .
+```
+Then put a listed model id in options -> Model. A 404 shows the provider's message in the panel's source line. Empty answers (`empty response (MAX_TOKENS)`) mean hidden thinking ate the output budget.
 
 Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).
