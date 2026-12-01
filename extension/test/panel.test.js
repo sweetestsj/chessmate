@@ -15,10 +15,10 @@ function fakeDoc() {
 
 test('panelPosition right of board, fallback when no room', () => {
   assert.deepEqual(panelPosition({ left: 100, right: 700, top: 50, width: 600, height: 600 }, 1400, 900),
-    { left: 716, top: 50, width: 260 });
+    { left: 716, top: Math.round(50 + 600 * 0.47), width: 260 });
   const f = panelPosition({ left: 100, right: 1300, top: 50, width: 1200, height: 600 }, 1400, 900);
-  assert.equal(f.top, 72); assert.equal(f.left, 1400 - 260 - 16);
-  assert.equal(panelPosition(null, 1400, 900).top, 72);
+  assert.equal(f.left, 1400 - 260 - 16); assert.ok(f.top > 450, 'corner fallback is bottom, not over top-right site UI');
+  assert.ok(panelPosition(null, 1400, 900).top > 450);
 });
 
 test('moveLabel', () => {
@@ -52,7 +52,7 @@ test('requestRationale: uses background reply, falls back on failure', async () 
   assert.deepEqual(ok, { text: 'hi', source: 'llm' });
   assert.equal(sent.type, 'chessmate:explain'); assert.equal(sent.input.junk, undefined);
   for (const sendMessage of [async () => { throw new Error('x'); }, async () => undefined, () => { throw new Error('sync'); }]) {
-    assert.deepEqual(await requestRationale({ best: 'e2e4' }, { sendMessage, fallback: () => 'FB' }), { text: 'FB', source: 'fallback' });
+    assert.deepEqual(await requestRationale({ best: 'e2e4' }, { sendMessage, fallback: () => 'FB' }), { text: 'FB', source: 'fallback', reason: 'extension messaging failed' });
   }
 });
 
@@ -79,4 +79,39 @@ test('background handler', async () => {
   await handleMessage({ type: 'chessmate:openOptions' }, { service, openOptions: () => opened++ });
   assert.equal(opened, 1);
   assert.equal(handleMessage({ type: 'other' }, { service }), undefined);
+});
+
+test('panel placement: below the chat/header band, beside board, narrow width, anchor push', () => {
+  const rect = { left: 140, right: 580, top: 35, width: 440, height: 435 };
+  const p = panelPosition(rect, 1024, 565);
+  assert.ok(p.top >= rect.top + rect.height * 0.4, 'not over the bot chat bubble / header');
+  assert.ok(p.left > rect.right, 'never over the board');
+  assert.ok(p.left + p.width <= 1024 - 12);
+  assert.equal(panelPosition(rect, 1024, 565, 260, rect.top + rect.height * 0.55).top, Math.round(rect.top + rect.height * 0.55 + 8));
+  assert.equal(panelPosition(rect, 1024, 565, 260, 5).top, p.top, 'bogus anchor ignored');
+  assert.ok(panelPosition({ ...rect, right: 900 }, 1024, 565).left > 600, 'too narrow beside board -> corner');
+});
+
+test('panel: SAN heading, Why label, collapse toggle, error reason line', async () => {
+  const doc = fakeDoc();
+  const panel = createPanel({ doc, getBoard: () => null });
+  const flow = createPanelFlow({ panel, explain: async () => ({ text: 'Development: knights belong near the centre.', source: 'fallback', reason: 'HTTP 404 model not found' }) });
+  await flow.show('g1f3', {}, 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  const root = doc.body.children[0];
+  const t = root.textContent;
+  assert.ok(t.includes('Nf3') && !t.includes('g1'), 'SAN heading, not coordinates');
+  assert.ok(t.includes('Why') && t.includes('Development: knights'));
+  assert.ok(t.includes('AI error: HTTP 404 model not found'));
+  assert.equal(root.style.pointerEvents, 'none');
+  const toggle = root.children[0].children[1];
+  toggle.listeners.click({});
+  assert.equal(panel.isCollapsed(), true);
+  assert.equal(root.children[2].style.display, 'none');
+  toggle.listeners.click({});
+  assert.equal(root.children[2].style.display, 'block');
+});
+
+test('requestRationale passes through bounded reason', async () => {
+  const r = await requestRationale({ best: 'e2e4' }, { sendMessage: async () => ({ text: 'x', source: 'fallback', reason: 'q'.repeat(500) }), fallback: () => 'FB' });
+  assert.equal(r.reason.length, 80);
 });
