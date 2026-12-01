@@ -60,3 +60,8 @@ const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate });  //
 - Settings (`getSettings`/`saveSettings`, key `chessmate.settings`) are edited on the options page (`src/options.html`). Providers: `openai` (any OpenAI-compatible endpoint), `anthropic`, `gemini`.
 - The API key is sent only in request headers and is never logged or put in errors/text.
 - Note: cross-origin fetch from a content script is subject to page CORS/CSP; call `explain` from an extension page/service worker (host_permissions are in the manifest) if the UI hits that.
+
+## Side panel (M3 UI)
+- `extension/src/panel.js`: `createPanel` (fixed-position div, `pointer-events:none` except the options link, placed 16px right of the board's bounding rect, fixed top-right fallback when there is no room), `createPanelFlow` (generation counter discards stale async results; `clear()` invalidates), `requestRationale` (messages the service worker, falls back to local `fallbackText`). All text via `textContent`.
+- `content.js`: `onArrow(best,res,fen)` draws the arrow first, then `flow.show` ("Thinking…" -> rationale); `onClear` (opponent's turn / board or FEN change) clears the panel.
+- `extension/src/background.js` (manifest `background.service_worker`, `type: module`): pure `handleMessage(msg,{service,openOptions})` for `chessmate:explain` / `chessmate:openOptions`; runs `createRationaleService` outside the page so chess.com CORS/CSP can't block the LLM fetch. The API key stays in the worker.
