@@ -15,7 +15,7 @@ label{display:block;margin:.8em 0}input,select{width:100%;padding:4px;box-sizing
 <p>Optional: add an LLM API key for richer explanations. Without one, simple built-in text is used. The key is stored locally in this browser only.</p>
 <label>Provider <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select><span class="err" id="err-provider"></span></label>
 <label>Custom endpoint (optional; https only, or http://localhost) <input id="endpoint" placeholder="leave empty for the provider default"><span class="err" id="err-endpoint"></span></label>
-<label>Model (optional; blank = provider default) <input id="model"><span class="err" id="err-model"></span></label>
+<label>Model (optional; blank = provider default, Gemini: gemini-flash-latest. If you get "model no longer available", type e.g. gemini-3.8-flash) <input id="model"><span class="err" id="err-model"></span></label>
 <label>API key <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
 <button id="save">Save</button> <span id="status" role="status"></span>
 <script type="module" src="options.js"></script></body></html>
