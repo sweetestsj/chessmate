@@ -46,3 +46,22 @@ also sets `wasm-unsafe-eval` for extension pages should we move to an offscreen 
 
 Loading: MV3 content scripts can't be ES modules, so `manifest.json` injects the classic `src/loader.js`, which
 `import()`s `src/content.js` from the extension origin (`src/*.js` are web-accessible).
+
+## LLM rationale (M3)
+`extension/src/rationale.js` (the engine picks the move; the LLM only explains it).
+```js
+import { createRationaleService } from './rationale.js';
+const svc = createRationaleService();            // defaults: chrome.storage.local settings + global fetch
+const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate });  // or eval: number|{evalCp,mate}
+```
+- Input: pass the `engine.analyze()` result plus `fen` directly (`best` may be `{from,to,promotion}` or a UCI string).
+- Output: `Promise<{text, source: 'llm'|'fallback'}>`; never rejects. `text` is plain, ≤280 chars, ≤2 sentences.
+- Fallback (no key, offline, HTTP error, empty reply, 8s timeout) gives e.g. "Stockfish likes e2e4; you're slightly better."
+- Settings (`getSettings`/`saveSettings`, key `chessmate.settings`) are edited on the options page (`src/options.html`). Providers: `openai` (any OpenAI-compatible endpoint), `anthropic`, `gemini`.
+- The API key is sent only in request headers and is never logged or put in errors/text.
+- Note: cross-origin fetch from a content script is subject to page CORS/CSP; call `explain` from an extension page/service worker (host_permissions are in the manifest) if the UI hits that.
+
+## Side panel (M3 UI)
+- `extension/src/panel.js`: `createPanel` (fixed-position div, `pointer-events:none` except the options link, placed 16px right of the board's bounding rect, fixed top-right fallback when there is no room), `createPanelFlow` (generation counter discards stale async results; `clear()` invalidates), `requestRationale` (messages the service worker, falls back to local `fallbackText`). All text via `textContent`.
+- `content.js`: `onArrow(best,res,fen)` draws the arrow first, then `flow.show` ("Thinking…" -> rationale); `onClear` (opponent's turn / board or FEN change) clears the panel.
+- `extension/src/background.js` (manifest `background.service_worker`, `type: module`): pure `handleMessage(msg,{service,openOptions})` for `chessmate:explain` / `chessmate:openOptions`; runs `createRationaleService` outside the page so chess.com CORS/CSP can't block the LLM fetch. The API key stays in the worker.

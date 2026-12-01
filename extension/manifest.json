@@ -1,9 +1,51 @@
-{ "manifest_version": 3, "name": "ChessMate", "version": "0.1.0",
+{
+  "manifest_version": 3,
+  "name": "ChessMate",
+  "version": "0.1.0",
   "description": "Move suggestions with short explanations on chess.com",
-  "content_scripts": [{ "matches": ["https://www.chess.com/*"], "js": ["src/loader.js"] }],
-  "web_accessible_resources": [{
-    "resources": ["src/*.js", "vendor/stockfish/stockfish-lite-single.js", "vendor/stockfish/stockfish-lite-single.wasm"],
-    "matches": ["https://www.chess.com/*"]
-  }],
-  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" }
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.chess.com/*"
+      ],
+      "js": [
+        "src/loader.js"
+      ]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/*.js",
+        "vendor/stockfish/stockfish-lite-single.js",
+        "vendor/stockfish/stockfish-lite-single.wasm"
+      ],
+      "matches": [
+        "https://www.chess.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://api.openai.com/*",
+    "https://api.anthropic.com/*",
+    "https://generativelanguage.googleapis.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*"
+  ],
+  "options_ui": {
+    "page": "src/options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  }
 }
