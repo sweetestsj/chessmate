@@ -4,9 +4,9 @@
 import { moveFacts } from './san.js';
 
 export const PROVIDERS = {
-  openai: { label: 'OpenAI-compatible', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4o-mini' },
-  anthropic: { label: 'Anthropic', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-haiku-4-5' },
-  gemini: { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-2.5-flash' },
+  openai: { label: 'OpenAI-compatible', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-6-luna' },
+  anthropic: { label: 'Anthropic', endpoint: 'https://api.anthropic.com/v1/messages', model: 'claude-haiku-5-5' },
+  gemini: { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent', model: 'gemini-3.5-flash-lite' },
 };
 export const DEFAULT_SETTINGS = { provider: 'openai', endpoint: '', model: '', apiKey: '', timeoutMs: 8000 };
 const STORAGE_KEY = 'chessmate.settings';

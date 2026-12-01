@@ -88,7 +88,7 @@ test('fallback: principle-based, < 50 words, SAN-free of coordinates, never thro
 });
 
 test('gemini request: model substituted, key in header not URL, thinking off for 2.5-flash, generous tokens', () => {
-  const r = buildRequest({ provider: 'gemini', apiKey: KEY }, { system: 's', user: 'u' });
+  const r = buildRequest({ provider: 'gemini', apiKey: KEY, model: 'gemini-2.5-flash' }, { system: 's', user: 'u' });
   assert.match(r.endpoint, /models\/gemini-2\.5-flash:generateContent$/);
   assert.ok(!r.endpoint.includes(KEY)); assert.equal(r.init.headers['x-goog-api-key'], KEY);
   const b = JSON.parse(r.init.body);
