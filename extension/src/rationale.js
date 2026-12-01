@@ -66,7 +66,8 @@ function factsText(f) {
   return bits.join('; ');
 }
 
-export function buildPrompt({ fen, best, pv = [], eval: ev, evalCp, mate } = {}) {
+export function buildPrompt(input) {
+  const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
   const bestMove = moveStr(best);
   const e = normEval({ eval: ev, evalCp, mate });
   const f = moveFacts(fen, best);
@@ -122,7 +123,8 @@ export function sanitize(text) {
 }
 
 /** Principle-based offline text from deterministic position facts (<50 words). */
-export function fallbackText({ fen, best, eval: ev, evalCp, mate } = {}) {
+export function fallbackText(input) {
+  const { fen, best, eval: ev, evalCp, mate } = input || {};
   const f = moveFacts(fen, best);
   const { cp, mate: mt } = normEval({ eval: ev, evalCp, mate });
   const m = f?.san || moveStr(best);
@@ -190,7 +192,8 @@ class AiError extends Error {}
 
 /** createRationaleService({getSettings, fetchImpl}).explain({fen,best,pv,eval}) -> {text, source:'llm'|'fallback', reason?} */
 export function createRationaleService({ getSettings: gs = getSettings, fetchImpl = globalThis.fetch?.bind(globalThis) } = {}) {
-  async function explain(input = {}) {
+  async function explain(input) {
+    input = input || {};
     const fb = (reason) => ({ text: fallbackText(input), source: 'fallback', reason });
     let settings;
     try { settings = await gs(); } catch { return fb('settings unavailable'); }
