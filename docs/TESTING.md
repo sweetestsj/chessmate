@@ -2,6 +2,24 @@
 
 Automated: `cd extension && npm test` (node only; no browser). Everything below is browser-only and was **unverified** in M2/M3/M4 PRs.
 
+## 0. Before you start
+1. Clone the repo: `git clone https://github.com/sweetestsj/chessmate.git && cd chessmate`
+2. Install Node.js (only needed for the automated tests): `brew install node` (macOS/Homebrew) or download it from https://nodejs.org.
+3. Optional sanity check: `cd extension && npm test` (node only, no browser needed).
+4. Load the extension in Chrome (details in section 1): `chrome://extensions` -> Developer mode -> **Load unpacked** -> select the **`extension/`** folder (the one containing `manifest.json`), **not** the repo root.
+
+## Getting a Gemini API key (free tier available)
+1. Go to https://aistudio.google.com/apikey and sign in with a Google account.
+2. Click **Create API key** (pick or create a project) and copy the key.
+3. In ChessMate's options page enter:
+   - **Provider:** Google Gemini
+   - **Endpoint:** leave empty (the built-in Gemini endpoint is used)
+   - **Model:** leave empty for the default (`gemini-3.5-flash-lite`), or type another Gemini model id
+   - **API key:** paste the key, then **Save** (expect "Saved.")
+4. Keep the key private; it is stored only in `chrome.storage.local` and sent only to Google in a request header.
+
+Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku-5-5`, Gemini `gemini-3.5-flash-lite`.
+
 ## 1. Load the extension
 1. Open `chrome://extensions`, enable **Developer mode** (top right).
 2. Click **Load unpacked** and select the repo's `extension/` folder.
