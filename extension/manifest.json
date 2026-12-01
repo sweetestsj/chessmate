@@ -16,7 +16,14 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "src/*.js",
+        "src/content.js",
+        "src/overlay.js",
+        "src/panel.js",
+        "src/rationale.js",
+        "src/turn.js",
+        "src/board.js",
+        "src/engine.js",
+        "src/fairplay.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],
@@ -38,7 +45,8 @@
   ],
   "optional_host_permissions": [
     "https://*/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "http://127.0.0.1/*"
   ],
   "options_ui": {
     "page": "src/options.html",

@@ -99,7 +99,7 @@ export function fallbackText({ best, eval: ev, evalCp, mate } = {}) {
 
 // ---- provider requests ----
 export function buildRequest(settings, { system, user }) {
-  const provider = PROVIDERS[settings.provider] ? settings.provider : 'openai';
+  const provider = Object.hasOwn(PROVIDERS, settings.provider) ? settings.provider : 'openai';
   const p = PROVIDERS[provider];
   const model = settings.model || p.model;
   const endpoint = (settings.endpoint || p.endpoint).replace('{model}', encodeURIComponent(model));

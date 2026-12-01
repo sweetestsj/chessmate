@@ -1,24 +1,39 @@
 import { getSettings, saveSettings } from './rationale.js';
+import { validateSettings, permissionOrigin } from './settings-ui.js';
+import { FAIRPLAY_TITLE, FAIRPLAY_TEXT, LEARNING_TEXT } from './fairplay.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
 const $ = (id) => document.getElementById(id);
 
+/** Ask for the single custom-endpoint origin. Returns true if granted/not needed. */
 async function requestHost(endpoint) {
-  try {
-    const origin = new URL(endpoint).origin + '/*';
-    await chrome.permissions?.request({ origins: [origin] });
-  } catch { /* invalid URL or permission denied: save anyway */ }
+  const origin = permissionOrigin(endpoint);
+  if (!origin) return true;
+  try { return !!(await chrome.permissions.request({ origins: [origin] })); } catch { return false; }
+}
+
+function setStatus(text, kind) {
+  const s = $('status');
+  s.textContent = text;
+  s.className = kind || '';
 }
 
 async function init() {
+  $('fairplayTitle').textContent = `${FAIRPLAY_TITLE}: `;
+  $('fairplayText').textContent = FAIRPLAY_TEXT;
+  $('learning').textContent = LEARNING_TEXT;
   const s = await getSettings();
   for (const f of FIELDS) $(f).value = s[f] || '';
   $('save').addEventListener('click', async () => {
     const v = {};
     for (const f of FIELDS) v[f] = $(f).value.trim();
-    if (v.endpoint) await requestHost(v.endpoint);
-    await saveSettings(v);
-    $('status').textContent = 'Saved.';
+    const r = validateSettings(v);
+    for (const f of FIELDS) $(`err-${f}`).textContent = r.errors[f] || '';
+    if (!r.ok) { setStatus('Not saved: fix the highlighted fields.', 'error'); return; }
+    const granted = await requestHost(v.endpoint);
+    try { await saveSettings(v); } catch { setStatus('Could not save settings (storage unavailable).', 'error'); return; }
+    if (!granted) setStatus('Saved, but permission for the custom endpoint was denied, so AI calls to it will fail. Save again to re-request.', 'warn');
+    else setStatus(['Saved.', ...r.warnings].join(' '), 'ok');
   });
 }
 if (typeof document !== 'undefined') init();

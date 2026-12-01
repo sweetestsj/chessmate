@@ -1,0 +1,45 @@
+# Manual testing (owner)
+
+Automated: `cd extension && npm test` (node only; no browser). Everything below is browser-only and was **unverified** in M2/M3/M4 PRs.
+
+## 1. Load the extension
+1. Open `chrome://extensions`, enable **Developer mode** (top right).
+2. Click **Load unpacked** and select the repo's `extension/` folder.
+3. Confirm ChessMate 0.1.0 appears with no errors. Open **Errors**/**service worker** inspector to watch for problems. After code changes press the reload icon.
+
+## 2. Configure (options page)
+1. On the extension card: **Details -> Extension options** (opens a tab).
+2. Check the red fair-play notice and green learning-mode notice are always visible.
+3. Pick a provider, optionally a model (blank = default), paste your API key, **Save**. Expect "Saved."
+4. Validation: endpoint `http://example.com` -> "Not saved" with a field error; key with a space -> error; empty key -> saved with the "built-in explanations" note.
+5. Custom endpoint (e.g. `https://openrouter.ai/api/v1/chat/completions`): Chrome shows a **permissions prompt** for that single host. Allow -> "Saved."; Deny -> warning that calls will fail. Built-in provider hosts and empty endpoint must NOT prompt.
+6. Reload the options page: values persist.
+
+## 3. Verification checklist on chess.com
+Use an **unrated** game vs computer or a puzzle/analysis board (don't use engine help in rated games).
+
+Banner (M4)
+- [ ] On first visit to an `https://www.chess.com/*` page a red fair-play banner shows at the top.
+- [ ] Click **I understand**: it disappears; reload and open another chess.com tab: it stays gone.
+- [ ] Clear it again: DevTools -> Application -> Extension storage, or `chrome.storage.local.remove('chessmate.fairplayDismissed')` in the service worker console; banner returns.
+- [ ] Banner does not cover/break move buttons badly; nothing is disabled when it shows.
+
+Board parsing (M1/M2)
+- [ ] Game vs computer as White and as Black (flipped board): no console errors from ChessMate.
+- [ ] Move-list selector (`MOVE_SELECTOR` in `board.js`) finds moves; FEN (see `[ChessMate]` debug logs) matches the position, incl. castling/en passant.
+
+Engine + overlay (M2)
+- [ ] Stockfish WASM loads under chess.com's CSP (blob worker; no CSP errors in the page console, `Refused to ...`). If it fails, note the exact error.
+- [ ] On your turn an arrow appears on the best move, aligned with squares, on both orientations; not on opponent's turn.
+- [ ] Arrow clears/updates after each move; survives board re-render, resize, new game (MutationObserver loop doesn't spin CPU).
+- [ ] Clicks on pieces pass through the overlay (pointer-events none).
+
+Panel + LLM (M3)
+- [ ] Side panel appears right of the board (or top-right if narrow), shows "Thinking…" then move + explanation.
+- [ ] Without API key: "Source: basic" and the options link opens the options page.
+- [ ] With a key: "Source: AI", explanation <= 280 chars; request visible in the service worker Network tab, key only in headers, never in page console.
+- [ ] Wrong key / offline: panel falls back to basic text, no crash.
+- [ ] Rapid moves: stale explanations don't overwrite the newer position.
+- [ ] Each provider you have a key for (OpenAI, Anthropic, Gemini) works.
+
+Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).

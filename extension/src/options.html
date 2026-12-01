@@ -1,11 +1,21 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>ChessMate settings</title>
-<style>body{font:14px sans-serif;max-width:480px;margin:2em auto}label{display:block;margin:.8em 0}input,select{width:100%;padding:4px}</style></head>
+<style>
+body{font:14px sans-serif;max-width:520px;margin:2em auto;padding:0 1em}
+label{display:block;margin:.8em 0}input,select{width:100%;padding:4px;box-sizing:border-box}
+.notice{padding:10px 12px;border-radius:6px;margin:1em 0}
+#fairplay{background:#fdecea;border:1px solid #b3261e;color:#601410}
+#learning{background:#eef6e8;border:1px solid #81b64c}
+.err{color:#b3261e;font-size:12px;min-height:1em}
+#status.ok{color:#2e7d32}#status.warn{color:#8a6100}#status.error{color:#b3261e}
+</style></head>
 <body><h1>ChessMate settings</h1>
+<div id="fairplay" class="notice" role="note"><strong id="fairplayTitle"></strong><span id="fairplayText"></span></div>
+<div id="learning" class="notice" role="note"></div>
 <p>Optional: add an LLM API key for richer explanations. Without one, simple built-in text is used. The key is stored locally in this browser only.</p>
-<label>Provider <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select></label>
-<label>Endpoint (blank = default) <input id="endpoint" placeholder="https://api.openai.com/v1/chat/completions"></label>
-<label>Model (blank = default) <input id="model"></label>
-<label>API key <input id="apiKey" type="password" autocomplete="off"></label>
-<button id="save">Save</button> <span id="status"></span>
+<label>Provider <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select><span class="err" id="err-provider"></span></label>
+<label>Custom endpoint (optional; https only, or http://localhost) <input id="endpoint" placeholder="leave empty for the provider default"><span class="err" id="err-endpoint"></span></label>
+<label>Model (optional; blank = provider default) <input id="model"><span class="err" id="err-model"></span></label>
+<label>API key <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
+<button id="save">Save</button> <span id="status" role="status"></span>
 <script type="module" src="options.js"></script></body></html>
