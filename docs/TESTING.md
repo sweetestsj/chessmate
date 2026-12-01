@@ -83,4 +83,16 @@ curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" -H "content-type: application/j
 ```
 Then put a listed model id in options -> Model. A 404 shows the provider's message in the panel's source line. Empty answers (`empty response (MAX_TOKENS)`) mean hidden thinking ate the output budget.
 
+Mode toggle: Orthodox vs Gimmicky (issue #16)
+- [ ] A compact segmented control (Orthodox | Gimmicky) sits at the bottom of the ChessMate panel and stays visible when the panel is collapsed (–). Default after a fresh install is Orthodox.
+- [ ] Orthodox: arrow + heading show Stockfish's top move (as before).
+- [ ] Gimmicky: arrow, SAN heading and the "Why" text switch to an unusual-but-sound move (flank pawn push, rook lift, rim knight, fianchetto, queen/king manoeuvre...), never a blunder or a hanging piece. Try the start position, an opening, a middlegame, and a position with a free capture/forced mate (should fall back).
+- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; only the Why text reloads), in both directions, many times in a row.
+- [ ] Toggle while the engine is still thinking, or while the opponent is moving: no stale arrow/text from the other mode; the result shows in the currently selected mode.
+- [ ] When Gimmicky has no sound alternative (forced mate, only move, nothing within ~0.5 pawn), the panel shows the best move plus a yellow italic note "… showing the best move".
+- [ ] Gimmicky "Why" (with an AI key) is < 50 words, explains why the offbeat idea is still sound and what it aims for, mentions no other move; without a key the basic text starts with "Offbeat but sound".
+- [ ] Reload the page / restart the browser: the chosen mode is remembered (`chessmate.mode` in chrome.storage.local). Open a second chess.com tab: it follows a mode change made in the first.
+- [ ] Panel clicks: mode buttons are clickable, everything else in the panel still lets clicks through to the page. Check the control fits the 260px panel width (no wrapping) at a few zoom levels.
+- [ ] Engine strength unaffected: Orthodox moves are sensible with MultiPV 5 / 1s search; CPU stays calm.
+
 Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).

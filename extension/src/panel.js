@@ -55,9 +55,9 @@ export function reasonLine(source, reason) {
   return { text: `Source: basic tip · AI error: ${String(reason).slice(0, 80)} · `, link: 'check options' };
 }
 
-export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {} } = {}) {
+export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {}, modes = [], getMode = () => null, onModeChange = () => {} } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false;
+  let root = null, els = null, collapsed = false, activeMode = null;
 
   function build() {
     root = doc.createElement('div');
@@ -82,13 +82,43 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     els.whyLabel = add(els.body, 'div', { fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7' });
     els.whyLabel.textContent = 'Why';
     els.text = add(els.body, 'div', { color: '#ffffff' });
+    els.note = add(els.body, 'div', { marginTop: '4px', fontSize: '11px', fontStyle: 'italic', color: '#ffd479' });
     els.hint = add(els.body, 'div', { marginTop: '6px', fontSize: '11px', opacity: '0.75' });
     els.link = doc.createElement('a');
     Object.assign(els.link.style, { pointerEvents: 'auto', color: '#9ccc65', cursor: 'pointer', textDecoration: 'underline' });
     els.link.setAttribute('role', 'button');
     els.link.addEventListener('click', (e) => { e.preventDefault(); openOptions(); });
+    // compact segmented mode control: in the header block (outside the collapsible body) so it is always visible (footer row)
+    els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', pointerEvents: 'auto', margin: '8px 0 0', borderRadius: '6px', overflow: 'hidden',
+      border: '1px solid rgba(255,255,255,0.18)' });
+    els.modes.setAttribute('role', 'radiogroup');
+    els.modes.setAttribute('aria-label', 'Suggestion mode');
+    els.modeBtns = {};
+    for (const m of modes) {
+      const b = add(els.modes, 'div', { flex: '1 1 0', textAlign: 'center', cursor: 'pointer', userSelect: 'none', padding: '3px 6px', fontSize: '12px', fontWeight: '600' });
+      b.textContent = m.label;
+      b.setAttribute('role', 'radio');
+      b.setAttribute('tabindex', '0');
+      if (m.title) b.setAttribute('title', m.title);
+      const pick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); onModeChange(m.id); };
+      b.addEventListener('click', pick);
+      b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
+      els.modeBtns[m.id] = b;
+    }
+    applyMode(activeMode ?? getMode());
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
+  }
+
+  function applyMode(id) {
+    activeMode = id;
+    if (!els || !els.modeBtns) return;
+    for (const [mid, b] of Object.entries(els.modeBtns)) {
+      const on = mid === id;
+      b.setAttribute('aria-checked', String(on));
+      b.style.background = on ? '#81b64c' : 'rgba(255,255,255,0.06)';
+      b.style.color = on ? '#1b1b1b' : '#f4f4f4';
+    }
   }
 
   function applyCollapsed() {
@@ -117,22 +147,25 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
   const heading = (best, san) => san || moveLabel(best);
 
   return {
-    thinking(best, san) {
+    thinking(best, san, note) {
       show();
       els.move.textContent = heading(best, san);
       els.text.textContent = 'Thinking…';
+      els.note.textContent = note || '';
       els.hint.textContent = '';
     },
-    result(best, { text, source, reason, san } = {}) {
+    result(best, { text, source, reason, san, note } = {}) {
       show();
       els.move.textContent = heading(best, san);
+      els.note.textContent = note || '';
       els.text.textContent = text || '';
       setHint(source, reason);
     },
+    setMode(id) { applyMode(id); },
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
-    clear() { if (root) { root.style.display = 'none'; els.text.textContent = ''; els.move.textContent = ''; els.hint.textContent = ''; } },
+    clear() { if (root) { root.style.display = 'none'; els.text.textContent = ''; els.note.textContent = ''; els.move.textContent = ''; els.hint.textContent = ''; } },
     destroy() { if (root) { root.remove(); root = null; els = null; } },
   };
 }
@@ -143,7 +176,8 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
  */
 export async function requestRationale(input, { sendMessage, fallback }) {
   const msg = { type: 'chessmate:explain', input: {
-    fen: input.fen, best: input.best, pv: input.pv, eval: input.eval, evalCp: input.evalCp, mate: input.mate } };
+    fen: input.fen, best: input.best, pv: input.pv, eval: input.eval, evalCp: input.evalCp, mate: input.mate,
+    mode: input.mode, idea: input.idea } };
   try {
     const r = await sendMessage(msg);
     if (r && typeof r.text === 'string' && r.text) {
@@ -158,12 +192,12 @@ export async function requestRationale(input, { sendMessage, fallback }) {
 export function createPanelFlow({ panel, explain }) {
   let gen = 0;
   return {
-    show(best, res, fen) {
+    show(best, res, fen, { mode, idea, note } = {}) {
       const my = ++gen;
       let san = null;
       try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
-      panel.thinking(best, san);
-      return Promise.resolve(explain({ ...res, best, fen })).then((r) => { if (my === gen) panel.result(best, { ...r, san }); });
+      panel.thinking(best, san, note);
+      return Promise.resolve(explain({ ...res, best, fen, mode, idea })).then((r) => { if (my === gen) panel.result(best, { ...r, san, note }); });
     },
     clear() { gen++; panel.clear(); },
   };

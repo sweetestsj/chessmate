@@ -46,8 +46,22 @@ export function cancelledError() {
 }
 
 /**
+ * Pick the MultiPV lines to trust: the highest depth at which the most lines were reported (so an iteration cut
+ * short by `stop` doesn't leave us with one line at a deeper depth than the rest). Sorted by multipv rank.
+ * Returns [{best:{from,to,promotion}, evalCp, mate, pv, depth, multipv}] (eval is side-to-move relative).
+ */
+export function collectLines(byDepth) {
+  let bestDepth = null, bestSize = 0;
+  for (const [d, m] of byDepth) if (m.size > bestSize || (m.size === bestSize && d > bestDepth)) { bestDepth = d; bestSize = m.size; }
+  if (bestDepth == null) return [];
+  return [...byDepth.get(bestDepth).entries()].sort((a, b) => a[0] - b[0]).map(([i, p]) => ({
+    best: parseBestMove(`bestmove ${p.pv[0]}`), evalCp: p.scoreCp, mate: p.mate, pv: p.pv, depth: p.depth, multipv: i,
+  })).filter((l) => l.best);
+}
+
+/**
  * createEngine({ workerFactory, options? }) -> { analyze, stop, dispose }
- * analyze(fen, {depth|movetime}) -> Promise<{best, evalCp, mate, pv, depth}> (eval is side-to-move relative).
+ * analyze(fen, {depth|movetime, multipv?}) -> Promise<{best, evalCp, mate, pv, depth, lines}> (eval is side-to-move relative).
  * A new analyze() cancels the running one (its promise rejects with AbortError).
  */
 export function createEngine({ workerFactory, options = {} } = {}) {
@@ -57,6 +71,7 @@ export function createEngine({ workerFactory, options = {} } = {}) {
   let disposed = false;
   let ready = null;
   let current = null; // {cancel, done: Promise}
+  let curMultipv = 1; // MultiPV value last sent to the engine (UCI default is 1)
 
   const send = (s) => worker.postMessage(s);
   const waitFor = (pred) => new Promise((resolve) => {
@@ -83,7 +98,8 @@ export function createEngine({ workerFactory, options = {} } = {}) {
     return ready;
   }
 
-  async function analyze(fen, { depth, movetime } = {}) {
+  async function analyze(fen, { depth, movetime, multipv = 1 } = {}) {
+    const mpv = Math.max(1, Math.min(10, Math.floor(Number(multipv)) || 1));
     if (disposed) throw new Error('engine disposed');
     if (typeof fen !== 'string' || !fen.trim()) throw new Error('fen required');
     const prior = current;
@@ -100,20 +116,26 @@ export function createEngine({ workerFactory, options = {} } = {}) {
       if (prior) await prior.done.catch(() => {}); // wait for stale bestmove so it can't pollute this search
       if (cancelled || disposed) throw cancelledError();
       let info = { depth: null, scoreCp: null, mate: null, pv: [] };
+      const byDepth = new Map(); // depth -> Map(multipv index -> info)
       const finished = new Promise((resolve) => {
         listener = (line) => {
           if (line.startsWith('info ')) {
             const p = parseInfoLine(line);
             if (p && p.pv.length && (p.multipv == null || p.multipv === 1)) info = p;
+            if (p && p.pv.length && p.depth != null && (p.scoreCp != null || p.mate != null)) {
+              if (!byDepth.has(p.depth)) byDepth.set(p.depth, new Map());
+              byDepth.get(p.depth).set(p.multipv ?? 1, p);
+            }
           } else if (line.startsWith('bestmove')) { listener = null; resolve(line); }
         };
       });
       mine.stop = () => send('stop');
+      if (mpv !== curMultipv) { send(`setoption name MultiPV value ${mpv}`); curMultipv = mpv; }
       send(`position fen ${fen}`);
       send(movetime ? `go movetime ${movetime}` : `go depth ${depth || 12}`);
       const line = await finished;
       if (cancelled) throw cancelledError();
-      return { best: parseBestMove(line), evalCp: info.scoreCp, mate: info.mate, pv: info.pv, depth: info.depth };
+      return { best: parseBestMove(line), evalCp: info.scoreCp, mate: info.mate, pv: info.pv, depth: info.depth, lines: collectLines(byDepth) };
     })();
     mine.done = run.catch(() => {});
     if (prior) prior.stop && prior.stop();

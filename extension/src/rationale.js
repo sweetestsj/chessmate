@@ -66,6 +66,20 @@ function factsText(f) {
   return bits.join('; ');
 }
 
+/** Plain-language aims of the offbeat ideas produced by modes.js (`idea` tags). */
+const IDEAS = {
+  'flank-pawn': { aim: 'gains space on the wing and prepares a later break' },
+  'pawn-lever': { aim: 'a quiet pawn lever that challenges the enemy pawn structure' },
+  'knight-rim': { aim: 'an unusual knight route that heads for a better square' },
+  'knight-hop': { aim: 'an unexpected knight route to a more active square' },
+  fianchetto: { aim: 'the bishop on the long diagonal eyes the centre from afar' },
+  'rook-lift': { aim: 'the rook swings into the game along an open path' },
+  'queen-manoeuvre': { aim: 'the queen relocates to a more useful post' },
+  'king-walk': { aim: 'the king steps to a safer or more useful square' },
+  retreat: { aim: 'a regrouping step back that keeps the pieces coordinated' },
+  edge: { aim: 'the piece slides to the edge where it is surprisingly useful' },
+};
+
 export function buildPrompt(input) {
   const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
   const bestMove = moveStr(best);
@@ -73,7 +87,15 @@ export function buildPrompt(input) {
   const f = moveFacts(fen, best);
   const label = f?.san || bestMove;
   const line = (pv || []).slice(1, 4).join(' ');
-  const system = 'You are a friendly chess coach teaching a beginner. The engine Stockfish has ALREADY chosen the best move. ' +
+  const gimmicky = input?.mode === 'gimmicky';
+  const idea = IDEAS[input?.idea];
+  const system = gimmicky ? 'You are a friendly chess coach teaching a beginner. The engine Stockfish confirmed this UNUSUAL, offbeat move is still sound ' +
+    '(only a hair worse than its top choice), and the player chose to try something different. ' +
+    `Write the "why": ONE or TWO sentences, strictly under ${MAX_WORDS + 1} words, saying why this offbeat idea is still sound (no tactical or positional problem) ` +
+    'and what it aims for (for example space on the flank, a pawn lever, a rook lift, an unexpected knight route, a fianchetto, surprising the opponent). ' +
+    'Do NOT mention, list or recommend any other move or candidate, and do not write move sequences. ' +
+    'Plain text only: no markdown, no lists, no headings, no preamble.' :
+    'You are a friendly chess coach teaching a beginner. The engine Stockfish has ALREADY chosen the best move. ' +
     `Write the "why": ONE or TWO sentences, strictly under ${MAX_WORDS + 1} words, that TEACH the underlying chess principle ` +
     '(for example development, centre control, king safety, a tactic or threat, winning material, pawn structure, activity). ' +
     'Name the principle in plain words and say how it applies here. Do NOT just restate the move or the evaluation number. ' +
@@ -82,7 +104,9 @@ export function buildPrompt(input) {
   const user = `Position (FEN): ${fen}\nRecommended move: ${label}${f ? ` (UCI ${f.uci})` : ''}\n` +
     (f ? `Facts: ${factsText(f)}\n` : '') +
     `Engine evaluation: ${evalText(e)}\n` + (line ? `Engine's expected continuation (UCI, for your understanding only, do not quote): ${line}\n` : '') +
-    `Teach, in under ${MAX_WORDS + 1} words, the principle behind ${label}.`;
+    (gimmicky ? `Style: unusual but sound move${idea ? `; its idea: ${idea.aim}` : ''}\n` : '') +
+    (gimmicky ? `In under ${MAX_WORDS + 1} words, explain why ${label} is still sound and what it aims for.` :
+      `Teach, in under ${MAX_WORDS + 1} words, the principle behind ${label}.`);
   return { system, user };
 }
 
@@ -142,6 +166,10 @@ export function fallbackText(input) {
   else if (f?.centre) t = `Centre control: the ${f.piece} is stronger in the middle, where it reaches more squares.`;
   else if (f) t = `Activity: this ${f.piece} move improves your pieces' placement and keeps your position safe and coordinated.`;
   else t = `${m ? m + ' is' : 'This is'} the engine's choice because it improves your position.`;
+  const idea = IDEAS[input?.idea];
+  if (input?.mode === 'gimmicky' && !(mt != null && mt !== 0) && !f?.mate) {
+    t = `Offbeat but sound: ${f ? 'this ' + f.piece + ' move' : 'this move'} ${idea ? idea.aim : 'sidesteps the usual choice'}, and the engine finds it costs almost nothing compared with the main line.`;
+  }
   if (mt != null && mt < 0) t = 'You are in danger of being mated, so this is the best defence: protect your king first.';
   else if (cp != null && cp <= -300 && !f?.captured && !f?.check) t = `Defence: you are under pressure, so this ${f?.piece || 'move'} limits the damage and protects what matters most.`;
   return sanitize(t) || 'Improve your pieces and keep your king safe.';

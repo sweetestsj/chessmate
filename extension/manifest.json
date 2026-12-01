@@ -25,6 +25,7 @@
         "src/board.js",
         "src/engine.js",
         "src/fairplay.js",
+        "src/modes.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],
