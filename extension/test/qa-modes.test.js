@@ -9,7 +9,7 @@ import { gimmickScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveM
 import { createEngine } from '../src/engine.js';
 import { createTurnController } from '../src/turn.js';
 import { createPanel, createPanelFlow, requestRationale } from '../src/panel.js';
-import { createRationaleService, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
+import { createRationaleService, fallbackText, buildPrompt, sanitize, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -362,3 +362,47 @@ test('QA real Stockfish: Gimmicky is always sound (<=50cp loss vs rank 1) and al
   } finally { e.dispose(); }
   console.log(report.join('\n'));
 });
+
+test('QA (issue #24): gimmicky prompt few-shot examples & real gimmickScore IDEAS produce concise 1-sentence copy', () => {
+  const { system, user } = buildPrompt({ fen: START, best: 'b1a3', mode: 'gimmicky', idea: 'knight-rim', evalCp: -20 });
+  assert.match(system, /ONE crisp, scannable sentence \(10-20 words, strictly <= 25 words\)/);
+  assert.match(system, /"This move\.\.\.", "This follows the principle of\.\.\.", "Playing X\.\.\.", "It is important to\.\.\."/);
+  assert.match(system, /"prepare for action", "improve your position", "set up future play"/);
+  assert.match(user, /ONE crisp sentence \(10-20 words, <= 25 words, no generic intro\)/);
+  const examples = system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean);
+  assert.equal(examples.length, 3);
+  for (const ex of examples) {
+    assert.equal(sanitize(ex), ex);
+    assert.ok(words(ex) >= 10 && words(ex) <= 20 && words(ex) <= MAX_WORDS && ex.length <= MAX_CHARS, ex);
+  }
+
+  // Real moves scored via gimmickScore -> fallbackText produces 1 crisp sentence well under 25w
+  const castleFen = 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 20';
+  const fianchettoFen = 'rnbqkbnr/pppppppp/8/8/8/1P6/P1PPPPPP/RNBQKBNR w KQkq - 0 2';
+  const leverFen = '4k3/8/3p4/8/2P5/8/8/4K3 w - - 0 30';
+  const gimMoves = [
+    [START, 'a2a4'],
+    [leverFen, 'c4c5'],
+    [START, 'b1a3'],
+    ['r1bqkbnr/pppppppp/2n5/8/4P3/2N5/PPPP1PPP/R1BQKBNR w KQkq - 0 3', 'c3b5'], // knight-hop
+    [fianchettoFen, 'c1b2'],
+    [castleFen, 'a1a3'],
+    ['rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 2', 'd1h5'],
+    [castleFen, 'e1d1'],
+    ['r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4', 'c4b3'], // retreat
+    ['4k3/8/8/8/8/8/8/4K2R w - - 0 30', 'h1h2'], // rook edge / lift
+  ];
+  for (const [fen, u] of gimMoves) {
+    const g = gimmickScore(fen, u);
+    assert.ok(g && g.idea, `expected idea for ${u}`);
+    const t = fallbackText({ fen, best: u, mode: 'gimmicky', idea: g.idea, evalCp: 0 });
+    assert.ok(words(t) >= 10 && words(t) <= 20 && words(t) <= MAX_WORDS && t.length <= MAX_CHARS, `${g.idea}: ${t}`);
+    assert.equal(t.split(/[.!?]+/).filter(Boolean).length, 1, t);
+    assert.doesNotMatch(t, /Offbeat but sound:|prepare for action|improve your position|set up future play/);
+  }
+  // Mate and severe disadvantage override gimmicky tip cleanly
+  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', mate: 2 }), /checkmate in 2/);
+  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', mate: -2 }), /mated/);
+  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', evalCp: -350 }), /under pressure/);
+});
+
