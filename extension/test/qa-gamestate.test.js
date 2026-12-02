@@ -725,8 +725,8 @@ test('QA blunder banner + marks clear on game over and do not bleed into reactiv
   watcher.stop();
 });
 
-// ---- 11. Confirmed defects discovered during adversarial QA (reported on PR #23) -----------------------------------
-test('BUG repro 1 (blocking): unselected New Game tab omitting aria-selected="false" falsely blocks active live game', { todo: 'defect: gamestate.js:356 `sel !== "false"` treats unselected tabs without aria-selected as active' }, () => {
+// ---- 11. Enforced regression tests for PR #23 QA findings (1-6) --------------------------------------------------------
+test('QA regression 1: unselected New Game tab omitting aria-selected="false" next to active sibling does NOT block live game; lone New Game tab still blocks', () => {
   const dom = createDom();
   addGlobalNav(dom);
   dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
@@ -739,9 +739,14 @@ test('BUG repro 1 (blocking): unselected New Game tab omitting aria-selected="fa
   dom.body.appendChild(tabs);
   const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123456' });
   assert.equal(ev.active, true, `unexpected block: ${ev.reasons.join(',')}`);
+
+  const domLone = createDom();
+  domLone.makeLivePage({ moveListEmpty: true });
+  domLone.body.appendChild(el(domLone, 'div', 'tabs-tab', 'New Game', { role: 'tab' }));
+  assert.equal(evaluateGameState(domLone.doc, { pathname: '/live' }).active, false);
 });
 
-test('BUG repro 2 (blocking): active rated live game displaying Rapid + Rated badges falsely triggers sawTimePicker', { todo: 'defect: gamestate.js:417 `sawTimeCategory >= 1 && sawRated` triggers on live game info badges' }, () => {
+test('QA regression 2: active rated live game displaying Rapid + Rated badges stays active; multi-preset time grid still blocks', () => {
   const dom = createDom();
   addGlobalNav(dom);
   dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
@@ -751,17 +756,25 @@ test('BUG repro 2 (blocking): active rated live game displaying Rapid + Rated ba
   dom.body.appendChild(info);
   const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123456' });
   assert.equal(ev.active, true, `unexpected block: ${ev.reasons.join(',')}`);
+
+  const domGrid = createDom();
+  domGrid.makeLivePage({ moveListEmpty: true });
+  domGrid.body.append(el(domGrid, 'button', '', '1 min'), el(domGrid, 'button', '', '3 min'));
+  assert.equal(evaluateGameState(domGrid.doc, { pathname: '/live' }).active, false);
 });
 
-test('BUG repro 3 (blocking): .move-list-wrapper-component wrapping <wc-simple-move-list> hides game-result 1-0 child', { todo: 'defect: gamestate.js:286,300 `continue` skips walking <wc-simple-move-list> inside .move-list-wrapper-component' }, () => {
+test('QA regression 3: .move-list-wrapper-component wrapping <wc-simple-move-list> catches game-result 1-0 child (including with scroll anchor)', () => {
   const dom = createDom();
   const layout = el(dom, 'div', 'board-layout-main');
   layout.appendChild(dom.makeBoard());
   const wrap = el(dom, 'div', 'move-list-wrapper-component');
   const ml = el(dom, 'wc-simple-move-list');
-  const r1 = el(dom, 'div', 'move'); r1.appendChild(el(dom, 'div', 'node node-highlight-content', 'e4'));
-  const r2 = el(dom, 'div', 'move'); r2.appendChild(el(dom, 'div', 'node node-highlight-content', 'e5'));
-  ml.append(r1, r2, el(dom, 'div', 'game-result', '1-0'));
+  for (let i = 0; i < 400; i++) {
+    const r = el(dom, 'div', 'move');
+    r.appendChild(el(dom, 'div', 'node node-highlight-content', i % 2 ? 'e5' : 'e4'));
+    ml.appendChild(r);
+  }
+  ml.append(el(dom, 'div', 'game-result', '1-0'), el(dom, 'div', 'scroll-anchor', ''));
   wrap.appendChild(ml);
   dom.body.append(layout, wrap);
   const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123456' });
@@ -769,15 +782,24 @@ test('BUG repro 3 (blocking): .move-list-wrapper-component wrapping <wc-simple-m
   assert.equal(ev.signals.gameOver, true);
 });
 
-test('BUG repro 4 (non-blocking): relevantRecords misses .termination / .result nodes added outside sidebar-play/move-list', { todo: 'defect: guard.js:68 STATE_SELECTOR omits [class*="termination"], [class*="result"], wc-new-game, etc.' }, () => {
+test('QA regression 4: relevantRecords catches .termination, .result, wc-new-game, .lobby-setup, .time-control, and [data-game-active] outside sidebar-play', () => {
   const dom = createDom();
   const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
-  const term = el(dom, 'div', 'termination', 'White won by resignation');
-  const rec = { type: 'childList', target: dom.body, addedNodes: [term], removedNodes: [] };
-  assert.equal(relevantRecords([rec], { board: page.board }), true);
+  const nodes = [
+    el(dom, 'div', 'termination', 'White won by resignation'),
+    el(dom, 'div', 'result-banner', '1-0'),
+    el(dom, 'wc-new-game', ''),
+    el(dom, 'div', 'lobby-setup', ''),
+    el(dom, 'div', 'time-control', ''),
+    el(dom, 'div', '', '', { 'data-game-active': 'true' }),
+  ];
+  for (const n of nodes) {
+    const rec = { type: 'childList', target: dom.body, addedNodes: [n], removedNodes: [] };
+    assert.equal(relevantRecords([rec], { board: page.board }), true, `relevantRecords should catch ${n.tag}.${n.className}`);
+  }
 });
 
-test('BUG repro 5 (non-blocking): clock-change tracker treats now() === 0 as falsy', { todo: 'defect: gamestate.js:432 `if (ce.lastChangedAt && ...)` ignores clock change recorded at t=0' }, () => {
+test('QA regression 5: clock-change tracker works when now() === 0', () => {
   let t = 0;
   const dom = createDom();
   const page = dom.makeLivePage({ moveListEmpty: true });
@@ -785,11 +807,176 @@ test('BUG repro 5 (non-blocking): clock-change tracker treats now() === 0 as fal
   page.botT.textContent = '4:59';
   const ev = evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t });
   assert.equal(ev.signals.runningClock, true);
+  assert.equal(ev.active, true);
 });
 
-test('BUG repro 6 (non-blocking): evaluateGameState with body-less/throwing-querySelector doc is not fail-closed and throwing doc.body throws', { todo: 'defect: gamestate.js:194,241 returns active=true when querySelector throws / body missing, and throws if doc.body getter throws' }, () => {
+test('QA regression 6: evaluateGameState with body-less/throwing-querySelector doc fails closed and throwing doc.body does not throw', () => {
   const throwingQsDoc = { querySelector() { throw new Error('qs'); } };
-  assert.equal(evaluateGameState(throwingQsDoc, { pathname: '/game/123' }).active, false);
+  const ev1 = evaluateGameState(throwingQsDoc, { pathname: '/game/123' });
+  assert.equal(ev1.active, false);
+  assert.ok(ev1.reasons.includes('neg:invalid-doc'));
+
+  const emptyDoc = { querySelector() { return null; } };
+  const ev2 = evaluateGameState(emptyDoc, { pathname: '/game/123' });
+  assert.equal(ev2.active, false);
+  assert.ok(ev2.reasons.includes('neg:invalid-doc'));
+
   const throwingBodyDoc = { querySelector() { return null; }, get body() { throw new Error('body'); } };
-  assert.doesNotThrow(() => evaluateGameState(throwingBodyDoc, { pathname: '/game/123' }));
+  assert.doesNotThrow(() => {
+    const ev3 = evaluateGameState(throwingBodyDoc, { pathname: '/game/123' });
+    assert.equal(ev3.active, false);
+  });
+});
+
+// ---- 12. Adversarial tests for def3cbd / Reviewer findings ---------------------------------------------------------
+test('QA isVisible / getComputedStyle bound on 2500-node DOM: catches CSS-hidden ancestors (display/visibility/opacity) without spamming getComputedStyle', () => {
+  for (const hideProp of ['display', 'visibility', 'opacity']) {
+    const dom = createDom();
+    dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    dom.body.appendChild(el(dom, 'button', 'resign-button', 'Resign'));
+
+    // 2400 irrelevant visible nodes before the hidden setup wrapper
+    const noise = el(dom, 'div', 'misc-container');
+    for (let i = 0; i < 2400; i++) noise.appendChild(el(dom, 'span', '', 'item'));
+
+    const deepHidden = el(dom, 'div', 'outer-css-hide', '', { 'data-hide-prop': hideProp });
+    const inner = el(dom, 'div', 'inner-wrap');
+    inner.append(
+      el(dom, 'button', 'cc-button-primary', 'Start Game'),
+      el(dom, 'div', 'game-over-modal-component', 'Checkmate'),
+    );
+    deepHidden.appendChild(inner);
+    dom.body.append(noise, deepHidden);
+
+    let csCalls = 0;
+    const win = {
+      getComputedStyle(node) {
+        csCalls++;
+        const p = node?.getAttribute?.('data-hide-prop');
+        if (p === 'display') return { display: 'none', visibility: 'visible', opacity: '1' };
+        if (p === 'visibility') return { display: 'block', visibility: 'hidden', opacity: '1' };
+        if (p === 'opacity') return { display: 'block', visibility: 'visible', opacity: '0' };
+        return { display: 'block', visibility: 'visible', opacity: '1' };
+      },
+    };
+    const ev = evaluateGameState(dom.doc, { pathname: '/game/live/555' }, { win });
+    assert.equal(ev.active, true, `${hideProp}: CSS-hidden ancestor must hide Start Game and Checkmate modal`);
+    assert.ok(csCalls < 60, `${hideProp}: expected bounded getComputedStyle calls (<60), got ${csCalls}`);
+  }
+});
+
+test('QA /analysis with PGN .game-result 1-0 (inside & outside move list) stays active; actual modal deactivates; live /game/123 .game-result deactivates', () => {
+  // /analysis with .game-result outside move list -> stays active
+  const domA = createDom();
+  addGlobalNav(domA);
+  domA.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  domA.body.appendChild(el(domA, 'div', 'game-result', '1-0'));
+  assert.equal(isGameActive(domA.doc, { pathname: '/analysis' }, { silent: true }), true);
+  assert.equal(isGameActive(domA.doc, { pathname: '/game/live/123/analysis' }, { silent: true }), true);
+
+  // /analysis with actual .game-over-modal-component -> deactivates
+  const domAModal = createDom();
+  domAModal.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  domAModal.body.appendChild(el(domAModal, 'div', 'game-over-modal-component', 'Checkmate'));
+  assert.equal(isGameActive(domAModal.doc, { pathname: '/analysis' }, { silent: true }), false);
+
+  // Live /game/123 with external .game-result 1-0 -> deactivates
+  const domLive = createDom();
+  domLive.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  domLive.body.appendChild(el(domLive, 'div', 'game-result', '1-0'));
+  assert.equal(isGameActive(domLive.doc, { pathname: '/game/123' }, { silent: true }), false);
+});
+
+test('QA sync tick-0 watchdog trip (strikes: 1) disconnects observer, cleans up SPA listeners/history, updates diag, and ignores future events', async () => {
+  resetHarness();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+  const loc = { pathname: '/game/live/777' };
+  const win = makeSpaWin(loc);
+  const origPush = win.history.pushState;
+  const origReplace = win.history.replaceState;
+  dom.doc.defaultView = win;
+  const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+
+  let t = 0;
+  const watcher = content.start(dom.doc, {
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win,
+    watchdog: { now: () => (t += 100), budgetMs: 50, strikes: 1 },
+  });
+
+  assert.equal(dom.observers.size, 0, 'MutationObserver disconnected on sync tick-0 trip');
+  assert.equal(win.listenerCount('popstate'), 0, 'popstate listener removed');
+  assert.equal(win.listenerCount('hashchange'), 0, 'hashchange listener removed');
+  assert.equal(win.history.pushState, origPush, 'history.pushState restored');
+  assert.equal(win.history.replaceState, origReplace, 'history.replaceState restored');
+  assert.ok(dom.doc.querySelector('[data-chessmate-notice]'), 'pause notice shown');
+  assert.equal(workersCreated, 0, 'no Stockfish loaded on tripped tick 0');
+
+  const diag = win.__chessmateDiag();
+  assert.equal(diag.active, false);
+  assert.ok(diag.reasons.includes('neg:watchdog-disabled'));
+
+  // Subsequent SPA nav and board mutations do zero work
+  const q0 = dom.queries;
+  win.history.pushState({}, '', '/game/live/888');
+  win.dispatch('popstate');
+  page.board.className = 'board mutated';
+  await tick();
+  await settle(clock, 500);
+  assert.equal(dom.queries, q0, 'no further DOM queries after tick-0 watchdog trip');
+  watcher.stop();
+});
+
+test('QA formatDiagnostics is side-effect-free on clockStore (before & during clock ticks) and detects title/data-cy draw/undo behind unrelated aria-label', () => {
+  // 1) Calling formatDiagnostics BEFORE any evaluateGameState must not create/pollute clockStore
+  let t = 1000;
+  const dom = createDom();
+  const page = dom.makeLivePage({ moveListEmpty: true });
+  const d0 = formatDiagnostics(dom.doc, { pathname: '/' }, { now: () => t });
+  assert.equal(d0.signals.runningClock, false);
+
+  // Now run initial evaluateGameState -> baseline clockSig '5:00|5:00' recorded
+  const ev0 = evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t });
+  assert.equal(ev0.signals.runningClock, false);
+
+  // Clock ticks: calling formatDiagnostics multiple times must report runningClock=true without consuming the transition or mutating lastChangedAt
+  page.botT.textContent = '4:59';
+  t = 1200;
+  assert.equal(formatDiagnostics(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, true);
+  t = 2000;
+  assert.equal(formatDiagnostics(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, true);
+
+  // Now evaluateGameState sees the transition at t=2000 (proving formatDiagnostics did not overwrite lastSig)
+  assert.equal(evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, true);
+  t = 6900; // 4900ms since t=2000 -> still within 5000ms window
+  assert.equal(formatDiagnostics(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, true);
+  t = 7100; // 5100ms since t=2000 -> expired
+  assert.equal(evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, false);
+
+  // 2) [aria, title, cy] checks title & data-cy even when aria-label is a non-empty unrelated label
+  const domBtn1 = createDom();
+  domBtn1.makeLivePage({ moveListEmpty: true });
+  domBtn1.body.appendChild(el(domBtn1, 'button', 'ctrl', '', { 'aria-label': 'Secondary action', title: 'Offer Draw' }));
+  const evBtn1 = evaluateGameState(domBtn1.doc, { pathname: '/' });
+  assert.equal(evBtn1.signals.activeControls, true);
+  assert.equal(evBtn1.active, true);
+
+  const domBtn2 = createDom();
+  domBtn2.makeLivePage({ moveListEmpty: true });
+  domBtn2.body.appendChild(el(domBtn2, 'button', 'ctrl', '', { 'aria-label': 'Secondary action', 'data-cy': 'undo' }));
+  const evBtn2 = evaluateGameState(domBtn2.doc, { pathname: '/' });
+  assert.equal(evBtn2.signals.activeControls, true);
+  assert.equal(evBtn2.active, true);
+});
+
+// ---- 13. Regression found in def3cbd -------------------------------------------------------------------------------
+test('BUG repro 7 (regression in def3cbd): <wc-simple-move-list class="move-list-wrapper-component"> skips pruning and exhausts WALK_NODE_LIMIT on 1400 moves', { todo: 'defect: gamestate.js:325-330 isMoveListWrapper disables inner move-list pruning when wc-simple-move-list also has move-list-wrapper class, missing game-over modal and omitting move-list candidate' }, () => {
+  const dom = createDom();
+  dom.makeLivePage({ moveListEmpty: false, moves: Array.from({ length: 1400 }, (_, i) => (i % 2 ? 'Nf6' : 'Nf3')) });
+  dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Checkmate'));
+  const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123' });
+  assert.ok(ev.candidates.some((c) => c.tag === 'wc-simple-move-list'), 'wc-simple-move-list must still be recorded as a move-list candidate');
+  assert.equal(ev.active, false, 'finished game with 1400 moves and trailing game-over modal must deactivate');
+  assert.equal(ev.signals.gameOver, true);
 });
