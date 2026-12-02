@@ -970,13 +970,32 @@ test('QA formatDiagnostics is side-effect-free on clockStore (before & during cl
   assert.equal(evBtn2.active, true);
 });
 
-// ---- 13. Regression found in def3cbd -------------------------------------------------------------------------------
-test('BUG repro 7 (regression in def3cbd): <wc-simple-move-list class="move-list-wrapper-component"> skips pruning and exhausts WALK_NODE_LIMIT on 1400 moves', { todo: 'defect: gamestate.js:325-330 isMoveListWrapper disables inner move-list pruning when wc-simple-move-list also has move-list-wrapper class, missing game-over modal and omitting move-list candidate' }, () => {
+// ---- 13. Enforced regression for move-list-wrapper pruning ---------------------------------------------------------
+test('QA regression 7: <wc-simple-move-list class="move-list-wrapper-component"> and wrapped .move-list-wrapper > wc-simple-move-list prune 1400 moves, record candidate, and detect game-over', () => {
   const dom = createDom();
   dom.makeLivePage({ moveListEmpty: false, moves: Array.from({ length: 1400 }, (_, i) => (i % 2 ? 'Nf6' : 'Nf3')) });
   dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Checkmate'));
   const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123' });
-  assert.ok(ev.candidates.some((c) => c.tag === 'wc-simple-move-list'), 'wc-simple-move-list must still be recorded as a move-list candidate');
+  assert.ok(ev.candidates.some((c) => c.tag === 'wc-simple-move-list'), 'wc-simple-move-list must be recorded as a move-list candidate');
   assert.equal(ev.active, false, 'finished game with 1400 moves and trailing game-over modal must deactivate');
   assert.equal(ev.signals.gameOver, true);
+
+  // Outer div.move-list-wrapper-component wrapping <wc-simple-move-list> with 1400 moves + game-result 1-0
+  const domWrap = createDom();
+  const layout = el(domWrap, 'div', 'board-layout-main');
+  layout.appendChild(domWrap.makeBoard());
+  const wrap = el(domWrap, 'div', 'move-list-wrapper-component');
+  const ml = el(domWrap, 'wc-simple-move-list');
+  for (let i = 0; i < 1400; i++) {
+    const r = el(domWrap, 'div', 'move');
+    r.appendChild(el(domWrap, 'div', 'node node-highlight-content', i % 2 ? 'Nf6' : 'Nf3'));
+    ml.appendChild(r);
+  }
+  ml.appendChild(el(domWrap, 'div', 'game-result', '1-0'));
+  wrap.appendChild(ml);
+  domWrap.body.append(layout, wrap, el(domWrap, 'div', 'game-over-modal-component', 'Checkmate'));
+  const evWrap = evaluateGameState(domWrap.doc, { pathname: '/game/live/123' });
+  assert.ok(evWrap.candidates.some((c) => c.tag === 'wc-simple-move-list'));
+  assert.equal(evWrap.active, false);
+  assert.equal(evWrap.signals.gameOver, true);
 });
