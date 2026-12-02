@@ -56,9 +56,17 @@ export function reasonLine(source, reason) {
   return { text: `Source: basic tip · AI error: ${String(reason).slice(0, 80)} · `, link: 'check options' };
 }
 
+// Idempotent DOM writes (issue #20): setAttribute()/textContent= always queue a MutationRecord, even with an identical
+// value. Re-writing the same value on every observer tick made the page observer re-trigger itself forever.
+const getAttr = (el, k) => (el.getAttribute ? el.getAttribute(k) : el.attrs ? el.attrs[k] : undefined);
+export const setAttrIfChanged = (el, k, v) => { v = String(v); if (getAttr(el, k) !== v) el.setAttribute(k, v); };
+export const setTextIfChanged = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+
 export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {}, modes = [], getMode = () => null, onModeChange = () => {} } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, hasSuggestion = false, bannerSpec = null;
+  let root = null, els = null, collapsed = false, activeMode = null, hasSuggestion = false, bannerSpec = null, warningText = null, animKey = null;
+  const sticky = () => !!(bannerSpec || warningText);
+  const idleDisplay = () => (sticky() ? 'flex' : 'none');
 
   function build() {
     root = doc.createElement('div');
@@ -106,10 +114,21 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
       els.modeBtns[m.id] = b;
     }
+    // fair-play warning (live games vs a person): always visible, not part of the collapsible body, no dismiss control
+    els.warn = add(root, 'div', { display: 'none', margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35',
+      color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none' });
+    els.warn.setAttribute('role', 'alert');
+    els.warn.setAttribute('data-chessmate-warning', 'live-game');
+    applyWarning();
     applyMode(activeMode ?? getMode());
     applyBanner();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
+  }
+
+  function applyWarning() {
+    if (!els || !els.warn) return;
+    if (warningText) { setTextIfChanged(els.warn, `⛔ ${warningText}`); els.warn.style.display = 'block'; } else { els.warn.style.display = 'none'; setTextIfChanged(els.warn, ''); }
   }
 
   function applyMode(id) {
@@ -126,9 +145,9 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
   function applyCollapsed() {
     els.body.style.display = collapsed || !hasSuggestion ? 'none' : 'block';
     els.move.style.display = hasSuggestion ? 'block' : 'none';
-    els.toggle.textContent = collapsed ? '+' : '–';
-    els.toggle.setAttribute('aria-expanded', String(!collapsed));
-    els.toggle.setAttribute('aria-label', collapsed ? 'Expand ChessMate panel' : 'Collapse ChessMate panel');
+    setTextIfChanged(els.toggle, collapsed ? '+' : '–');
+    setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
+    setAttrIfChanged(els.toggle, 'aria-label', collapsed ? 'Expand ChessMate panel' : 'Collapse ChessMate panel');
   }
   // Blunder banner. User blunder: red/orange + warning icon (shakes); opponent blunder: green/gold + target icon (glows).
   const BANNERS = {
@@ -137,28 +156,36 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
   // while it is active the panel is a flex column and CSS `order` puts the banner right under the header.
-  function applyBanner() {
+  // While the banner or the fair-play warning is shown the panel is a flex column and CSS `order` puts them under the header.
+  function applyLayout() {
     if (!els) return;
-    const b = bannerSpec && BANNERS[bannerSpec.kind];
-    if (!els.banner) {
-      if (!b) return;
-      els.banner = doc.createElement('div');
-      Object.assign(els.banner.style, { margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35', color: '#ffffff', order: '0' });
-      root.appendChild(els.banner);
-    }
-    const flex = !!b;
+    const flex = sticky();
     root.style.flexDirection = flex ? 'column' : '';
     if (root.style.display !== 'none') root.style.display = flex ? 'flex' : 'block';
     els.head.style.order = flex ? '-1' : '';
     for (const e of [els.move, els.body, els.modes]) e.style.order = flex ? '1' : '';
-    if (!b) { els.banner.style.display = 'none'; els.banner.textContent = ''; return; }
-    els.banner.textContent = `${b.icon} ${bannerSpec.text}`;
+  }
+  function applyBanner() {
+    if (!els) return;
+    const b = bannerSpec && BANNERS[bannerSpec.kind];
+    if (!els.banner) {
+      if (!b) { applyLayout(); return; }
+      els.banner = doc.createElement('div');
+      Object.assign(els.banner.style, { margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35', color: '#ffffff', order: '0' });
+      root.appendChild(els.banner);
+    }
+    applyLayout();
+    if (!b) { els.banner.style.display = 'none'; setTextIfChanged(els.banner, ''); animKey = null; return; }
+    setTextIfChanged(els.banner, `${b.icon} ${bannerSpec.text}`);
     els.banner.style.display = 'block';
     els.banner.style.background = b.bg;
     els.banner.style.border = `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`;
-    els.banner.setAttribute('role', b.role);
-    els.banner.setAttribute('aria-label', b.label);
-    els.banner.setAttribute('data-chessmate-banner', bannerSpec.kind);
+    setAttrIfChanged(els.banner, 'role', b.role);
+    setAttrIfChanged(els.banner, 'aria-label', b.label);
+    setAttrIfChanged(els.banner, 'data-chessmate-banner', bannerSpec.kind);
+    const key = `${bannerSpec.kind}|${bannerSpec.text}`;
+    if (key === animKey) return; // same banner re-applied: do not restart the animation
+    animKey = key;
     if (typeof els.banner.animate === 'function' && !prefersReducedMotion(doc)) {
       try {
         els.banner.animate(bannerSpec.kind === 'user'
@@ -175,8 +202,20 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (bannerSpec) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
     applyBanner();
     applyCollapsed();
-    if (!bannerSpec && !hasSuggestion) root.style.display = 'none';
-    else if (!bannerSpec) root.style.display = 'block';
+    if (!bannerSpec && !hasSuggestion) root.style.display = idleDisplay();
+    else if (!bannerSpec) root.style.display = sticky() ? 'flex' : 'block';
+  }
+
+  /** Persistent, prominent warning (not collapsible/dismissable). Pass null to remove. */
+  function setWarning(text) {
+    const t = text ? String(text) : null;
+    if (t === warningText) return;
+    warningText = t;
+    if (warningText && !root) build();
+    if (!root) return;
+    applyWarning();
+    if (warningText) { place(); root.style.display = 'flex'; } else if (!sticky() && !hasSuggestion) root.style.display = 'none';
+    applyLayout();
   }
 
   function setCollapsed(v) { collapsed = !!v; if (els) applyCollapsed(); }
@@ -188,7 +227,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     root.style.left = `${p.left}px`; root.style.top = `${p.top}px`; root.style.width = `${p.width}px`;
   }
 
-  function show() { if (!root) build(); place(); root.style.display = bannerSpec ? 'flex' : 'block'; }
+  function show() { if (!root) build(); place(); root.style.display = sticky() ? 'flex' : 'block'; }
 
   function setHint(source, reason) {
     els.hint.textContent = '';
@@ -219,11 +258,13 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     },
     setMode(id) { applyMode(id); },
     setBanner,
+    setWarning,
+    getWarning: () => warningText,
     getBanner: () => bannerSpec,
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
-    clear() { hasSuggestion = false; if (root) { root.style.display = bannerSpec ? 'flex' : 'none'; applyCollapsed(); els.text.textContent = ''; els.note.textContent = ''; els.move.textContent = ''; els.hint.textContent = ''; } },
+    clear() { hasSuggestion = false; if (root) { root.style.display = idleDisplay(); applyCollapsed(); for (const k of ['text', 'note', 'move', 'hint']) setTextIfChanged(els[k], ''); } },
     destroy() { if (root) { root.remove(); root = null; els = null; } },
   };
 }

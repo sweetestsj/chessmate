@@ -28,6 +28,7 @@
         "src/modes.js",
         "src/analysis.js",
         "src/blunder.js",
+        "src/guard.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],
