@@ -110,6 +110,8 @@ const IDEAS = {
   },
 };
 
+const getIdea = (id) => (typeof id === 'string' && Object.hasOwn(IDEAS, id) ? IDEAS[id] : null);
+
 export function buildPrompt(input) {
   const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
   const bestMove = moveStr(best);
@@ -118,7 +120,7 @@ export function buildPrompt(input) {
   const label = f?.san || bestMove;
   const line = (pv || []).slice(1, 4).join(' ');
   const gimmicky = input?.mode === 'gimmicky';
-  const idea = IDEAS[input?.idea];
+  const idea = getIdea(input?.idea);
   const guardrails =
     'Start directly with the idea: never use generic intros ("This move...", "This follows the principle of...", "Playing X...", "It is important to...") ' +
     'or vague closers ("prepare for action", "improve your position", "set up future play"). ' +
@@ -154,7 +156,7 @@ const wordCount = (s) => (s.trim() ? s.trim().split(/\s+/).length : 0);
 const LEAD_INS = [
   /^(?:here(?:'s| is)\s+why|why|explanation|rationale|reason|principle|tip|note|answer)\s*:\s+/i,
   /^(?:it\s+is|it's)\s+(?:important|good|best|helpful|wise|useful|worth\s+noting)\s+(?:to\s+(?:note|remember)\s+)?that\s+/i,
-  /^(?:it\s+is|it's)\s+(?:important|good|best|helpful|wise|useful)\s+to\s+/i,
+  /^(?:it\s+is|it's)\s+(?:important|good|best|helpful|wise|useful)\s+to\s+(?!(?:your|the|a|an|my|our|their|his|her|its|this|that|these|those|you|me|us|him|them|know|note|remember)\b)/i,
   /^(?:this\s+move|this|playing\s+\S+)\s+follows\s+(?:the\s+)?(?:important\s+)?principle\s+of\s+[^.:;!?]{1,40}:\s+/i,
   /^(?:this\s+move|this|playing\s+\S+)\s+(?:allows|enables|helps)\s+you\s+to\s+/i,
   /^(?:this\s+move|this|playing\s+\S+)\s+lets\s+you\s+/i,
@@ -182,6 +184,76 @@ function stripLeadIn(s) {
   return stripped ? out[0].toUpperCase() + out.slice(1) : out;
 }
 
+const isTermPunct = (c) => c === '.' || c === '!' || c === '?' || c === '。' || c === '！' || c === '？';
+const isCjkTermPunct = (c) => c === '。' || c === '！' || c === '？';
+const isCloser = (c) => `"')]”’»」』】〉》〕）］`.includes(c);
+
+function splitSentences(t) {
+  const sentences = [];
+  let start = 0;
+  let i = 0;
+  while (i < t.length) {
+    if (!isTermPunct(t[i])) {
+      i++;
+      continue;
+    }
+    let j = i;
+    let hasCjk = false;
+    let hasNonDot = false;
+    let punctCount = 0;
+    while (j < t.length && (isTermPunct(t[j]) || isCloser(t[j]))) {
+      if (isTermPunct(t[j])) {
+        punctCount++;
+        if (isCjkTermPunct(t[j])) hasCjk = true;
+        if (t[j] !== '.') hasNonDot = true;
+      }
+      j++;
+    }
+    if (j === t.length) {
+      const s = t.slice(start, j).trim();
+      if (s) sentences.push({ text: s, spacedAfter: false, cjkEnded: hasCjk });
+      start = j;
+      break;
+    }
+    const nextIsSpace = t[j] === ' ';
+    if (!hasCjk && !nextIsSpace) {
+      i = j;
+      continue;
+    }
+    if (!hasCjk && nextIsSpace) {
+      const restTrimmed = t.slice(j + 1);
+      if (!hasNonDot && punctCount >= 2 && !/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
+        i = j;
+        continue;
+      }
+      if (!hasNonDot && punctCount === 1 && t[j - 1] === '.') {
+        if (/^(?:.*:\s*)?\d+$/.test(t.slice(start, j - 1)) && restTrimmed) {
+          i = j;
+          continue;
+        }
+        const beforeDot = t.slice(Math.max(start, j - 16), j);
+        if (/(?:^|[\s(\["'“‘,;:])(?:e\.g|i\.e|vs|cf|approx|fig|dr|mr|mrs|ms|prof)\.$/i.test(beforeDot)) {
+          i = j;
+          continue;
+        }
+        if (/(?:^|[\s(\["'“‘,;:])(?:etc|(?:[a-z]\.){1,}[a-z])\.$/i.test(beforeDot) && !/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
+          i = j;
+          continue;
+        }
+      }
+    }
+    const s = t.slice(start, j).trim();
+    if (s) sentences.push({ text: s, spacedAfter: nextIsSpace, cjkEnded: hasCjk });
+    start = nextIsSpace ? j + 1 : j;
+    i = start;
+  }
+  if (start < t.length) {
+    const s = t.slice(start).trim();
+    if (s) sentences.push({ text: s, spacedAfter: false, cjkEnded: false });
+  }
+  return sentences;
+}
+
 /** Hard cap: 1 crisp sentence (or 2 very short ones within caps), <= MAX_WORDS words and <= MAX_CHARS chars. */
 export function sanitize(text) {
   if (typeof text !== 'string') return '';
@@ -195,10 +267,13 @@ export function sanitize(text) {
     .trim();
   if (!t) return '';
   t = stripLeadIn(t);
-  const sentences = (t.match(/[^.!?。！？]+[.!?。！？]+(?=\s|$)|[^.!?。！？]+$/g) || [t]).map((s) => s.trim()).filter(Boolean);
-  const first = sentences[0] || t;
+  const sentences = splitSentences(t)
+    .map((s) => ({ ...s, text: s.text.replace(/^(?:[-+•]|\d+[.)])\s+(?=\S)/, '').trim() }))
+    .filter((s) => s.text);
+  const first = sentences[0]?.text || t;
   if (sentences.length > 1) {
-    const two = sentences.slice(0, 2).join(' ');
+    const sep = (!sentences[0].spacedAfter && sentences[0].cjkEnded) ? '' : ' ';
+    const two = first + sep + sentences[1].text;
     if (wordCount(first) <= 8 && wordCount(two) <= 18 && wordCount(two) <= MAX_WORDS && two.length <= MAX_CHARS) {
       t = two;
     } else {
@@ -214,9 +289,14 @@ export function sanitize(text) {
       if ((out + ' ' + w).trim().length > MAX_CHARS - 1) break;
       out = (out + ' ' + w).trim();
     }
-    // a long unbroken token (no spaces, e.g. CJK): cut by characters
-    if (!out) out = t.slice(0, MAX_CHARS - 1);
-    t = out.replace(/[,;:\s]+$/, '');
+    // a long unbroken token (no spaces, e.g. CJK or emoji): cut along Unicode code-point boundaries
+    if (!out) {
+      for (const ch of t) {
+        if ((out + ch).length > MAX_CHARS - 1) break;
+        out += ch;
+      }
+    }
+    t = out.replace(/[,;:\s]+$/, '').replace(/[\uD800-\uDBFF]$/, '');
     if (!/[.!?。！？]$/.test(t)) t += '…';
   }
   return t;
@@ -241,7 +321,7 @@ export function fallbackText(input) {
   else if (f?.centre) t = `Place your ${f.piece} in the centre where it controls far more squares.`;
   else if (f) t = `Reposition your ${f.piece} to a more active square that keeps your pieces coordinated.`;
   else t = 'Claim active squares with your pieces while keeping your king well protected.';
-  const idea = IDEAS[input?.idea];
+  const idea = getIdea(input?.idea);
   if (input?.mode === 'gimmicky' && !(mt != null && mt !== 0) && !f?.mate) {
     t = idea ? idea.tip : `Play an offbeat ${f ? f.piece + ' ' : ''}line that surprises your opponent while staying sound.`;
   }

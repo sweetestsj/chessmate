@@ -288,30 +288,51 @@ test('QA (issue #24): every fallbackText branch + Orthodox prompt examples match
   }
 });
 
-// ---------- Blocking defect repro probes (issue #24) ----------
-test('BUG probe: sanitize() destroys sentences with closing quotes or parens after terminal punctuation (rationale.js:198)', { todo: 'defect: rationale.js:198 regex (?=\\s|$) skips text before " or ) and emits lone punctuation' }, () => {
+// ---------- Sentence splitting, Unicode boundary, prototype-guard, and edge-case tests (issue #24) ----------
+test('sanitize() preserves sentences with closing quotes or parens after terminal punctuation', () => {
   assert.equal(sanitize('"Control the centre."'), '"Control the centre."');
   assert.equal(sanitize('Attack the king (checkmate!).'), 'Attack the king (checkmate!).');
   assert.equal(sanitize('Develop your pieces. (Knights before bishops.)'), 'Develop your pieces. (Knights before bishops.)');
   assert.equal(sanitize('Play actively. "Control the centre."'), 'Play actively. "Control the centre."');
+  assert.equal(sanitize('"Develop your knight?" Yes, immediately!'), '"Develop your knight?" Yes, immediately!');
 });
 
-test('BUG probe: sanitize() chops off text before decimal numbers or inline abbreviations (rationale.js:198)', { todo: 'defect: rationale.js:198 regex (?=\\s|$) discards prefix before +0.50 or e.g.' }, () => {
+test('sanitize() preserves decimal numbers, inline abbreviations, and unspaced ellipses', () => {
   assert.equal(sanitize('Gain +0.50 pawns by forcing the trade.'), 'Gain +0.50 pawns by forcing the trade.');
   assert.equal(sanitize('Control central squares, e.g. d4 and e4.'), 'Control central squares, e.g. d4 and e4.');
+  assert.equal(sanitize('Control central squares, i.e. d4 and e4.'), 'Control central squares, i.e. d4 and e4.');
+  assert.equal(sanitize('Use knights, bishops, etc. to control the centre.'), 'Use knights, bishops, etc. to control the centre.');
+  assert.equal(sanitize('Play actively vs. passively.'), 'Play actively vs. passively.');
+  assert.equal(sanitize('Wait...develop your knight.'), 'Wait...develop your knight.');
 });
 
-test('BUG probe: sanitize() skips earlier unspaced CJK sentences and keeps only the last sentence (rationale.js:198)', { todo: 'defect: rationale.js:198 regex (?=\\s|$) skips CJK sentences without spaces after 。！？' }, () => {
-  assert.equal(sanitize('你好。世界。第三句。'), '你好。');
+test('sanitize() splits unspaced CJK sentences at 。！？ without dropping earlier sentences', () => {
+  assert.equal(sanitize('你好。世界。第三句。'), '你好。世界。');
+  assert.equal(sanitize('“你好。”世界！第三句？'), '“你好。”世界！');
+  assert.equal(sanitize('先把马跳到中心格。' + '很长'.repeat(100) + '。'), '先把马跳到中心格。');
 });
 
-test('BUG probe: sanitize() splits UTF-16 surrogate pairs mid-codepoint on unbroken emoji output (rationale.js:218)', { todo: 'defect: rationale.js:218 t.slice(0, MAX_CHARS - 1) leaves dangling high surrogate' }, () => {
+test('sanitize() never splits UTF-16 surrogate pairs mid-codepoint on unbroken emoji output', () => {
   const s = sanitize('😀'.repeat(100));
+  assert.ok(s.length <= MAX_CHARS, `len=${s.length}`);
+  assert.ok(s.endsWith('…'));
   assert.ok(!/[\uD800-\uDBFF]$/.test(s.replace(/…$/, '')), `dangling surrogate in ${JSON.stringify(s.slice(-4))}`);
 });
 
-test('BUG probe: IDEAS prototype lookup in buildPrompt/fallbackText leaks Object.prototype properties (rationale.js:121,244)', { todo: 'defect: rationale.js:121,244 use IDEAS[input?.idea] without Object.hasOwn' }, () => {
-  assert.doesNotMatch(buildPrompt({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'toString' }).user, /undefined/);
-  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'toString' }), /offbeat/i);
+test('IDEAS lookup in buildPrompt/fallbackText ignores Object.prototype keys via Object.hasOwn', () => {
+  for (const key of ['toString', 'constructor', '__proto__', 'hasOwnProperty']) {
+    assert.doesNotMatch(buildPrompt({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: key }).user, /undefined/);
+    const fb = fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: key });
+    assert.match(fb, /offbeat/i);
+    assert.ok(words(fb) <= MAX_WORDS && fb.length <= MAX_CHARS);
+  }
 });
 
+test('sanitize() handles inline numbered lists and prepositional lead-ins without mangling chess numbers', () => {
+  assert.equal(sanitize('1. Develop your knights. 2. Castle early.'), 'Develop your knights. Castle early.');
+  assert.equal(sanitize('1) Develop your knights. 2) Castle early. 3) Connect rooks.'), 'Develop your knights. Castle early.');
+  assert.equal(sanitize('Force mate in 2.'), 'Force mate in 2.');
+  assert.equal(sanitize('Force mate in 2. Win the queen.'), 'Force mate in 2. Win the queen.');
+  assert.equal(sanitize("It is important to your king's safety to castle."), "It is important to your king's safety to castle.");
+  assert.equal(sanitize('It is good to know that knights belong near the centre.'), 'It is good to know that knights belong near the centre.');
+});
