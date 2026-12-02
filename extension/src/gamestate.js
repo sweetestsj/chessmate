@@ -321,13 +321,10 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
     const kids = kidsOf(el);
 
     // Inner move-list element: record candidate & inspect trailing/result children without walking 5000 .move rows.
-    // Outer `.move-list-wrapper-*` containers are descended normally so inner `<wc-simple-move-list>` & sibling results are checked.
-    const isMoveListWrapper = /move-list-wrapper/i.test(cls);
-    const isInnerMoveList = !isMoveListWrapper && (
-      tag === 'wc-simple-move-list' ||
-      tag === 'wc-move-list' ||
-      /(?:^|\s)move-list(?:-component)?(?:\s|$)/i.test(cls)
-    );
+    // Non-move-list outer `.move-list-wrapper-*` containers are descended normally so inner `<wc-simple-move-list>` & sibling results are checked.
+    const isMoveListTag = tag === 'wc-simple-move-list' || tag === 'wc-move-list';
+    const isMoveListWrapper = !isMoveListTag && /move-list-wrapper/i.test(cls);
+    const isInnerMoveList = isMoveListTag || (!isMoveListWrapper && /(?:^|\s)move-list(?:-component)?(?:\s|$)/i.test(cls));
     if (isInnerMoveList) {
       if (!isComputedVisible(el, win, visMemo)) continue;
       if (!sawMoveListEl) {

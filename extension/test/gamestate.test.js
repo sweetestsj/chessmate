@@ -764,3 +764,16 @@ test('formatDiagnostics is side-effect-free on clockStore and detects aria/title
   assert.equal(evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, false);
 });
 
+test('<wc-simple-move-list class="move-list-wrapper-component"> prunes 1500 moves, records candidate, and catches trailing game-over modal', () => {
+  const dom = createDom();
+  dom.makeLivePage({ moveListEmpty: false, moves: Array.from({ length: 1500 }, (_, i) => (i % 2 ? 'Nf6' : 'Nf3')) });
+  dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Checkmate'));
+  const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123' });
+  const mlCand = ev.candidates.find((c) => c.tag === 'wc-simple-move-list');
+  assert.ok(mlCand, 'wc-simple-move-list recorded in diagnostics candidates');
+  assert.equal(mlCand.label, 'moves: 1500');
+  assert.equal(ev.active, false);
+  assert.equal(ev.signals.gameOver, true);
+});
+
+
