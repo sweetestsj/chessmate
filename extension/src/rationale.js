@@ -188,6 +188,11 @@ const isTermPunct = (c) => c === '.' || c === '!' || c === '?' || c === '。' ||
 const isCjkTermPunct = (c) => c === '。' || c === '！' || c === '？';
 const isCloser = (c) => `"')]”’»」』】〉》〕）］`.includes(c);
 
+const SAN_TOKEN = String.raw`(?:(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?[+#]?|[KQRBN](?:[a-h][1-8]?|[1-8])?x?[a-h][1-8][+#]?|(?:O-O(?:-O)?|0-0(?:-0)?)[+#]?)(?![A-Za-z0-9])`;
+const SAN_START_RE = new RegExp(`^${SAN_TOKEN}`);
+const LIST_ITEM_GLOBAL_RE = new RegExp(String.raw`^\s*(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+`, 'gm');
+const LIST_ITEM_START_RE = new RegExp(String.raw`^(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+(?=\S)`);
+
 function splitSentences(t) {
   const sentences = [];
   let start = 0;
@@ -198,12 +203,14 @@ function splitSentences(t) {
       continue;
     }
     let j = i;
+    let lastPunctEnd = i;
     let hasCjk = false;
     let hasNonDot = false;
     let punctCount = 0;
     while (j < t.length && (isTermPunct(t[j]) || isCloser(t[j]))) {
       if (isTermPunct(t[j])) {
         punctCount++;
+        lastPunctEnd = j + 1;
         if (isCjkTermPunct(t[j])) hasCjk = true;
         if (t[j] !== '.') hasNonDot = true;
       }
@@ -222,21 +229,32 @@ function splitSentences(t) {
     }
     if (!hasCjk && nextIsSpace) {
       const restTrimmed = t.slice(j + 1);
-      if (!hasNonDot && punctCount >= 2 && !/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
-        i = j;
-        continue;
+      const beforeFirstPunct = t.slice(start, i);
+      if (!hasNonDot && punctCount >= 2) {
+        if (!/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
+          i = j;
+          continue;
+        }
+        if (punctCount === 3 && j === lastPunctEnd && /(?:^|[\s(\["'“‘:,;])\d{1,3}(?:\.\s*)?$/.test(beforeFirstPunct) && /^(?:["'(“‘\[]\s*)?[A-Za-z]/.test(restTrimmed)) {
+          i = j;
+          continue;
+        }
       }
-      if (!hasNonDot && punctCount === 1 && t[j - 1] === '.') {
-        if (/^(?:.*:\s*)?\d+$/.test(t.slice(start, j - 1)) && restTrimmed) {
+      if (!hasNonDot && punctCount === 1 && t[lastPunctEnd - 1] === '.') {
+        if (/^(?:.*:\s*)?(?:move\s+)?\d+$/i.test(t.slice(start, lastPunctEnd - 1)) && restTrimmed) {
           i = j;
           continue;
         }
-        const beforeDot = t.slice(Math.max(start, j - 16), j);
-        if (/(?:^|[\s(\["'“‘,;:])(?:e\.g|i\.e|vs|cf|approx|fig|dr|mr|mrs|ms|prof)\.$/i.test(beforeDot)) {
+        if (j === lastPunctEnd && /(?:^|[\s(\["'“‘:,;])\d{1,3}$/.test(beforeFirstPunct) && (/^\.\.\./.test(restTrimmed) || SAN_START_RE.test(restTrimmed))) {
           i = j;
           continue;
         }
-        if (/(?:^|[\s(\["'“‘,;:])(?:etc|(?:[a-z]\.){1,}[a-z])\.$/i.test(beforeDot) && !/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
+        const beforeDot = t.slice(Math.max(start, lastPunctEnd - 16), lastPunctEnd);
+        if (/(?:^|[\s(\["'“‘«,;:])(?:e\.g|i\.e|vs|cf|approx|fig|dr|mr|mrs|ms|prof)\.$/i.test(beforeDot)) {
+          i = j;
+          continue;
+        }
+        if (/(?:^|[\s(\["'“‘«,;:])(?:etc|(?:[a-z]\.){1,}[a-z])\.$/i.test(beforeDot) && !/^(?:["'(“‘\[]\s*)?[A-Z]/.test(restTrimmed)) {
           i = j;
           continue;
         }
@@ -262,15 +280,16 @@ export function sanitize(text) {
     .replace(/<[^>]*>/g, '')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`#>~]+/g, '')
-    .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '')
+    .replace(LIST_ITEM_GLOBAL_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!t) return '';
   t = stripLeadIn(t);
   const sentences = splitSentences(t)
-    .map((s) => ({ ...s, text: s.text.replace(/^(?:[-+•]|\d+[.)])\s+(?=\S)/, '').trim() }))
-    .filter((s) => s.text);
-  const first = sentences[0]?.text || t;
+    .map((s) => ({ ...s, text: s.text.replace(LIST_ITEM_START_RE, '').trim() }))
+    .filter((s) => s.text && !/^(?:[-+•]|\d+[.)])$/.test(s.text));
+  if (!sentences.length) return '';
+  const first = sentences[0].text;
   if (sentences.length > 1) {
     const sep = (!sentences[0].spacedAfter && sentences[0].cjkEnded) ? '' : ' ';
     const two = first + sep + sentences[1].text;

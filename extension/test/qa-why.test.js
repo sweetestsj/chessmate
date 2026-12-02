@@ -405,21 +405,46 @@ test('QA (issue #24): getIdea/buildPrompt/fallbackText handle all IDEAS, edge ev
   }
 });
 
-// ---------- New blocking defect repro probes from 03d2c0e audit (issue #24) ----------
-test('BUG probe: splitSentences() chops single-sentence chess rationales at inline move numbers (1. e4, 2. Nf3, 1... Nf6) (rationale.js:225,230)', { todo: 'defect: rationale.js:225,230 split mid-sentence after inline chess move numbers' }, () => {
+// ---------- Inline chess move numbers, closer-wrapped abbreviations, and dangling markers (issue #24) ----------
+test('sanitize() preserves inline chess move numbers (1. e4, 2. Nf3, 1... Nf6, Move 1.) without breaking list stripping or number-ended sentences', () => {
   assert.equal(sanitize('Play 1. e4 or 1. d4 to seize central space immediately.'), 'Play 1. e4 or 1. d4 to seize central space immediately.');
   assert.equal(sanitize('After 1. e4, develop your knight toward the centre and prepare to castle kingside as soon as possible today.'),
     'After 1. e4, develop your knight toward the centre and prepare to castle kingside as soon as possible today.');
   assert.equal(sanitize('Play 1. e4! It wins.'), 'Play 1. e4! It wins.');
-  assert.match(sanitize('1. e4 e5 2. Nf3 Nc6 3. Bb5 pins the knight to the king.'), /Bb5 pins the knight to the king\./);
+  assert.equal(sanitize('1. e4 e5 2. Nf3 Nc6 3. Bb5 pins the knight to the king.'), '1. e4 e5 2. Nf3 Nc6 3. Bb5 pins the knight to the king.');
   assert.equal(sanitize('After e4, 1... Nf6 attacks the e4 pawn and develops a knight toward the centre immediately before castling early.'),
     'After e4, 1... Nf6 attacks the e4 pawn and develops a knight toward the centre immediately before castling early.');
+  assert.equal(sanitize('Play 1. ... Nf6 to counterattack in the centre immediately before castling.'),
+    'Play 1. ... Nf6 to counterattack in the centre immediately before castling.');
+  assert.equal(sanitize('After 1. e4, 1... Black plays Nf6 to challenge the centre immediately.'),
+    'After 1. e4, 1... Black plays Nf6 to challenge the centre immediately.');
+  assert.equal(sanitize('1. e4'), '1. e4');
+  assert.equal(sanitize('1. O-O'), '1. O-O');
+  assert.equal(sanitize('1. exd5'), '1. exd5');
+  assert.equal(sanitize('1. e8=Q+'), '1. e8=Q+');
+  assert.equal(sanitize('Move 1. Play e4 to fight for central space and open diagonals for both bishops and the queen immediately today.'),
+    'Move 1. Play e4 to fight for central space and open diagonals for both bishops and the queen immediately today.');
+  // Real numbered lists (even words starting with piece letters like "Be") and real sentence ends in numbers still split/strip
+  assert.equal(sanitize('1. Be patient. 2. Castle early.'), 'Be patient. Castle early.');
+  assert.equal(sanitize('Force mate in 2. Win the queen and push your passed pawn down the board immediately to secure victory.'),
+    'Force mate in 2.');
+  // Dangling bare list markers at end or alone are dropped cleanly
+  assert.equal(sanitize('Develop knights. 2. '), 'Develop knights.');
+  assert.equal(sanitize('Develop knights. 2) '), 'Develop knights.');
+  assert.equal(sanitize('Develop knights. - '), 'Develop knights.');
+  assert.equal(sanitize('2.'), '');
 });
 
-test('BUG probe: splitSentences() splits inside parenthesized/quoted abbreviations when a closer follows the dot (rationale.js:229)', { todo: 'defect: rationale.js:229 checks t[j-1]==="." and misses abbreviations before ) or "' }, () => {
+test('sanitize() preserves parenthesized and quoted abbreviations when a closer follows the dot', () => {
   assert.equal(sanitize('Control the key central and kingside squares (c4, d4, etc.) to maintain a strong grip.'),
     'Control the key central and kingside squares (c4, d4, etc.) to maintain a strong grip.');
   assert.equal(sanitize('Learn the classic opening principles for both white and black ("e.g." controlling central squares) first.'),
     'Learn the classic opening principles for both white and black ("e.g." controlling central squares) first.');
+  assert.equal(sanitize('Control central squares [c4, d4, etc.] to maintain a strong grip.'),
+    'Control central squares [c4, d4, etc.] to maintain a strong grip.');
+  assert.equal(sanitize('Review classic principles (see "i.e." central control) first.'),
+    'Review classic principles (see "i.e." central control) first.');
+  assert.equal(sanitize('Learn ("U.S." chess openings) early.'), 'Learn ("U.S." chess openings) early.');
+  assert.equal(sanitize('Control central squares (c4, d4, etc.). Next sentence.'), 'Control central squares (c4, d4, etc.). Next sentence.');
 });
 
