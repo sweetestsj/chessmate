@@ -336,3 +336,90 @@ test('sanitize() handles inline numbered lists and prepositional lead-ins withou
   assert.equal(sanitize("It is important to your king's safety to castle."), "It is important to your king's safety to castle.");
   assert.equal(sanitize('It is good to know that knights belong near the centre.'), 'It is good to know that knights belong near the centre.');
 });
+
+test('QA (issue #24): nested quotes/parens, edge-case ellipses, abbreviations, CJK/emoji mixes, and lead-in remainders', () => {
+  // Nested quotes/parens/brackets
+  assert.equal(sanitize('("Control the centre.") Yes!'), '("Control the centre.") Yes!');
+  assert.equal(sanitize('"Attack (now!)."'), '"Attack (now!)."');
+  assert.equal(sanitize('Control the centre. ("And castle.")'), 'Control the centre. ("And castle.")');
+  assert.equal(sanitize('Control the centre [see e4!]. Develop pieces.'), 'Control the centre [see e4!]. Develop pieces.');
+  assert.equal(sanitize('He said "no". Next sentence.'), 'He said "no". Next sentence.');
+
+  // Edge-case ellipses & abbreviations
+  assert.equal(sanitize('He said, "Wait..." and moved.'), 'He said, "Wait..." and moved.');
+  assert.equal(sanitize('Wait... develop your knight.'), 'Wait... develop your knight.');
+  assert.equal(sanitize('He said, "Wait...?!" and left.'), 'He said, "Wait...?!" and left.');
+  assert.equal(sanitize('Wait... (develop your knight immediately toward the centre before your opponent castles kingside on the next move).'),
+    'Wait... (develop your knight immediately toward the centre before your opponent castles kingside on the next move).');
+  assert.equal(sanitize('U.S. chess players develop knights early.'), 'U.S. chess players develop knights early.');
+  assert.equal(sanitize('Control central squares, e.g. Nf3 and Bc4.'), 'Control central squares, e.g. Nf3 and Bc4.');
+  assert.equal(sanitize('Control the centre (e.g., d4 and e4) to restrict black pieces across the entire board.'),
+    'Control the centre (e.g., d4 and e4) to restrict black pieces across the entire board.');
+  assert.equal(sanitize('Check out Dr. Euwe on e4.'), 'Check out Dr. Euwe on e4.');
+  assert.equal(sanitize('Move 1. Play e4.'), 'Move 1. Play e4.');
+  assert.equal(sanitize('Key steps: 1. Develop knights. 2. Castle early.'), 'Key steps: 1. Develop knights. Castle early.');
+
+  // CJK + emoji + astral + surrogate boundary cases
+  assert.equal(sanitize('你好。😀世界！第三句。'), '你好。😀世界！');
+  assert.equal(sanitize('「你好。」『世界！』第三句。'), '「你好。」『世界！』');
+  assert.equal(sanitize('你好！😀 World. Next.'), '你好！😀 World.');
+  assert.equal(sanitize('用马控制d4...然后王车易位。'), '用马控制d4...然后王车易位。');
+  assert.equal(sanitize('评估为+0.50分。'), '评估为+0.50分。');
+  assert.equal(sanitize('控制中心。Control the centre.'), '控制中心。Control the centre.');
+  for (const s of ['😀'.repeat(89) + ', word', 'a' + '😀'.repeat(100), 'hi ' + '😀'.repeat(90), '🏳️‍🌈'.repeat(40), '👨‍👩‍👧‍👦'.repeat(30), '𝄞'.repeat(100)]) {
+    const out = sanitize(s);
+    assert.ok(out.length > 0 && out.length <= MAX_CHARS, `len=${out.length}`);
+    assert.ok(out.endsWith('…'));
+    assert.equal(out.isWellFormed(), true);
+  }
+  assert.equal(sanitize('a'.repeat(178) + '😀b'), 'a'.repeat(178) + '…');
+  assert.equal(sanitize('a'.repeat(177) + '😀bc'), 'a'.repeat(177) + '😀…');
+
+  // Single-word / empty remainders and multi-pass lead-in tightening
+  assert.equal(sanitize('1. '), '');
+  assert.equal(sanitize('1. **'), '');
+  assert.equal(sanitize('1. <b></b>'), '');
+  assert.equal(sanitize('1. Why: develop knights.'), 'Develop knights.');
+  assert.equal(sanitize('Why: Here is why: develop.'), 'Here is why: develop.');
+  assert.equal(sanitize('Why: Here is why: develop knights.'), 'Develop knights.');
+  assert.equal(sanitize('This move allows you to win.'), 'This move allows you to win.');
+  assert.equal(sanitize('It is important to note that knights belong near the centre.'), 'Knights belong near the centre.');
+  assert.equal(sanitize('It is good to note: develop knights.'), 'It is good to note: develop knights.');
+});
+
+test('QA (issue #24): getIdea/buildPrompt/fallbackText handle all IDEAS, edge evals, and non-string/prototype ideas', () => {
+  const ideas = ['flank-pawn', 'pawn-lever', 'knight-rim', 'knight-hop', 'fianchetto', 'rook-lift', 'queen-manoeuvre', 'king-walk', 'retreat', 'edge'];
+  const badIdeas = [undefined, null, '', 0, false, Symbol('x'), 'unknown', 'toString', 'valueOf', 'constructor', '__proto__', 'hasOwnProperty', {}];
+  const extras = [{}, { mate: 2 }, { mate: -1 }, { evalCp: -350 }, { eval: { cp: -350 } }, { eval: { mate: 3 } }, { eval: -400 }];
+  for (const mode of [undefined, 'orthodox', 'gimmicky', 'bogus']) {
+    for (const idea of [...ideas, ...badIdeas]) {
+      for (const extra of extras) {
+        const inp = { fen: START, best: 'a2a4', pv: ['a2a4', 'e7e5'], mode, idea, ...extra };
+        const p = buildPrompt(inp);
+        const fb = fallbackText(inp);
+        assert.doesNotMatch(p.system + p.user, /\bundefined\b/);
+        assert.doesNotMatch(fb, /\bundefined\b/);
+        assert.ok(words(fb) >= 8 && words(fb) <= 20 && words(fb) <= MAX_WORDS && fb.length <= MAX_CHARS, fb);
+      }
+    }
+  }
+});
+
+// ---------- New blocking defect repro probes from 03d2c0e audit (issue #24) ----------
+test('BUG probe: splitSentences() chops single-sentence chess rationales at inline move numbers (1. e4, 2. Nf3, 1... Nf6) (rationale.js:225,230)', { todo: 'defect: rationale.js:225,230 split mid-sentence after inline chess move numbers' }, () => {
+  assert.equal(sanitize('Play 1. e4 or 1. d4 to seize central space immediately.'), 'Play 1. e4 or 1. d4 to seize central space immediately.');
+  assert.equal(sanitize('After 1. e4, develop your knight toward the centre and prepare to castle kingside as soon as possible today.'),
+    'After 1. e4, develop your knight toward the centre and prepare to castle kingside as soon as possible today.');
+  assert.equal(sanitize('Play 1. e4! It wins.'), 'Play 1. e4! It wins.');
+  assert.match(sanitize('1. e4 e5 2. Nf3 Nc6 3. Bb5 pins the knight to the king.'), /Bb5 pins the knight to the king\./);
+  assert.equal(sanitize('After e4, 1... Nf6 attacks the e4 pawn and develops a knight toward the centre immediately before castling early.'),
+    'After e4, 1... Nf6 attacks the e4 pawn and develops a knight toward the centre immediately before castling early.');
+});
+
+test('BUG probe: splitSentences() splits inside parenthesized/quoted abbreviations when a closer follows the dot (rationale.js:229)', { todo: 'defect: rationale.js:229 checks t[j-1]==="." and misses abbreviations before ) or "' }, () => {
+  assert.equal(sanitize('Control the key central and kingside squares (c4, d4, etc.) to maintain a strong grip.'),
+    'Control the key central and kingside squares (c4, d4, etc.) to maintain a strong grip.');
+  assert.equal(sanitize('Learn the classic opening principles for both white and black ("e.g." controlling central squares) first.'),
+    'Learn the classic opening principles for both white and black ("e.g." controlling central squares) first.');
+});
+
