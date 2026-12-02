@@ -314,3 +314,14 @@ test('SPA navigation: warning appears/disappears when the URL changes', async ()
   loc.pathname = '/analysis'; page.board.className = 'board y'; await tick(); await settle(clock, 400);
   assert.equal(warnEl().style.display, 'none');
 });
+
+test('move rows mounted outside the known move-list containers still trigger a re-read', async () => {
+  const dom = createDom(); const clock = createClock(); globalThis.MutationObserver = dom.MutationObserver;
+  dom.body.appendChild(dom.makeBoard()); let n = 0;
+  watchBoard({ doc: dom.doc, delay: 120, setTimer: clock.setTimer, clearTimer: clock.clearTimer, attach() {}, notify: () => { n++; } });
+  n = 0;
+  const wrap = dom.createElement('div'); wrap.className = 'weird-container';
+  const row = dom.createElement('div'); row.className = 'move'; const nd = dom.createElement('div'); nd.className = 'node-highlight-content'; nd.textContent = 'c4'; row.appendChild(nd); wrap.appendChild(row);
+  dom.body.appendChild(wrap); await tick(); clock.advance(120);
+  assert.equal(n, 1);
+});

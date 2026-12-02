@@ -117,7 +117,7 @@ export function watchBoard({
   };
   const co = delay > 0 ? createCoalescer({ run: check, delay, setTimer, clearTimer, onError }) : null;
   const onMutations = (records) => {
-    if (Array.isArray(records) && !relevantRecords(records, { board: current, boardSelector: BOARD_SELECTOR })) return;
+    if (Array.isArray(records) && !relevantRecords(records, { board: current, boardSelector: `${BOARD_SELECTOR}, ${MOVE_SELECTOR}` }) /* also: move rows mounted outside the known move-list containers */) return;
     if (co) co.request(); else check();
   };
   obs = new ObserverCtor(onMutations);
