@@ -56,8 +56,11 @@ const scheduler = createAnalysisScheduler({
  * clock ticks, every tick is timed by a watchdog that switches ChessMate off for the tab (with a small notice) if it
  * keeps overrunning, and all storage/messaging failures are swallowed (no retry loops).
  */
+/** Test hook: replace/reset the shared engine promise and its failure counters. */
+export function __resetEngine(p = null) { enginePromise = p; engineFail.n = 0; engineFail.until = 0; }
+
 export function start(doc = document, opts = {}) {
-  const { setTimer = setTimeout, clearTimer = clearTimeout, notifyDelay = 120 } = opts;
+  const { setTimer = setTimeout, clearTimer = clearTimeout, notifyDelay = 120, now = () => Date.now() } = opts;
   const loc = opts.loc || globalThis.location;
   const api = opts.chromeApi || globalThis.chrome;
   const storage = opts.storage !== undefined ? opts.storage : api?.storage?.local;
@@ -100,7 +103,7 @@ export function start(doc = document, opts = {}) {
   });
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
-  Promise.resolve(safe(() => loadMode(storage))).then((m) => { if (m && !disabled) suggestions.setMode(m); }).catch(() => {}); // persisted mode (default Orthodox)
+  try { loadMode(storage).then((m) => { if (m && !disabled) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => { if (!disabled && area === 'local' && ch?.[MODE_KEY]) safe(() => suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue))); }));
   const showVerdict = (v) => {
@@ -132,7 +135,7 @@ export function start(doc = document, opts = {}) {
     onArrow: (best, res, fen) => { if (board && !disabled) suggestions.setResult(res, fen); },
     onClear: () => suggestions.clear(),
     onError: (e) => console.debug('[ChessMate]', e),
-    setTimer, clearTimer,
+    setTimer, clearTimer, now,
   });
 
   // Watchdog: if ChessMate itself keeps a tick over budget, stop everything for this tab and tell the user.
