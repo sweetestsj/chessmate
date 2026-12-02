@@ -4,7 +4,7 @@ import { gimmickScore, selectGimmicky, applyMode, normalizeMode, MODES, MODE_KEY
   loadMode, saveMode, createSuggestionController } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
-import { buildPrompt, fallbackText, MAX_WORDS } from '../src/rationale.js';
+import { buildPrompt, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -286,25 +286,37 @@ test('panelFlow: heading is the selected move, note shown, mode/idea go to the e
 });
 
 // ---------- rationale ----------
-test('rationale: gimmicky prompt asks why the offbeat idea is sound, keeps <50 words and no-other-move rule', () => {
+test('rationale: gimmicky prompt asks for 1 crisp <=25w sentence with anti-filler rules, few-shot examples, and no-other-move rule', () => {
   const g = buildPrompt({ fen: START, best: 'b1a3', mode: 'gimmicky', idea: 'knight-rim', evalCp: -20 });
-  assert.match(g.system, /UNUSUAL|offbeat/); assert.match(g.system, /still sound/); assert.match(g.system, new RegExp(`under ${MAX_WORDS + 1} words`));
+  assert.match(g.system, /UNUSUAL|offbeat/); assert.match(g.system, /stays sound|still sound/);
+  assert.match(g.system, /ONE crisp, scannable sentence/); assert.match(g.system, /10-20 words/);
+  assert.match(g.system, new RegExp(`<= ${MAX_WORDS} words`));
+  assert.match(g.system, /This move\.\.\./); assert.match(g.system, /prepare for action/);
+  assert.match(g.system, /Grab flank space/); assert.match(g.system, /Route the knight/); assert.match(g.system, /Fianchetto the bishop/);
   assert.match(g.system, /Do NOT mention, list or recommend any other move/);
-  assert.match(g.user, /unusual but sound/); assert.match(g.user, /knight route/);
+  assert.match(g.user, /unusual but sound/); assert.match(g.user, /knight route/); assert.match(g.user, /ONE crisp sentence/);
   const o = buildPrompt({ fen: START, best: 'e2e4', evalCp: 30 });
-  assert.ok(!/offbeat|UNUSUAL/.test(o.system + o.user), 'orthodox prompt unchanged');
+  assert.ok(!/offbeat|UNUSUAL/.test(o.system + o.user), 'orthodox prompt does not mention offbeat/UNUSUAL');
   const o2 = buildPrompt({ fen: START, best: 'e2e4', mode: 'orthodox' });
   assert.equal(o2.system, o.system);
   assert.equal(buildPrompt({ fen: START, best: 'e2e4', mode: 'nonsense' }).system, o.system, 'unknown mode behaves like orthodox');
 });
 
-test('rationale: gimmicky fallback text is mode-aware and capped', () => {
-  for (const idea of [undefined, 'flank-pawn', 'rook-lift', 'knight-rim', 'king-walk', 'fianchetto']) {
+test('rationale: gimmicky fallback text is mode-aware, grammatical, prefix-free, and well under 25 words', () => {
+  const ideas = ['flank-pawn', 'pawn-lever', 'knight-rim', 'knight-hop', 'fianchetto', 'rook-lift', 'queen-manoeuvre', 'king-walk', 'retreat', 'edge'];
+  for (const idea of [undefined, ...ideas]) {
     const t = fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea, evalCp: 10 });
-    assert.match(t, /Offbeat but sound/); assert.ok(t.split(/\s+/).length <= MAX_WORDS, t);
+    const w = t.trim().split(/\s+/).length;
+    assert.ok(w >= 8 && w <= MAX_WORDS && w <= 20, `expected crisp 1-sentence tip for ${idea}, got ${w}w: ${t}`);
+    assert.ok(t.length <= MAX_CHARS, t);
+    assert.doesNotMatch(t, /Offbeat but sound:|costs almost nothing|prepare for action|improve your position/);
+    assert.equal(t.split(/[.!?]+/).filter(Boolean).length, 1, `expected 1 sentence for ${idea}: ${t}`);
   }
-  assert.ok(!/Offbeat/.test(fallbackText({ fen: START, best: 'e2e4', evalCp: 20 })));
-  assert.ok(!/Offbeat/.test(fallbackText({ fen: START, best: 'e2e4', mode: 'orthodox', evalCp: 20 })));
+  const orth = fallbackText({ fen: START, best: 'e2e4', evalCp: 20 });
+  const gim = fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', evalCp: 10 });
+  assert.notEqual(orth, gim);
+  assert.ok(!/offbeat/i.test(orth));
+  assert.ok(!/offbeat/i.test(fallbackText({ fen: START, best: 'e2e4', mode: 'orthodox', evalCp: 20 })));
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', mate: -2 }), /mated/);
-  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky' }), /Offbeat/);
+  assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky' }), /offbeat/i);
 });

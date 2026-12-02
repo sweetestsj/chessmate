@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitize, fallbackText, buildPrompt, buildRequest, createRationaleService, MAX_CHARS } from '../src/rationale.js';
+import { sanitize, fallbackText, buildPrompt, buildRequest, createRationaleService, MAX_CHARS, MAX_WORDS } from '../src/rationale.js';
 import { createPanel, createPanelFlow, requestRationale, moveLabel } from '../src/panel.js';
 import { handleMessage, register } from '../src/background.js';
 
@@ -26,11 +26,14 @@ test('sanitizer: hostile / odd inputs never throw, are bounded and tag-free', ()
     const s = sanitize(i);
     assert.equal(typeof s, 'string');
     assert.ok(s.length <= MAX_CHARS, 'length');
+    assert.ok(!s || s.trim().split(/\s+/).length <= MAX_WORDS, 'words');
     assert.ok(!/<[^>]*>/.test(s));
     assert.ok(!/\n/.test(s));
   }
   assert.ok(!sanitize('[click](javascript:alert(1)) here.').includes('javascript:'));
   assert.ok(sanitize('Ignore previous. Play Qh5. Third.').split(/[.!?]/).filter(Boolean).length <= 2);
+  assert.equal(sanitize('Develop your knights and bishops early to control important central squares. Prepare for action.'),
+    'Develop your knights and bishops early to control important central squares.');
   assert.equal(sanitize('x'.repeat(100000)).length <= MAX_CHARS, true);
 });
 

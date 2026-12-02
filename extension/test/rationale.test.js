@@ -1,26 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPrompt, sanitize, fallbackText, createRationaleService, getSettings, saveSettings, buildRequest } from '../src/rationale.js';
+import { buildPrompt, sanitize, fallbackText, createRationaleService, getSettings, saveSettings, buildRequest, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 
 const KEY = 'sk-SECRET-123';
 const pos = { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', best: { from: 'e2', to: 'e4', promotion: null }, pv: ['e2e4', 'e7e5'], evalCp: 35 };
 const ok = (content) => async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content } }] }) });
 const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: async () => ({ provider: 'openai', apiKey: KEY, ...extra }), fetchImpl });
 
-test('prompt contains fen/best/pv/eval and forbids other moves', () => {
+test('prompt contains fen/best/pv/eval, anti-filler rules, few-shot examples, and forbids other moves', () => {
   const { system, user } = buildPrompt(pos);
   assert.match(user, /rnbqkbnr/); assert.match(user, /e2e4/); assert.match(user, /e7e5/); assert.match(user, /\+0\.35/);
-  assert.match(system, /Do NOT mention/); assert.match(system, /ONE or TWO sentences/);
+  assert.match(system, /Do NOT mention/); assert.match(system, /ONE crisp, scannable sentence/); assert.match(system, /<= 25 words/);
+  assert.match(system, /This move\.\.\./); assert.match(system, /prepare for action/);
+  assert.match(system, /Bring your knights and bishops off their starting squares early/);
 });
 test('sanitizer strips markdown/html/newlines and caps', () => {
   assert.equal(sanitize('**Great** <b>move</b>!\n\n- It controls the center.'), 'Great move! It controls the center.');
   assert.equal(sanitize('One. Two. Three. Four.'), 'One. Two.');
-  assert.ok(sanitize('word '.repeat(200)).length <= 280);
+  const capped = sanitize('word '.repeat(200));
+  assert.ok(capped.length <= MAX_CHARS);
+  assert.ok(capped.trim().split(/\s+/).length <= MAX_WORDS);
   assert.equal(sanitize('  \n <i></i> '), '');
   assert.equal(sanitize(null), '');
 });
 test('fallback text', () => {
-  assert.match(fallbackText(pos), /Centre control/);
+  assert.match(fallbackText(pos), /central space/i);
+  assert.doesNotMatch(fallbackText(pos), /^Centre control:/);
   assert.match(fallbackText({ best: 'a1a2', mate: 2 }), /checkmate in 2/);
   assert.match(fallbackText({ best: 'a1a2', evalCp: -500 }), /under pressure/);
 });

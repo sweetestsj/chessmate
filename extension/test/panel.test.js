@@ -95,12 +95,12 @@ test('panel placement: below the chat/header band, beside board, narrow width, a
 test('panel: SAN heading, Why label, collapse toggle, error reason line', async () => {
   const doc = fakeDoc();
   const panel = createPanel({ doc, getBoard: () => null });
-  const flow = createPanelFlow({ panel, explain: async () => ({ text: 'Development: knights belong near the centre.', source: 'fallback', reason: 'HTTP 404 model not found' }) });
+  const flow = createPanelFlow({ panel, explain: async () => ({ text: 'Develop your knight off its starting square to control central squares.', source: 'fallback', reason: 'HTTP 404 model not found' }) });
   await flow.show('g1f3', {}, 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
   const root = doc.body.children[0];
   const t = root.textContent;
   assert.ok(t.includes('Nf3') && !t.includes('g1'), 'SAN heading, not coordinates');
-  assert.ok(t.includes('Why') && t.includes('Development: knights'));
+  assert.ok(t.includes('Why') && t.includes('Develop your knight'));
   assert.ok(t.includes('AI error: HTTP 404 model not found'));
   assert.equal(root.style.pointerEvents, 'none');
   const toggle = root.children[0].children[1];
