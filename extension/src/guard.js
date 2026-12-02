@@ -65,7 +65,7 @@ export function isAdNode(node) {
 
 const GAME_STATE_NODE_RE = /(?:^|[\s_-])(game-over|gameover|game-result|game-status|game-end|new-game|create-game|lobby-setup|game-setup|bot-selection|select-bot|game-controls|resign|abort|rematch|start-game|time-selector|time-control|board-modal-container|modal|status|result|termination)(?:$|[\s_-])/i;
 const GAME_STATE_CONTAINER_RE = /(?:^|[\s_-])(sidebar-play|board-modal|game-over|gameover|game-result|game-status|game-end|new-game|create-game|lobby-setup|game-setup|bot-selection|select-bot|game-controls|time-selector|time-control)(?:$|[\s_-])/i;
-export const STATE_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="tab"], [class*="game-over"], [class*="gameover"], [class*="game-result"], [class*="game-end"], [class*="new-game"], [class*="create-game"], [class*="bot-selection"], [class*="select-bot"], [class*="game-controls"], [class*="modal"], [class*="status"], [data-cy*="game-over"], [data-cy*="new-game"], [data-cy*="resign"], [data-cy*="abort"], [data-cy*="rematch"], button, [role="button"]';
+export const STATE_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="tab"], wc-new-game, [class*="game-over"], [class*="gameover"], [class*="game-result"], [class*="game-end"], [class*="termination"], [class*="result"], [class*="new-game"], [class*="create-game"], [class*="lobby-setup"], [class*="game-setup"], [class*="time-selector"], [class*="time-control"], [class*="bot-selection"], [class*="select-bot"], [class*="game-controls"], [class*="modal"], [class*="status"], [data-game-active], [data-cy*="game-over"], [data-cy*="new-game"], [data-cy*="resign"], [data-cy*="abort"], [data-cy*="rematch"], button, [role="button"]';
 
 function isGameStateNode(node, limit = 6) {
   let n = elementOf(node);

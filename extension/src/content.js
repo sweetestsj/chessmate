@@ -286,6 +286,9 @@ export function start(doc = document, opts = {}) {
       });
     },
   });
+  if (disabled && watcher) {
+    try { watcher.stop(); } catch { /* ignore */ }
+  }
   return watcher;
 }
 

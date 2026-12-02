@@ -639,3 +639,128 @@ test('window.__chessmateDiag() returns sanitized non-sensitive diagnostics witho
   assert.ok(direct.reasons.includes('neg:watchdog-disabled'));
   watcher.stop();
 });
+
+// ---- 14. PR #23 review fixes coverage ------------------------------------------------------------------------------
+test('unselected New Game tab (without aria-selected) next to active Moves tab stays active; lone New Game tab blocks', () => {
+  const domLive = createDom();
+  domLive.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  const tabs = el(domLive, 'div', 'tabs-component');
+  tabs.append(el(domLive, 'div', 'tabs-tab active', 'Moves', { role: 'tab' }), el(domLive, 'div', 'tabs-tab', 'New Game', { role: 'tab' }));
+  domLive.body.appendChild(tabs);
+  assert.equal(isGameActive(domLive.doc, { pathname: '/game/live/123' }, { silent: true }), true);
+
+  const domLone = createDom();
+  domLone.makeLivePage({ moveListEmpty: true });
+  domLone.body.appendChild(el(domLone, 'div', 'tabs-tab', 'New Game', { role: 'tab' }));
+  assert.equal(isGameActive(domLone.doc, { pathname: '/live' }, { silent: true }), false);
+});
+
+test('rated live game badges (Rapid + Rated) stay active; genuine time-control grid blocks', () => {
+  const domRated = createDom();
+  domRated.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  const info = el(domRated, 'div', 'game-info-header');
+  info.append(el(domRated, 'span', 'time-badge', 'Rapid'), el(domRated, 'span', 'rated-badge', 'Rated'));
+  domRated.body.appendChild(info);
+  assert.equal(isGameActive(domRated.doc, { pathname: '/game/live/123' }, { silent: true }), true);
+
+  const domGrid = createDom();
+  domGrid.makeLivePage({ moveListEmpty: true });
+  domGrid.body.append(el(domGrid, 'button', '', '1 min'), el(domGrid, 'button', '', '3 min'));
+  assert.equal(isGameActive(domGrid.doc, { pathname: '/live' }, { silent: true }), false);
+});
+
+test('wrapped move-list game-result deactivates live game; /analysis external .game-result stays active', () => {
+  const dom = createDom();
+  const layout = el(dom, 'div', 'board-layout-main');
+  layout.appendChild(dom.makeBoard());
+  const wrap = el(dom, 'div', 'move-list-wrapper-component');
+  const ml = el(dom, 'wc-simple-move-list');
+  const r1 = el(dom, 'div', 'move'); r1.appendChild(el(dom, 'div', 'node node-highlight-content', 'e4'));
+  ml.append(r1, el(dom, 'div', 'game-result', '1-0'), el(dom, 'div', 'scroll-anchor', ''));
+  wrap.appendChild(ml);
+  dom.body.append(layout, wrap);
+  const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123' });
+  assert.equal(ev.active, false);
+  assert.equal(ev.signals.gameOver, true);
+
+  // /analysis with external .game-result outside move-list stays active
+  const domA = createDom();
+  domA.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  domA.body.appendChild(el(domA, 'div', 'game-result', '1-0'));
+  assert.equal(isGameActive(domA.doc, { pathname: '/analysis/game/live/123' }, { silent: true }), true);
+});
+
+test('getComputedStyle calls are bounded on large DOMs while still hiding CSS-hidden ancestors', () => {
+  const dom = createDom();
+  dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+  dom.body.appendChild(el(dom, 'button', 'resign-button', 'Resign'));
+  const noise = el(dom, 'div', 'misc');
+  for (let i = 0; i < 2000; i++) noise.appendChild(el(dom, 'span', '', 'x'));
+  const hiddenWrap = el(dom, 'div', 'css-hidden-wrap', '', { 'data-hide': '1' });
+  hiddenWrap.appendChild(el(dom, 'button', 'cc-button-primary', 'Start Game'));
+  dom.body.append(noise, hiddenWrap);
+
+  let csCalls = 0;
+  const win = {
+    getComputedStyle(node) {
+      csCalls++;
+      return node?.getAttribute?.('data-hide') === '1'
+        ? { display: 'none', visibility: 'visible', opacity: '1' }
+        : { display: 'block', visibility: 'visible', opacity: '1' };
+    },
+  };
+  const ev = evaluateGameState(dom.doc, { pathname: '/game/live/123' }, { win });
+  assert.equal(ev.active, true, 'CSS-hidden Start Game wrapper must not block');
+  assert.ok(csCalls < 50, `expected bounded getComputedStyle calls (<50), got ${csCalls}`);
+});
+
+test('sync tick-0 watchdog trip stops observer and cleans up SPA listeners & history wrappers', () => {
+  resetHarness();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+  const loc = { pathname: '/game/live/123' };
+  const win = makeSpaWin(loc);
+  const origPush = win.history.pushState;
+  const origReplace = win.history.replaceState;
+  dom.doc.defaultView = win;
+  dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+
+  let t = 0;
+  const watcher = content.start(dom.doc, {
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win,
+    watchdog: { now: () => (t += 100), budgetMs: 50, strikes: 1 },
+  });
+  assert.equal(dom.observers.size, 0, 'observer disconnected after sync tick-0 trip');
+  assert.equal(win.listenerCount('popstate'), 0, 'popstate listener removed');
+  assert.equal(win.listenerCount('hashchange'), 0, 'hashchange listener removed');
+  assert.equal(win.history.pushState, origPush, 'history.pushState restored');
+  assert.equal(win.history.replaceState, origReplace, 'history.replaceState restored');
+  assert.ok(dom.doc.querySelector('[data-chessmate-notice]'), 'pause notice shown');
+  watcher.stop();
+});
+
+test('formatDiagnostics is side-effect-free on clockStore and detects aria/title/cy draw/undo controls', () => {
+  let t = 1000;
+  const dom = createDom();
+  const page = dom.makeLivePage({ moveListEmpty: true });
+  dom.body.appendChild(el(dom, 'button', 'ctrl', '', { 'aria-label': 'Draw button', title: 'draw', 'data-cy': 'undo' }));
+  const evInit = evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t });
+  assert.equal(evInit.signals.activeControls, true);
+  assert.equal(evInit.signals.runningClock, false);
+
+  // Clock changes after initial eval: calling formatDiagnostics multiple times must not mutate clockStore
+  page.botT.textContent = '4:59';
+  t = 1500;
+  const diag1 = formatDiagnostics(dom.doc, { pathname: '/' }, { now: () => t });
+  assert.equal(diag1.signals.runningClock, true);
+  // Revert clock back? No, even keeping clock changed, next evaluateGameState still observes the transition from 5:00 -> 4:59
+  const evNext = evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t });
+  assert.equal(evNext.signals.runningClock, true);
+  // Advance past 5s window without any new change: verify lastChangedAt was set at t=1500, not earlier
+  t = 6400;
+  assert.equal(evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, true);
+  t = 6600;
+  assert.equal(evaluateGameState(dom.doc, { pathname: '/' }, { now: () => t }).signals.runningClock, false);
+});
+

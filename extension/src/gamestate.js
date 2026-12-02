@@ -29,6 +29,13 @@ const classOf = (el) => {
 const textOf = (el) => {
   try { return String(el?.textContent || '').replace(/\s+/g, ' ').trim(); } catch { return ''; }
 };
+const kidsOf = (el) => {
+  try {
+    if (el?.children) return [...el.children];
+    if (el?.childNodes) return [...el.childNodes].filter((c) => c && c.nodeType === 1);
+  } catch { /* ignore */ }
+  return [];
+};
 
 const NAV_CLASS_RE = /(?:^|[\s_-])(nav-menu|nav-panel|nav-link|sidebar-nav|left-nav|global-nav)(?:$|[\s_-])/i;
 const AD_RE = /(?:^|[\s_-])(ad|ads|ad-slot|ad-banner|advertisement|ad-container|gpt-ad|google_ads)(?:$|[\s_-])/i;
@@ -40,7 +47,8 @@ const CLOCK_TIME_RE = /^\d{1,3}:\d{2}(?:\.\d)?$/;
 const SETUP_CONTAINER_RE = /(?:^|[\s_-])(new-game-index|new-game-component|new-game-buttons|create-game|lobby-setup|game-setup|challenge-setup|direct-menu)(?:$|[\s_-])/i;
 const BOT_CONTAINER_RE = /(?:^|[\s_-])(bot-selection|select-bot|computer-selection|bot-list|choose-bot|play-computer-lobby)(?:$|[\s_-])/i;
 const TIME_PICKER_RE = /(?:^|[\s_-])(time-selector|time-control|rated-toggle)(?:$|[\s_-])/i;
-const GAMEOVER_CONTAINER_RE = /(?:^|[\s_-])(game-over|gameover|game-result|game-end|modal-game-over)(?:$|[\s_-])/i;
+const GAMEOVER_MODAL_CLASS_RE = /(?:^|[\s_-])(game-over|gameover|game-end|modal-game-over)(?:$|[\s_-])/i;
+const GAME_RESULT_CLASS_RE = /(?:^|[\s_-])game-result(?:$|[\s_-])/i;
 const STATUS_RESULT_RE = /(?:^|[\s_-])(game-over|gameover|game-result|game-status|game-end|termination|result|status|modal)(?:$|[\s_-])/i;
 const PLAYBACK_RE = /(?:^|[\s_-])(playback|move-controls|analysis-controls|board-controls-playback)(?:$|[\s_-])/i;
 
@@ -50,6 +58,7 @@ const POSTGAME_BTN_RE = /^(?:rematch|play\s+again|new\s+\d+(?:\s*\+\s*\d+)?\s*(?
 const ACTIVE_CTRL_TEXT_RE = /^(?:resign|abort|draw|offer\s+draw|takeback|undo|hint)$/i;
 const ACTIVE_CTRL_ATTR_RE = /\b(?:resign|abort|offer[-_\s]?draw|takeback|hint)\b/i;
 const ACTIVE_CTRL_CLASS_RE = /(?:^|[\s_-])(resign-button|abort-button|draw-button|offer-draw|takeback-button|hint-button)(?:$|[\s_-])/i;
+const TAB_ACTIVE_RE = /(?:^|[\s_-])(active|selected|is-active)(?:$|[\s_-])/i;
 
 const RESULT_PHRASE_RE = /\b(?:game\s+aborted|aborted|checkmate|stalemate|won\s+by\s+resignation|lost\s+by\s+resignation|won\s+on\s+time|lost\s+on\s+time|resignation|draw\s+by\s+\w+|agreed\s+to\s+a\s+draw|threefold\s+repetition|insufficient\s+material|white\s+won|black\s+won|you\s+won|you\s+lost|game\s+drawn)\b/i;
 const RESULT_SCORE_RE = /^(?:draw|1-0|0-1|1\/2-1\/2|½-½)$/i;
@@ -101,18 +110,6 @@ export function classifyUrl(pathname) {
   return { lobbyUrl, computerUrl, urlActive, isAnalysis };
 }
 
-function isNavNode(el) {
-  for (let n = el, i = 0; n && i < ANCESTOR_LIMIT; i++, n = n.parentNode) {
-    if (n.nodeType !== 1) continue;
-    const t = tagOf(n);
-    const r = attrOf(n, 'role');
-    if (t === 'nav' || r === 'navigation' || hasAttr(n, 'data-nav')) return true;
-    const cls = classOf(n);
-    if (NAV_CLASS_RE.test(cls) || attrOf(n, 'id') === 'sb') return true;
-  }
-  return false;
-}
-
 function isAdOrChat(el, checkChat = false) {
   for (let n = el, i = 0; n && i < 10; i++, n = n.parentNode) {
     if (n.nodeType !== 1) continue;
@@ -124,19 +121,45 @@ function isAdOrChat(el, checkChat = false) {
   return false;
 }
 
-function isVisible(el, win) {
+function isSelfAttrStyleHidden(el) {
+  try {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden === true || hasAttr(el, 'hidden') || attrOf(el, 'aria-hidden') === 'true') return true;
+    const st = el.style;
+    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return true;
+  } catch { /* ignore */ }
+  return false;
+}
+
+/** Lazy memoized computed visibility check: walks ancestors at most once per unique node, avoiding getComputedStyle spam in DFS. */
+function isComputedVisible(el, win, memo) {
+  if (!win || typeof win.getComputedStyle !== 'function') return true;
+  const chain = [];
   for (let n = el, i = 0; n && i < ANCESTOR_LIMIT; i++, n = n.parentNode) {
     if (n.nodeType !== 1) continue;
-    if (n.hidden === true || hasAttr(n, 'hidden') || attrOf(n, 'aria-hidden') === 'true') return false;
-    const st = n.style;
-    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
-    if (win && typeof win.getComputedStyle === 'function') {
-      try {
-        const cs = win.getComputedStyle(n);
-        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
-      } catch { /* ignore */ }
+    if (memo.has(n)) {
+      const cached = memo.get(n);
+      for (const c of chain) memo.set(c, cached);
+      return cached;
     }
+    if (isSelfAttrStyleHidden(n)) {
+      memo.set(n, false);
+      for (const c of chain) memo.set(c, false);
+      return false;
+    }
+    let hidden = false;
+    try {
+      const cs = win.getComputedStyle(n);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) hidden = true;
+    } catch { /* ignore */ }
+    if (hidden) {
+      memo.set(n, false);
+      for (const c of chain) memo.set(c, false);
+      return false;
+    }
+    chain.push(n);
   }
+  for (const c of chain) memo.set(c, true);
   return true;
 }
 
@@ -162,12 +185,15 @@ function isInModalOrDialog(el) {
 const clockStore = new WeakMap();
 const logStore = new WeakMap();
 
-function getClockEntry(doc, customStore) {
+function getClockEntry(doc, customStore, readOnly = false) {
   if (customStore) return customStore;
   if (!doc || typeof doc !== 'object') return null;
   let e = clockStore.get(doc);
-  if (!e) { e = { lastSig: null, lastChangedAt: 0 }; clockStore.set(doc, e); }
-  return e;
+  if (!e && !readOnly) {
+    e = { lastSig: null, lastChangedAt: null };
+    clockStore.set(doc, e);
+  }
+  return e || null;
 }
 
 /**
@@ -178,7 +204,8 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
   const pathname = safePathname(location);
   const url = classifyUrl(pathname);
   const now = typeof opts.now === 'function' ? opts.now : () => Date.now();
-  const win = opts.win || doc?.defaultView || null;
+  let win = null;
+  try { win = opts.win || doc?.defaultView || null; } catch { win = opts.win || null; }
 
   const emptySignals = {
     lobbyUrl: url.lobbyUrl,
@@ -191,21 +218,31 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
     runningClock: false,
   };
 
-  if (!doc || typeof doc.querySelector !== 'function') {
-    return {
-      pathname,
-      active: false,
-      reasons: ['neg:invalid-doc'],
-      signals: emptySignals,
-      board: { found: false, tag: null, className: null },
-      candidates: [],
-    };
-  }
+  const failInvalid = () => ({
+    pathname,
+    active: false,
+    reasons: ['neg:invalid-doc'],
+    signals: emptySignals,
+    board: { found: false, tag: null, className: null },
+    candidates: [],
+  });
 
+  if (!doc || typeof doc.querySelector !== 'function') return failInvalid();
+
+  let qsThrew = false;
   let boardEl = opts.board !== undefined ? opts.board : null;
   if (boardEl === null && opts.board === undefined) {
-    try { boardEl = doc.querySelector(BOARD_SELECTOR); } catch { boardEl = null; }
+    try { boardEl = doc.querySelector(BOARD_SELECTOR); } catch { boardEl = null; qsThrew = true; }
   }
+
+  let root = null;
+  try { root = doc.body || null; } catch { root = null; }
+  if (!root) {
+    try { root = doc.documentElement || null; } catch { root = null; }
+  }
+
+  if (qsThrew || (!root && !boardEl)) return failInvalid();
+
   const boardInfo = {
     found: !!boardEl,
     tag: boardEl ? tagOf(boardEl) || null : null,
@@ -237,16 +274,14 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
   }
   const hasMoves = moveCount > 0;
 
-  // 2. Single bounded DOM walk for controls, tabs, modals, setup UI, clocks, players, move-list container
-  const root = doc.body || doc.documentElement;
+  // 2. Single bounded top-down DFS for controls, tabs, modals, setup UI, clocks, players, move-list container
   let sawNewGameContainer = false;
   let sawNewGameTab = false;
   let sawSetupBtn = false;
   let sawBotUi = false;
   let sawTimePicker = false;
-  let sawRated = false;
   let sawTimeCategory = 0;
-  let sawTimePresetBtn = false;
+  let sawTimePresetBtns = 0;
   let sawOpponent = false;
   let sawPlayer = false;
   let sawGameOverModal = false;
@@ -258,8 +293,11 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
   const clockTimes = [];
   let sawMoveListEl = false;
 
-  const stack = root ? [root] : [];
+  const visMemo = new Map();
+  const rootVisible = root && !isSelfAttrStyleHidden(root) && isComputedVisible(root, win, visMemo);
+  const stack = rootVisible ? [root] : [];
   let visited = 0;
+
   while (stack.length && visited < WALK_NODE_LIMIT) {
     const el = stack.pop();
     if (!el || el.nodeType !== 1) continue;
@@ -278,100 +316,142 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
 
     if (tag === 'nav' || role === 'navigation' || hasAttr(el, 'data-nav') || NAV_CLASS_RE.test(cls) || id === 'sb') continue;
     if (AD_RE.test(cls) || AD_RE.test(id)) continue;
-    if (!isVisible(el, win)) continue;
+    if (isSelfAttrStyleHidden(el)) continue; // skip subtree immediately without getComputedStyle
 
-    const kids = el.children || (el.childNodes ? el.childNodes.filter((c) => c && c.nodeType === 1) : []);
+    const kids = kidsOf(el);
 
-    // Move-list container: record candidate & check last child for game-result, skip walking individual move rows
-    if (tag === 'wc-simple-move-list' || tag === 'wc-move-list' || /(?:^|[\s_-])move-list(?:$|[\s_-]|-wrapper)/i.test(cls)) {
+    // Inner move-list element: record candidate & inspect trailing/result children without walking 5000 .move rows.
+    // Outer `.move-list-wrapper-*` containers are descended normally so inner `<wc-simple-move-list>` & sibling results are checked.
+    const isMoveListWrapper = /move-list-wrapper/i.test(cls);
+    const isInnerMoveList = !isMoveListWrapper && (
+      tag === 'wc-simple-move-list' ||
+      tag === 'wc-move-list' ||
+      /(?:^|\s)move-list(?:-component)?(?:\s|$)/i.test(cls)
+    );
+    if (isInnerMoveList) {
+      if (!isComputedVisible(el, win, visMemo)) continue;
       if (!sawMoveListEl) {
         sawMoveListEl = true;
         pushCand('move-list', el, `moves: ${moveCount}`);
       }
-      if (kids.length) {
-        const last = kids[kids.length - 1];
-        const lcls = classOf(last);
-        const ltxt = textOf(last);
-        if (!url.isAnalysis && (/(?:result|game-result|game-over)/i.test(lcls) || RESULT_SCORE_RE.test(ltxt))) {
-          sawResultText = true;
-          pushCand('modal', last, ltxt || 'result');
+      if (!url.isAnalysis && kids.length) {
+        const scanAll = kids.length <= 300;
+        const start = scanAll ? 0 : Math.max(0, kids.length - 10);
+        for (let i = kids.length - 1; i >= start; i--) {
+          const ch = kids[i];
+          const ccls = classOf(ch);
+          if (scanAll && /(?:^|\s)(?:move|node)(?:\s|$)/i.test(ccls) && !/(?:result|game-result|game-over|termination)/i.test(ccls)) continue;
+          if (isSelfAttrStyleHidden(ch)) continue;
+          const ctxt = textOf(ch);
+          if (!ctxt) continue;
+          if ((/(?:result|game-result|game-over|termination)/i.test(ccls) && (RESULT_SCORE_RE.test(ctxt) || RESULT_PHRASE_RE.test(ctxt))) ||
+              RESULT_SCORE_RE.test(ctxt)) {
+            if (isComputedVisible(ch, win, visMemo)) {
+              sawResultText = true;
+              pushCand('modal', ch, ctxt);
+              break;
+            }
+          }
         }
       }
       continue;
     }
 
+    const txt = textOf(el);
+
     // Active-game explicit marker attribute
-    if (attrOf(el, 'data-game-active') === 'true') activeGameMarker = true;
+    if (attrOf(el, 'data-game-active') === 'true' && isComputedVisible(el, win, visMemo)) activeGameMarker = true;
 
     // Clocks
     if (CLOCK_EL_RE.test(cls) || /clock/i.test(tag) || /clock/i.test(cy)) {
-      if (CLOCK_ACTIVE_RE.test(cls) || attrOf(el, 'data-active') === 'true') clockClassActive = true;
-      const t = textOf(el);
-      if (CLOCK_TIME_RE.test(t)) {
-        clockTimes.push(t);
-        pushCand('clock', el, t);
-      } else if (/(?:clock-component|clock-top|clock-bottom)/i.test(cls) || tag === 'wc-clock') {
-        const m = t.match(/\b\d{1,3}:\d{2}(?:\.\d)?\b/);
-        if (m) {
-          clockTimes.push(m[0]);
-          pushCand('clock', el, m[0]);
+      if (isComputedVisible(el, win, visMemo)) {
+        if (CLOCK_ACTIVE_RE.test(cls) || attrOf(el, 'data-active') === 'true') clockClassActive = true;
+        if (CLOCK_TIME_RE.test(txt)) {
+          clockTimes.push(txt);
+          pushCand('clock', el, txt);
+        } else if (/(?:clock-component|clock-top|clock-bottom)/i.test(cls) || tag === 'wc-clock') {
+          const m = txt.match(/\b\d{1,3}:\d{2}(?:\.\d)?\b/);
+          if (m) {
+            clockTimes.push(m[0]);
+            pushCand('clock', el, m[0]);
+          }
         }
       }
     }
 
-    // Containers
+    // Containers (check computed visibility; if hidden by CSS class, skip entire subtree)
     if (SETUP_CONTAINER_RE.test(cls) || tag === 'wc-new-game' || /new-game|setup/i.test(cy)) {
+      if (!isComputedVisible(el, win, visMemo)) continue;
       sawNewGameContainer = true;
       pushCand('setup', el, cy || cls || tag);
     }
     if (BOT_CONTAINER_RE.test(cls) || /bot-select/i.test(cy)) {
+      if (!isComputedVisible(el, win, visMemo)) continue;
       sawBotUi = true;
       pushCand('setup', el, cy || cls || tag);
     }
     if (TIME_PICKER_RE.test(cls) || /time-control/i.test(cy)) {
+      if (!isComputedVisible(el, win, visMemo)) continue;
       sawTimePicker = true;
-      pushCand('setup', el, textOf(el) || cy || 'time-picker');
+      pushCand('setup', el, txt || cy || 'time-picker');
     }
 
     // Game-over modals / dialogs / result elements
-    if (GAMEOVER_CONTAINER_RE.test(cls) || /game-over|game-result/i.test(cy)) {
-      if (textOf(el) || (el.children && el.children.length)) {
+    const isGameOverModalCls = GAMEOVER_MODAL_CLASS_RE.test(cls) || /game-over/i.test(cy);
+    const isGameResultCls = !url.isAnalysis && (GAME_RESULT_CLASS_RE.test(cls) || /game-result/i.test(cy));
+    if (isGameOverModalCls || isGameResultCls) {
+      if (txt || kids.length) {
+        if (!isComputedVisible(el, win, visMemo)) continue;
         sawGameOverModal = true;
-        pushCand('modal', el, textOf(el) || cy || 'game-over');
+        pushCand('modal', el, txt || cy || 'game-over');
       }
     } else if (role === 'dialog' || role === 'alertdialog' || /board-modal-container/i.test(cls)) {
-      const dt = textOf(el);
-      if (dt && (RESULT_PHRASE_RE.test(dt) || /\b(?:rematch|game\s+aborted|play\s+again|new\s+\d+\s*min)\b/i.test(dt))) {
+      if (txt && (RESULT_PHRASE_RE.test(txt) || /\b(?:rematch|game\s+aborted|play\s+again|new\s+\d+\s*min)\b/i.test(txt))) {
+        if (!isComputedVisible(el, win, visMemo)) continue;
         sawGameOverModal = true;
-        pushCand('modal', el, dt);
+        pushCand('modal', el, txt);
       }
     }
 
-    // Tabs
+    // Tabs: only treat New Game tab as lobby when selected/active OR when no non-lobby sibling tab is active
     if (role === 'tab' || /(?:^|[\s_-])tabs-tab(?:$|[\s_-])/i.test(cls)) {
-      const lbl = textOf(el);
-      if (/^new\s+game$/i.test(lbl)) {
+      if (/^new\s+game$/i.test(txt) && isComputedVisible(el, win, visMemo)) {
         const sel = attrOf(el, 'aria-selected');
-        const activeTab = sel === 'true' || /(?:^|[\s_-])(active|selected|is-active)(?:$|[\s_-])/i.test(cls);
-        if (activeTab || sel !== 'false') {
+        const activeTab = sel === 'true' || TAB_ACTIVE_RE.test(cls);
+        let hasActiveSiblingTab = false;
+        if (!activeTab && sel !== 'false' && el.parentNode) {
+          for (const sib of kidsOf(el.parentNode)) {
+            if (sib === el) continue;
+            const sRole = attrOf(sib, 'role');
+            const sCls = classOf(sib);
+            if (sRole === 'tab' || /(?:^|[\s_-])tabs-tab(?:$|[\s_-])/i.test(sCls)) {
+              if (attrOf(sib, 'aria-selected') === 'true' || TAB_ACTIVE_RE.test(sCls)) {
+                hasActiveSiblingTab = true;
+                break;
+              }
+            }
+          }
+        }
+        if (activeTab || (sel !== 'false' && !hasActiveSiblingTab)) {
           sawNewGameTab = true;
-          pushCand('setup', el, lbl);
+          pushCand('setup', el, txt);
         }
       }
     }
 
     // Buttons & interactive controls (skip bare <a> unless inside setup container or styled as cc-button)
     const isBtn = tag === 'button' || role === 'button' || (tag === 'input' && /^(?:button|submit)$/i.test(attrOf(el, 'type') || '')) ||
-      (tag === 'a' && (/(?:cc-button|btn-primary|setup-btn)/i.test(cls) || hasAncestorMatching(el, SETUP_CONTAINER_RE, 4)));
-    if (isBtn) {
-      const rawTxt = tag === 'input' ? (attrOf(el, 'value') || '') : textOf(el);
+      /(?:^|[\s_-])(?:cc-button|btn-primary)(?:$|[\s_-])/i.test(cls) ||
+      (tag === 'a' && hasAncestorMatching(el, SETUP_CONTAINER_RE, 4));
+    if (isBtn && isComputedVisible(el, win, visMemo)) {
+      const rawTxt = tag === 'input' ? (attrOf(el, 'value') || '') : txt;
       const aria = attrOf(el, 'aria-label') || '';
       const title = attrOf(el, 'title') || '';
       const inModal = isInModalOrDialog(el);
       const inPlayback = PLAYBACK_RE.test(cls) || hasAncestorMatching(el, PLAYBACK_RE, 5);
 
       if (!inModal && (ACTIVE_CTRL_TEXT_RE.test(rawTxt) || ACTIVE_CTRL_ATTR_RE.test(aria) || ACTIVE_CTRL_ATTR_RE.test(title) ||
-          ACTIVE_CTRL_ATTR_RE.test(cy) || /^(?:draw|undo)$/i.test(aria || title || cy) || ACTIVE_CTRL_CLASS_RE.test(cls))) {
+          ACTIVE_CTRL_ATTR_RE.test(cy) || [aria, title, cy].some((s) => /^(?:draw|undo)$/i.test(s)) || ACTIVE_CTRL_CLASS_RE.test(cls))) {
         activeControls = true;
         pushCand('control', el, rawTxt || aria || title || cy || 'control');
       } else if (POSTGAME_BTN_RE.test(rawTxt) || (inModal && !url.isAnalysis && /^game\s+review$/i.test(rawTxt))) {
@@ -382,27 +462,27 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
         else sawSetupBtn = true;
         pushCand('setup', el, rawTxt);
       } else if (/^\d+\s*(?:min|\+\s*\d+)$/i.test(rawTxt)) {
-        sawTimePresetBtn = true;
+        sawTimePresetBtns++;
       }
     }
 
     // Leaf / label inspection for time-control picker, players, and game status/result text
-    const txt = textOf(el);
     if (txt && txt.length <= 160 && !isAdOrChat(el, true)) {
-      if (TIME_LABEL_RE.test(txt)) {
+      if (TIME_LABEL_RE.test(txt) && isComputedVisible(el, win, visMemo)) {
         sawTimePicker = true;
         pushCand('setup', el, txt);
       }
-      if (kids.length <= 2) {
-        if (/^rated$/i.test(txt)) sawRated = true;
-        else if (/^(?:bullet|blitz|rapid)$/i.test(txt)) sawTimeCategory++;
+      if (kids.length <= 2 && /^(?:bullet|blitz|rapid)$/i.test(txt) && isComputedVisible(el, win, visMemo)) {
+        sawTimeCategory++;
       }
-      if (!kids.length || /(?:user-username|player-tagline|user-tagline|player-name)/i.test(cls) || /user|player/i.test(dte + ' ' + cy)) {
+      if ((/^opponent$/i.test(txt) || /^player$/i.test(txt)) &&
+          (!kids.length || /(?:user-username|player-tagline|user-tagline|player-name)/i.test(cls) || /user|player/i.test(dte + ' ' + cy)) &&
+          isComputedVisible(el, win, visMemo)) {
         if (/^opponent$/i.test(txt)) { sawOpponent = true; pushCand('player', el, 'Opponent'); }
-        else if (/^player$/i.test(txt)) { sawPlayer = true; pushCand('player', el, 'Player'); }
+        else { sawPlayer = true; pushCand('player', el, 'Player'); }
       }
       if (!url.isAnalysis && (STATUS_RESULT_RE.test(cls) || STATUS_RESULT_RE.test(cy) || isInModalOrDialog(el))) {
-        if (RESULT_PHRASE_RE.test(txt) || RESULT_SCORE_RE.test(txt)) {
+        if ((RESULT_PHRASE_RE.test(txt) || RESULT_SCORE_RE.test(txt)) && isComputedVisible(el, win, visMemo)) {
           sawResultText = true;
           pushCand('modal', el, txt);
         }
@@ -414,22 +494,30 @@ export function evaluateGameState(doc, location = globalThis.location, opts = {}
   }
 
   if (moveListResult && !url.isAnalysis) sawResultText = true;
-  if (sawTimeCategory >= 1 && (sawRated || sawTimePresetBtn)) sawTimePicker = true;
+  if (sawTimeCategory >= 2 || sawTimePresetBtns >= 2 || (sawTimeCategory >= 1 && sawTimePresetBtns >= 1)) sawTimePicker = true;
 
   // 3. Running clock (active class OR changing time values across evaluations)
-  const ce = getClockEntry(doc, opts.clockState);
+  const readOnlyClock = !!opts.readOnlyClock;
+  const ce = getClockEntry(doc, opts.clockState, readOnlyClock);
   const clockSig = clockTimes.join('|');
   const tNow = now();
   let clockChanging = false;
   const rawNegativeUi = sawNewGameContainer || sawNewGameTab || sawSetupBtn || sawTimePicker || sawGameOverModal || sawPostGameBtn || sawResultText || sawBotUi;
   if (ce) {
-    if (rawNegativeUi || url.lobbyUrl) {
-      ce.lastChangedAt = 0;
+    if (readOnlyClock) {
+      if (!rawNegativeUi && !url.lobbyUrl && clockSig) {
+        if ((ce.lastSig && ce.lastSig !== clockSig && !opts.disabled) ||
+            (ce.lastChangedAt != null && (tNow - ce.lastChangedAt) <= 5000)) {
+          clockChanging = true;
+        }
+      }
+    } else if (rawNegativeUi || url.lobbyUrl) {
+      ce.lastChangedAt = null;
       ce.lastSig = clockSig || null;
     } else if (clockSig) {
       if (ce.lastSig && ce.lastSig !== clockSig) ce.lastChangedAt = tNow;
       ce.lastSig = clockSig;
-      if (ce.lastChangedAt && (tNow - ce.lastChangedAt) <= 5000) clockChanging = true;
+      if (ce.lastChangedAt != null && (tNow - ce.lastChangedAt) <= 5000) clockChanging = true;
     }
   }
   const runningClock = clockClassActive || clockChanging;
@@ -504,9 +592,9 @@ export function isGameActive(doc, location = globalThis.location, opts = {}) {
   return res.active;
 }
 
-/** Build non-sensitive diagnostics payload for `window.__chessmateDiag()`. */
+/** Build non-sensitive diagnostics payload for `window.__chessmateDiag()` (side-effect-free on clockStore). */
 export function formatDiagnostics(doc, location = globalThis.location, opts = {}) {
-  const res = evaluateGameState(doc, location, { ...opts, silent: true });
+  const res = evaluateGameState(doc, location, { ...opts, silent: true, readOnlyClock: true });
   const extraReasons = opts.disabled ? [...res.reasons, 'neg:watchdog-disabled'] : res.reasons;
   return {
     pathname: res.pathname,
