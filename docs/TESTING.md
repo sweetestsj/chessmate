@@ -122,3 +122,18 @@ If the tab still freezes, capture one of:
 - **Performance profile:** DevTools (F12) -> *Performance* -> record, play c2-c4, stop after ~5 s (or after Chrome shows the dialog: click *Wait*, then stop). Save with the *Save profile* arrow and attach the `.json`. Look for a long task whose bottom-up shows `chrome-extension://.../src/*.js`.
 - **Console output:** DevTools -> *Console*, set the context dropdown ("top") to *ChessMate* if listed, enable *Preserve log* and *Verbose* levels, reproduce, copy everything containing `[ChessMate]`.
 - If DevTools itself hangs: `chrome://extensions` -> disable ChessMate for incognito, reproduce (should not hang), re-enable and retry with `chrome://inspect/#pages` open to attach.
+
+## Active-game gate & SPA lifecycle (issue #22)
+- [ ] **Lobby (`/play/online`, `/play`):** preview board shows `Opponent` / `Player`, time-control selector, and `Start Game` — NO ChessMate arrow, NO side panel, NO M4 banner, NO Stockfish or LLM activity.
+- [ ] **Vs-computer pre-game (`/play/computer` bot-selection screen):** before clicking **Choose** / **Play**, NO arrow and NO side panel appear. Once the bot game actually starts (at move 0 or mid-game), suggestions and the side panel appear (and NO red live-game warning).
+- [ ] **Live game move 0 (before White's 1st move):** once a live game starts (e.g. `/game/live/<id>` with running clock / **Abort** button and without lobby setup UI), move 1 recommendation (`e4`, etc.) appears for White.
+- [ ] **Analysis & puzzles (`/analysis`, `/puzzles`):** suggestions and panel appear while studying positions/puzzles (no false blocks from the left navigation bar `Play` / `Puzzles` links).
+- [ ] **Game over / aborted:** as soon as a game ends (checkmate, resignation, draw, **Game Aborted**, **Rematch** / **New 10 min** modal), the arrow, blunder marks, side panel, and live-game warning disappear immediately.
+- [ ] **SPA navigation (`lobby -> game -> game over -> lobby`):** ChessMate activates when a game starts and cleans up when returning to the lobby without requiring a page reload.
+
+### Running `window.__chessmateDiag()` in Chrome DevTools
+1. Open DevTools (`F12`) -> **Console** tab.
+2. Switch the execution context dropdown (defaults to `top`) to **`ChessMate`** (content script isolated world).
+3. Run `window.__chessmateDiag()` (and enable *Verbose* logs to see `[ChessMate] game-active: <bool> reasons=[...]`).
+4. Paste the JSON output into bug reports (contains `pathname`, `active`, `reasons`, `signals`, `board`, and short sanitized `candidates` — never API keys, storage, or full page text).
+

@@ -29,6 +29,7 @@
         "src/analysis.js",
         "src/blunder.js",
         "src/guard.js",
+        "src/gamestate.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],

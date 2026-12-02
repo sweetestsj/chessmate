@@ -96,13 +96,16 @@ export function createTurnController({
  */
 export function watchBoard({
   doc = document, ObserverCtor = globalThis.MutationObserver, attach, detach = () => {}, notify,
+  onIdle = null, getPath = null, win = doc?.defaultView,
   delay = 0, setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
 }) {
-  let current = null, inCheck = false, obs = null;
+  let current = null, inCheck = false, obs = null, stopped = false;
+  let lastPath = getPath ? getPath() : null;
   const check = () => {
-    if (inCheck) return; // re-entrancy guard
+    if (stopped || inCheck) return; // re-entrancy guard
     inCheck = true;
     try {
+      if (getPath) lastPath = getPath();
       const found = doc.querySelector(BOARD_SELECTOR);
       if (found !== current) {
         if (current) detach(current);
@@ -110,22 +113,61 @@ export function watchBoard({
         if (current) attach(current);
       }
       if (current) notify(current);
+      else if (onIdle) onIdle();
     } finally {
       inCheck = false;
       try { obs && obs.takeRecords && obs.takeRecords(); } catch { /* ignore */ } // drop mutations we just caused ourselves
     }
   };
   const co = delay > 0 ? createCoalescer({ run: check, delay, setTimer, clearTimer, onError }) : null;
+  const trigger = () => { if (!stopped) { if (co) co.request(); else check(); } };
   const onMutations = (records) => {
-    if (Array.isArray(records) && !relevantRecords(records, { board: current, boardSelector: `${BOARD_SELECTOR}, ${MOVE_SELECTOR}` }) /* also: move rows mounted outside the known move-list containers */) return;
-    if (co) co.request(); else check();
+    if (stopped) return;
+    const p = getPath ? getPath() : null;
+    const urlChanged = p !== null && p !== lastPath;
+    if (!urlChanged && Array.isArray(records) && !relevantRecords(records, { board: current, boardSelector: `${BOARD_SELECTOR}, ${MOVE_SELECTOR}` }) /* also: move rows mounted outside the known move-list containers */) return;
+    trigger();
   };
   obs = new ObserverCtor(onMutations);
   obs.observe(doc.documentElement || doc, { childList: true, subtree: true, attributes: true, characterData: true });
+
+  const canListen = !!(win && typeof win.addEventListener === 'function' && typeof win.removeEventListener === 'function');
+  const onNav = () => trigger();
+  if (canListen) {
+    try { win.addEventListener('popstate', onNav); } catch { /* ignore */ }
+    try { win.addEventListener('hashchange', onNav); } catch { /* ignore */ }
+  }
+  const hist = win?.history;
+  let origPush = null, origReplace = null, wrappedPush = null, wrappedReplace = null;
+  if (hist && typeof hist.pushState === 'function') {
+    origPush = hist.pushState;
+    wrappedPush = function (...args) { const r = origPush.apply(this, args); trigger(); return r; };
+    try { hist.pushState = wrappedPush; } catch { wrappedPush = null; }
+  }
+  if (hist && typeof hist.replaceState === 'function') {
+    origReplace = hist.replaceState;
+    wrappedReplace = function (...args) { const r = origReplace.apply(this, args); trigger(); return r; };
+    try { hist.replaceState = wrappedReplace; } catch { wrappedReplace = null; }
+  }
+
   check();
   return {
     check: () => (co ? co.flush() : check()),
-    stop() { if (co) co.stop(); obs.disconnect(); if (current) detach(current); current = null; },
+    stop() {
+      stopped = true;
+      if (co) co.stop();
+      obs.disconnect();
+      if (canListen) {
+        try { win.removeEventListener('popstate', onNav); } catch { /* ignore */ }
+        try { win.removeEventListener('hashchange', onNav); } catch { /* ignore */ }
+      }
+      if (hist) {
+        try { if (wrappedPush && hist.pushState === wrappedPush) hist.pushState = origPush; } catch { /* ignore */ }
+        try { if (wrappedReplace && hist.replaceState === wrappedReplace) hist.replaceState = origReplace; } catch { /* ignore */ }
+      }
+      if (current) detach(current);
+      current = null;
+    },
     get board() { return current; },
   };
 }

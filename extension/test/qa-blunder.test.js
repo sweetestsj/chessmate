@@ -411,7 +411,7 @@ test('scheduler: engine failure rejects waiters but the queue keeps draining', a
   await assert.rejects(s.get(''), /fen required/); await assert.rejects(s.get(null));
 });
 
-test('scheduler: low backlog is bounded (DroppedError), clear() drops queued jobs, empty engine result is not cached', async () => {
+test('scheduler: low backlog is bounded (DroppedError), clear() drops queued and running jobs, empty engine result is not cached', async () => {
   const e = fakeEngine(); const s = createAnalysisScheduler({ analyze: e.analyze, stop: e.stop, maxLow: 2 });
   const fens = ['e2e4', 'd2d4', 'c2c4', 'g1f3', 'b1c3'].map((u) => applyMove(START, u));
   const ps = fens.map((f) => s.get(f, { priority: 'low' }).then(() => 'ok', (er) => er.name));
@@ -419,9 +419,10 @@ test('scheduler: low backlog is bounded (DroppedError), clear() drops queued job
   e.calls[0].resolve({}); await flush(); // empty result: resolves but must not populate cache
   assert.equal(s.peek(fens[0]), null);
   s.clear(); await flush();
-  for (const c of e.calls.slice(1)) c.resolve(res(1)); // the job running when clear() was called completes
+  for (const c of e.calls.slice(1)) c.resolve(res(1)); // late resolution of aborted running job must not populate cache
   const out = await Promise.all(ps);
-  assert.equal(out.filter((x) => x === 'DroppedError').length, 3, out.join()); // 2 by the maxLow bound + 1 by clear()
+  assert.equal(out.filter((x) => x === 'DroppedError').length, 4, out.join()); // 2 by maxLow + 1 running + 1 queued dropped by clear()
+  assert.equal(s.size, 0);
 });
 
 test('scheduler + tracker: blunder judgement survives a preempted back-fill (end-to-end with fake engine)', async () => {
