@@ -448,3 +448,77 @@ test('sanitize() preserves parenthesized and quoted abbreviations when a closer 
   assert.equal(sanitize('Control central squares (c4, d4, etc.). Next sentence.'), 'Control central squares (c4, d4, etc.). Next sentence.');
 });
 
+test('QA (issue #24): SAN_START_RE disambiguation and >18-word closer-wrapped abbreviation regression checks', () => {
+  const tail = ' and keep your pieces active on central squares throughout the middlegame today.';
+  // SAN vs English words (Be4 vs Be patient, Ka1 vs Keep, c4 vs c4.) with >18 words so 2-sentence combining cannot mask splits
+  assert.equal(sanitize('Always remember to play 1. Be4 immediately to pin the knight' + tail),
+    'Always remember to play 1. Be4 immediately to pin the knight' + tail);
+  assert.equal(sanitize('1. Be4 develops your bishop onto the active diagonal' + tail),
+    '1. Be4 develops your bishop onto the active diagonal' + tail);
+  assert.equal(sanitize('Force mate in 2. Be patient and bring your rook into the attack' + tail), 'Force mate in 2.');
+  assert.equal(sanitize('1. Be patient and develop your knights toward the centre' + tail + ' 2. Castle early.'),
+    'Be patient and develop your knights toward the centre' + tail);
+
+  assert.equal(sanitize('Always remember to play 1. Ka1 immediately to hide your king' + tail),
+    'Always remember to play 1. Ka1 immediately to hide your king' + tail);
+  assert.equal(sanitize('1. Ka1 tucks your king safely in the corner' + tail),
+    '1. Ka1 tucks your king safely in the corner' + tail);
+  assert.equal(sanitize('Force mate in 2. Keep attacking the exposed enemy king' + tail), 'Force mate in 2.');
+  assert.equal(sanitize('1. Keep your king safe behind pawns' + tail + ' 2. Activate your rooks.'),
+    'Keep your king safe behind pawns' + tail);
+
+  // Castling, disambiguated SAN, 1.../2..., NBSP, c4 vs c4., On move 1.
+  assert.equal(sanitize('Always remember to play 1. O-O immediately to tuck your king' + tail),
+    'Always remember to play 1. O-O immediately to tuck your king' + tail);
+  assert.equal(sanitize('Always remember to play 1. O-O-O immediately to tuck your king' + tail),
+    'Always remember to play 1. O-O-O immediately to tuck your king' + tail);
+  assert.equal(sanitize('Always remember to play 1. 0-0 immediately to tuck your king' + tail),
+    'Always remember to play 1. 0-0 immediately to tuck your king' + tail);
+  assert.equal(sanitize('After 1. e4 e5, Black answers 2... O-O immediately' + tail),
+    'After 1. e4 e5, Black answers 2... O-O immediately' + tail);
+  assert.equal(sanitize('After 1. e4 e5, Black answers 2... 0-0 immediately' + tail),
+    'After 1. e4 e5, Black answers 2... 0-0 immediately' + tail);
+  assert.equal(sanitize('After 1. e4 e5, Black answers 2... Nc6 immediately' + tail),
+    'After 1. e4 e5, Black answers 2... Nc6 immediately' + tail);
+  assert.equal(sanitize('After 1. e4, Black answers 1... c5 immediately' + tail),
+    'After 1. e4, Black answers 1... c5 immediately' + tail);
+  assert.equal(sanitize('After 1. e4, Black plays (1... Nf6) to attack e4' + tail),
+    'After 1. e4, Black plays (1... Nf6) to attack e4' + tail);
+  assert.equal(sanitize('Play (1. e4 e5 2. Nf3) to seize central space' + tail),
+    'Play (1. e4 e5 2. Nf3) to seize central space' + tail);
+  assert.equal(sanitize('Play 1. Nbd2 immediately to reinforce the knight on f3' + tail),
+    'Play 1. Nbd2 immediately to reinforce the knight on f3' + tail);
+  assert.equal(sanitize('Play 1. R1e2 immediately to double rooks on the e-file' + tail),
+    'Play 1. R1e2 immediately to double rooks on the e-file' + tail);
+  assert.equal(sanitize('Play 1. axb8=Q+ immediately to promote with check' + tail),
+    'Play 1. axb8=Q+ immediately to promote with check' + tail);
+  assert.equal(sanitize('Play 1.\u00A0Be4 to pin the knight' + tail),
+    'Play 1. Be4 to pin the knight' + tail);
+  assert.equal(sanitize('Always remember to play 1. c4 immediately to fight for d5' + tail),
+    'Always remember to play 1. c4 immediately to fight for d5' + tail);
+  assert.equal(sanitize('Always remember to play 1. c4. Control the d5 square immediately' + tail),
+    'Always remember to play 1. c4.');
+  assert.equal(sanitize('On move 1. Play e4 to fight for central space' + tail), 'On move 1.');
+  assert.equal(sanitize('Develop knights. 2. 3.'), 'Develop knights.');
+  assert.equal(sanitize('Develop knights. • '), 'Develop knights.');
+
+  // Closer-wrapped abbreviations with >18 words so false splits cannot hide behind 2-sentence combining
+  assert.equal(sanitize('Control central squares (c4, d4, etc.) to maintain a strong grip on the centre and prepare kingside castling immediately.'),
+    'Control central squares (c4, d4, etc.) to maintain a strong grip on the centre and prepare kingside castling immediately.');
+  assert.equal(sanitize('Control central squares (c4, d4, etc.). Win the game by coordinating your rooks on open central files and pushing passed pawns immediately.'),
+    'Control central squares (c4, d4, etc.).');
+  assert.equal(sanitize('Control central squares [c4, d4, etc.] right away' + tail),
+    'Control central squares [c4, d4, etc.] right away' + tail);
+  assert.equal(sanitize('Control central squares ("e.g." Nf3 and Bc4) to maintain a strong grip on the entire centre right away today.'),
+    'Control central squares ("e.g." Nf3 and Bc4) to maintain a strong grip on the entire centre right away today.');
+  assert.equal(sanitize('Control central squares (“e.g.” d4 and e4)' + tail),
+    'Control central squares (“e.g.” d4 and e4)' + tail);
+  assert.equal(sanitize('Control central squares («e.g.» d4 and e4)' + tail),
+    'Control central squares («e.g.» d4 and e4)' + tail);
+  assert.equal(sanitize('Control central squares (see "i.e." c4 and d4) to maintain a strong grip on the centre right away today.'),
+    'Control central squares (see "i.e." c4 and d4) to maintain a strong grip on the centre right away today.');
+  assert.equal(sanitize('Use knights ("vs." bishops) in closed positions' + tail),
+    'Use knights ("vs." bishops) in closed positions' + tail);
+  assert.equal(sanitize('Learn ("U.S." chess openings) very early in the game' + tail),
+    'Learn ("U.S." chess openings) very early in the game' + tail);
+});
