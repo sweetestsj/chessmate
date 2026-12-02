@@ -55,16 +55,16 @@ Engine + overlay (M2)
 Panel + LLM (M3)
 - [ ] Side panel appears right of the board (or top-right if narrow), shows "Thinking…" then move + explanation.
 - [ ] Without API key: "Source: basic" and the options link opens the options page.
-- [ ] With a key: "Source: AI", explanation <= 280 chars; request visible in the service worker Network tab, key only in headers, never in page console.
+- [ ] With a key: "Source: AI", explanation <= 180 chars (<= 25 words); request visible in the service worker Network tab, key only in headers, never in page console.
 - [ ] Wrong key / offline: panel falls back to basic text, no crash.
 - [ ] Rapid moves: stale explanations don't overwrite the newer position.
 - [ ] Each provider you have a key for (OpenAI, Anthropic, Gemini) works.
 
 "Why this move" panel (issue #12)
-- [ ] Heading shows the move in SAN (e.g. `Nf3`, `O-O`, `Qxf7#`), not coordinates; a "Why" label and 1-2 sentences follow.
-- [ ] With a Gemini key: text is a teaching-style principle (development / centre / king safety / tactic / material), **under 50 words**, no markdown, no other moves mentioned. Try 5+ positions incl. a capture, a check, castling.
+- [ ] Heading shows the move in SAN (e.g. `Nf3`, `O-O`, `Qxf7#`), not coordinates; a "Why" label and 1 punchy sentence (<= 25 words) follow.
+- [ ] With a Gemini key: text is 1 crisp, direct sentence (**<= 25 words**, ideally 10–20 words) stating the concrete board effect or chess principle—no generic intros ("This move...", "This follows the principle of..."), no vague filler ("prepare for action"), no markdown, no other moves mentioned. Try 5+ positions incl. a capture, a check, castling.
 - [ ] Source line says "Source: AI"; if the call fails it says e.g. "Source: basic tip · AI error: HTTP 404 This model models/… is no longer available … - set Model in options · check options" (never shows the key). Test with a wrong key, a wrong model name in options, and offline.
-- [ ] Without a key: basic tip is principle-based (e.g. "Development: the knight comes out toward the centre..."), "no API key" + link opens options.
+- [ ] Without a key: basic tip is a direct, prefix-free 1-sentence tip <= 25 words (e.g. "Develop your knight off its starting square to control central squares and clear space to castle."), "no API key" + link opens options.
 - [ ] Placement on the play-bots page: panel sits beside the board in the free area of the right column (below the bot chat bubble/"Play Bots" header, around/below the move list, above the bottom buttons). It does NOT cover the chat bubble, header, move list, or buttons. Check at a few window widths/zoom levels; when too narrow it moves to the bottom-right corner, never over the board.
 - [ ] Collapse button (–/+) hides/shows the text; the rest of the page stays clickable (clicks pass through the panel except the button/link).
 - [ ] Verify the Gemini default model (`gemini-flash-latest`, `thinkingLevel: low`) responds; a custom model name in options works.
@@ -90,7 +90,7 @@ Mode toggle: Orthodox vs Gimmicky (issue #16)
 - [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; only the Why text reloads), in both directions, many times in a row.
 - [ ] Toggle while the engine is still thinking, or while the opponent is moving: no stale arrow/text from the other mode; the result shows in the currently selected mode.
 - [ ] When Gimmicky has no sound alternative (forced mate, only move, nothing within ~0.5 pawn), the panel shows the best move plus a yellow italic note "… showing the best move".
-- [ ] Gimmicky "Why" (with an AI key) is < 50 words, explains why the offbeat idea is still sound and what it aims for, mentions no other move; without a key the basic text starts with "Offbeat but sound".
+- [ ] Gimmicky "Why" (with an AI key) is 1 crisp sentence (<= 25 words, no generic intros/filler) explaining what the move accomplishes and why it stays sound, mentioning no other move; without a key the basic tip is a direct 1-sentence offbeat rationale <= 25 words (no "Offbeat but sound:" prefix).
 - [ ] Reload the page / restart the browser: the chosen mode is remembered (`chessmate.mode` in chrome.storage.local). Open a second chess.com tab: it follows a mode change made in the first.
 - [ ] Panel clicks: mode buttons are clickable, everything else in the panel still lets clicks through to the page. Check the control fits the 260px panel width (no wrapping) at a few zoom levels.
 - [ ] Engine strength unaffected: Orthodox moves are sensible with MultiPV 5 / 1s search; CPU stays calm.

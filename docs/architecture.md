@@ -7,7 +7,7 @@ chess.com page --(content script)--> board.js: DOM -> FEN
                                   engine (Stockfish WASM, worker) -> best move + eval + PV
                                           |
                                           v
-                                  coach (LLM) -> 1-2 sentence rationale
+                                  coach (LLM) -> 1-sentence rationale (<=25 words)
                                           |
                                           v
                                   overlay.js: SVG arrow on board + side panel
@@ -55,8 +55,8 @@ const svc = createRationaleService();            // defaults: chrome.storage.loc
 const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate });  // or eval: number|{evalCp,mate}
 ```
 - Input: pass the `engine.analyze()` result plus `fen` directly (`best` may be `{from,to,promotion}` or a UCI string).
-- Output: `Promise<{text, source: 'llm'|'fallback'}>`; never rejects. `text` is plain, ≤280 chars, ≤2 sentences.
-- Fallback (no key, offline, HTTP error, empty reply, 8s timeout) gives e.g. "Stockfish likes e2e4; you're slightly better."
+- Output: `Promise<{text, source: 'llm'|'fallback'}>`; never rejects. `text` is plain, ≤180 chars, ≤25 words, 1 crisp sentence (or 2 very short ones within the cap).
+- Fallback (no key, offline, HTTP error, empty reply, 8s timeout) gives a concise prefix-free principle tip e.g. `"Stake out central space with your pawn to open lines for your minor pieces."`
 - Settings (`getSettings`/`saveSettings`, key `chessmate.settings`) are edited on the options page (`src/options.html`). Providers: `openai` (any OpenAI-compatible endpoint), `anthropic`, `gemini`.
 - The API key is sent only in request headers and is never logged or put in errors/text.
 - Note: cross-origin fetch from a content script is subject to page CORS/CSP; call `explain` from an extension page/service worker (host_permissions are in the manifest) if the UI hits that.
@@ -70,7 +70,7 @@ const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate });  //
 - `extension/src/modes.js`: a `MODES` registry (`{id,label,title,multipv,select(res,fen)}`); add an entry to add a mode. `applyMode(id,res,fen)` returns a selection `{move,evalCp,mate,pv,fallback,note,idea,effectiveMode}`. `createSuggestionController` holds the mode and the cached analysis of the current position, so a mode switch re-renders instantly with no re-analysis. Mode persisted via `loadMode`/`saveMode` (`chrome.storage.local`, key `chessmate.mode`, default `orthodox`).
 - `engine.js`: `analyze(fen,{multipv})` sets UCI MultiPV and returns `lines` (the last complete iteration: `{best,evalCp,mate,pv,depth,multipv}`). content.js always asks for MultiPV 5 / 1000 ms so every mode is served from one analysis.
 - Orthodox = Stockfish `bestmove`. Gimmicky = among lines within 50 cp of rank 1 (not crossing +-300 cp, no mate lines, move must be legal for the FEN) choose the highest `gimmickScore` (deterministic rule-based "unorthodoxy": flank/lever pawn pushes, rim/odd knight hops, fianchetto, rook lifts, queen/king manoeuvres, retreats score up; central pawns, standard development, castling, captures, checks, promotions score down); ties -> smaller loss -> engine best -> UCI order. No sound stranger move -> falls back to the best move with a panel note.
-- `rationale.js`/`panel.js`: `mode` + `idea` travel with the explain request; Gimmicky has its own prompt/fallback (same <50 word hard cap). The segmented control lives in the panel footer row (outside the collapsible body).
+- `rationale.js`/`panel.js`: `mode` + `idea` travel with the explain request; Gimmicky has its own prompt/fallback (same ≤25 word / ≤180 char hard cap). The segmented control lives in the panel footer row (outside the collapsible body).
 
 ## Blunder detector (issue #18)
 - `san.js` gained a legal move generator (`legalMoves`, `applyMove`, `findMovePath`, `positionKey`; perft-verified) so the move just played is attributed from two consecutive FENs (1-2 plies) rather than parsed from the DOM.

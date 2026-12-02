@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPrompt, sanitize, fallbackText, createRationaleService, buildRequest, extractText, MAX_WORDS } from '../src/rationale.js';
+import { buildPrompt, sanitize, fallbackText, createRationaleService, buildRequest, extractText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 import { moveFacts, sanOf } from '../src/san.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -26,11 +26,17 @@ test('san: invalid input returns null, never throws', () => {
     assert.doesNotThrow(() => moveFacts(f, b)); assert.equal(moveFacts(f, b), null);
   }
 });
-test('prompt: SAN + facts, teaching ask, word cap, no other moves, PV not as long list', () => {
+test('prompt: SAN + facts, 1-sentence <=25w ask, anti-filler rules, few-shot examples, no other moves', () => {
   const { system, user } = buildPrompt(pos);
   assert.match(user, /Recommended move: Nf3/); assert.match(user, /Piece moved: knight/); assert.match(user, /Develops/);
-  assert.match(system, /ONE or TWO sentences/); assert.match(system, /under 50 words/); assert.match(system, /principle/);
+  assert.match(system, /ONE crisp, scannable sentence/); assert.match(system, /10-20 words/); assert.match(system, /<= 25 words/);
+  assert.match(system, /principle/);
+  assert.match(system, /This move\.\.\./); assert.match(system, /This follows the principle of\.\.\./);
+  assert.match(system, /Playing X\.\.\./); assert.match(system, /It is important to\.\.\./);
+  assert.match(system, /prepare for action/); assert.match(system, /improve your position/); assert.match(system, /set up future play/);
+  assert.match(system, /Bring your knights and bishops off their starting squares early so they can control important central squares\./);
   assert.match(system, /Do NOT mention, list or recommend any other move/);
+  assert.match(user, /ONE crisp sentence/); assert.match(user, /<= 25 words/);
   assert.doesNotMatch(user, /g1f3 g8f6/); // no raw main line starting with the move itself
   const cap = buildPrompt({ fen: 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 1', best: 'f3f7', evalCp: 9999, mate: 1 });
   assert.match(cap.user, /Captures a pawn/); assert.match(cap.user, /Delivers checkmate/);
@@ -39,7 +45,7 @@ test('prompt: robust with missing fen / bad best', () => {
   assert.doesNotThrow(() => buildPrompt()); assert.doesNotThrow(() => buildPrompt({ best: 'e2e4' }));
 });
 
-test('sanitize: HARD cap (never more than 49 words) across adversarial outputs', () => {
+test('sanitize: HARD cap (never more than 25 words / MAX_CHARS) across adversarial outputs', () => {
   const long = 'Controlling the centre helps your pieces. '.repeat(40);
   const cases = [
     long, 'word '.repeat(500), 'a'.repeat(5000), ('这是一个很长的句子' ).repeat(300), '这是中文。'.repeat(100), 'Ünï çödé wörds '.repeat(100),
@@ -50,18 +56,44 @@ test('sanitize: HARD cap (never more than 49 words) across adversarial outputs',
   for (const c of cases) {
     const s = sanitize(c);
     assert.ok(words(s) <= MAX_WORDS, `words ${words(s)} for ${c.slice(0, 20)}`);
-    assert.ok(s.length <= 280);
+    assert.ok(s.length <= MAX_CHARS, `len ${s.length} for ${c.slice(0, 20)}`);
     assert.doesNotMatch(s, /[<>*#`]|\n/);
   }
-  assert.equal(MAX_WORDS, 49);
+  assert.equal(MAX_WORDS, 25);
+  assert.equal(MAX_CHARS, 180);
 });
-test('sanitize: prefers whole sentence under cap, truncates at word boundary with ellipsis', () => {
+test('sanitize: enforces 1 sentence (or 2 very short), exact 25w cap, truncates at word boundary with ellipsis', () => {
   const s1 = 'Short first sentence here. ' + 'long '.repeat(80) + 'end.';
-  assert.ok(sanitize(s1).startsWith('Short first sentence here.'));
+  assert.equal(sanitize(s1), 'Short first sentence here.');
   const t = sanitize('word '.repeat(300));
   assert.ok(t.endsWith('…')); assert.ok(!/\s…$/.test(t)); assert.equal(words(t.replace('…', '')), words(t));
+  assert.equal(words(t), MAX_WORDS);
+  const exact25 = Array.from({ length: 25 }, (_, i) => `w${i}`).join(' ') + '.';
+  assert.equal(sanitize(exact25), exact25);
+  const over26 = Array.from({ length: 26 }, (_, i) => `w${i}`).join(' ');
+  const capped = sanitize(over26);
+  assert.equal(words(capped), 25);
+  assert.ok(capped.endsWith('…'));
+  // full 10+ word first sentence drops trailing second sentence even when combined <= 25 words
+  const fullPlusExtra = 'Bring your knights and bishops off their starting squares early to control central squares. Prepare for future action.';
+  assert.equal(sanitize(fullPlusExtra), 'Bring your knights and bishops off their starting squares early to control central squares.');
+  // very short pairs still stay within caps
   assert.equal(sanitize('Two sentences stay. Both of them.'), 'Two sentences stay. Both of them.');
   assert.equal(sanitize('One. Two. Three.'), 'One. Two.');
+});
+test('sanitize: safely strips common boilerplate lead-ins without mangling valid or non-English sentences', () => {
+  assert.equal(sanitize('Why: Bring your knights off their starting squares early.'), 'Bring your knights off their starting squares early.');
+  assert.equal(sanitize('**Principle:** Castle early to tuck your king behind pawns.'), 'Castle early to tuck your king behind pawns.');
+  assert.equal(sanitize('It is important to develop your knights toward central squares.'), 'Develop your knights toward central squares.');
+  assert.equal(sanitize('It is important to note that knights belong on central outposts.'), 'Knights belong on central outposts.');
+  assert.equal(sanitize('This move allows you to win a pawn on the kingside.'), 'Win a pawn on the kingside.');
+  assert.equal(sanitize('Playing Nf3 lets you control central squares immediately.'), 'Control central squares immediately.');
+  assert.equal(sanitize('This move follows the principle of development: bring your knights out early.'), 'Bring your knights out early.');
+  assert.equal(sanitize('This move means that your bishop controls the long diagonal.'), 'Your bishop controls the long diagonal.');
+  // non-mangling cases: missing subject after "This move", gerund subjects, short fragments, non-English
+  assert.equal(sanitize('This move develops the knight toward the centre.'), 'This move develops the knight toward the centre.');
+  assert.equal(sanitize('Playing on the flank gains space.'), 'Playing on the flank gains space.');
+  assert.equal(sanitize('Why: ok.'), 'Why: ok.');
 });
 test('sanitize: empty / nullish / non-string / markup-only -> empty', () => {
   for (const v of ['', '   \n\t', null, undefined, 42, {}, [], '<br>', '***', '```code```']) assert.equal(sanitize(v), '');
@@ -71,19 +103,33 @@ test('sanitize: non-English short text preserved', () => {
   assert.equal(sanitize('Развивайте коня к центру.'), 'Развивайте коня к центру.');
 });
 
-test('fallback: principle-based, < 50 words, SAN-free of coordinates, never throws', () => {
+test('fallback: concise 1-sentence tips (<=25 words), prefix-free, coordinate-free, never throws', () => {
   const cases = [
-    [pos, /Development/],
-    [{ fen: START, best: 'e2e4', evalCp: 30 }, /Centre control/],
-    [{ fen: 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', best: 'e1g1' }, /King safety/],
-    [{ fen: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', best: 'e4d5' }, /Winning material/],
-    [{ fen: 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 1', best: 'f3f7' }, /checkmate/],
-    [{ fen: '4k3/P7/8/8/8/8/8/4K3 w - - 0 1', best: 'a7a8q' }, /./],
-    [{ best: 'a1a2', mate: 3 }, /checkmate in 3/], [{ best: 'a1a2', mate: -2 }, /mated/], [{}, /./], [undefined, /./],
+    [pos, /Develop your knight/i],
+    [{ fen: START, best: 'e2e4', evalCp: 30 }, /central space/i],
+    [{ fen: 'r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', best: 'e1g1' }, /Castle now/i],
+    [{ fen: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', best: 'e4d5' }, /Capture the pawn/i],
+    [{ fen: 'rnbqkbnr/ppp1pppp/8/3q4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', best: 'e4d5' }, /Capture the queen/i],
+    [{ fen: 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 1', best: 'f3f7' }, /checkmate/i],
+    [{ fen: '4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1', best: 'e2e7' }, /check/i],
+    [{ fen: '4k3/8/8/3q4/8/8/4N3/4K3 w - - 0 1', best: 'e2f4' }, /Attack the enemy queen/i],
+    [{ fen: '4k3/P7/8/8/8/8/8/4K3 w - - 0 1', best: 'a7a8q' }, /check|Promote/i],
+    [{ fen: '4k3/P7/8/8/8/8/8/4K3 w - - 0 1', best: 'a7a8n' }, /Promote the pawn/i],
+    [{ fen: '4k3/8/8/8/8/2N5/8/4K3 w - - 0 1', best: 'c3d5' }, /centre/i],
+    [{ fen: '4k3/8/8/8/8/8/8/R3K3 w - - 0 1', best: 'a1a3' }, /Reposition your rook/i],
+    [{ best: 'a1a2', mate: 3 }, /checkmate in 3/],
+    [{ best: 'a1a2', mate: -2 }, /mated/],
+    [{ fen: START, best: 'a2a3', evalCp: -500 }, /under pressure/],
+    [{}, /active squares/i],
+    [undefined, /active squares/i],
   ];
   for (const [i, re] of cases) {
     const t = fallbackText(i);
-    assert.match(t, re); assert.ok(words(t) < 50); assert.doesNotMatch(t, /Stockfish likes/);
+    assert.match(t, re);
+    assert.ok(words(t) <= MAX_WORDS && words(t) <= 20, `expected concise tip (<=20w), got ${words(t)}w: ${t}`);
+    assert.ok(t.length <= MAX_CHARS);
+    assert.doesNotMatch(t, /^(?:Development|Winning material|King safety|Tactics|Centre control|Promotion|Activity|Defence|Offbeat but sound):/);
+    assert.doesNotMatch(t, /Stockfish likes|prepare for action|improve your position|a1a2/);
   }
 });
 
@@ -127,7 +173,7 @@ test('gemini failure shapes -> fallback with short, key-free reason', async () =
     const r = await gem(res).explain(pos);
     assert.equal(r.source, 'fallback'); assert.match(r.reason, re); assert.ok(r.text);
     assert.ok(!JSON.stringify(r).includes(KEY), 'key never leaks'); assert.ok(r.reason.length <= (/HTTP 404/.test(r.reason) ? 160 : 80));
-    assert.ok(words(r.text) < 50);
+    assert.ok(words(r.text) <= MAX_WORDS);
   }
 });
 test('gemini 404: provider message snippet (<=120, key redacted) + hint', async () => {
@@ -147,5 +193,5 @@ test('reasons: no key, timeout, network error, no leak of fetch error text', asy
 });
 test('llm over-long output is capped end to end', async () => {
   const r = await gem(resp(200, { candidates: [{ content: { parts: [{ text: '**Principle:** ' + 'centre control matters '.repeat(60) }] } }] })).explain(pos);
-  assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= 49);
+  assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= MAX_WORDS); assert.ok(r.text.length <= MAX_CHARS);
 });

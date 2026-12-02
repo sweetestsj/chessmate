@@ -9,7 +9,7 @@ import { gimmickScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveM
 import { createEngine } from '../src/engine.js';
 import { createTurnController } from '../src/turn.js';
 import { createPanel, createPanelFlow, requestRationale } from '../src/panel.js';
-import { createRationaleService, fallbackText, MAX_WORDS } from '../src/rationale.js';
+import { createRationaleService, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -241,7 +241,7 @@ test('QA: render that throws / explain that rejects does not wedge the controlle
 });
 
 // ---------- rationale hard cap in gimmicky mode ----------
-test('QA: gimmicky rationale <50 words even with huge / hostile LLM output', async () => {
+test('QA: gimmicky rationale <=25 words / MAX_CHARS even with huge / hostile LLM output', async () => {
   const long = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ') + '.';
   const bodies = {
     openai: { choices: [{ message: { content: long } }] },
@@ -254,8 +254,8 @@ test('QA: gimmicky rationale <50 words even with huge / hostile LLM output', asy
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => bodies[provider] }),
     });
     const r = await svc.explain({ fen: START, best: 'b1a3', mode: 'gimmicky', idea: 'knight-rim', evalCp: -20 });
-    assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= MAX_WORDS && words(r.text) < 50, `${provider}: ${words(r.text)}`);
-    assert.ok(r.text.length <= 280);
+    assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= MAX_WORDS && words(r.text) <= 25, `${provider}: ${words(r.text)}`);
+    assert.ok(r.text.length <= MAX_CHARS);
   }
   const hostile = ['x'.repeat(5000), '漢字'.repeat(3000), '- a\n- b\n'.repeat(100), '```js\n' + long + '\n```' + 'short answer here.', `${long} ${long}`, 'One. Two. Three. '.repeat(50)];
   for (const t of hostile) {
@@ -264,13 +264,13 @@ test('QA: gimmicky rationale <50 words even with huge / hostile LLM output', asy
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: t } }] }) }),
     });
     const r = await svc.explain({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn' });
-    assert.ok(words(r.text) < 50 && r.text.length <= 280, t.slice(0, 15));
+    assert.ok(words(r.text) <= MAX_WORDS && r.text.length <= MAX_CHARS, t.slice(0, 15));
   }
   // fallback text in every idea/mode is also capped, even for garbage input
-  for (const idea of ['flank-pawn', 'pawn-lever', 'knight-rim', 'fianchetto', 'rook-lift', 'queen-manoeuvre', 'king-walk', 'retreat', 'edge', 'bogus', undefined, null, {}]) {
+  for (const idea of ['flank-pawn', 'pawn-lever', 'knight-rim', 'knight-hop', 'fianchetto', 'rook-lift', 'queen-manoeuvre', 'king-walk', 'retreat', 'edge', 'bogus', undefined, null, {}]) {
     for (const input of [{ fen: START, best: 'b1a3' }, { fen: 'garbage', best: 'zz' }, {}, undefined, { fen: START, best: 'e2e4', mate: 3 }, { fen: START, best: 'e2e4', mate: -3 }, { fen: START, best: 'e2e4', evalCp: -900 }]) {
       let t; assert.doesNotThrow(() => { t = fallbackText({ ...input, mode: 'gimmicky', idea }); });
-      assert.ok(typeof t === 'string' && t && words(t) < 50, String(t));
+      assert.ok(typeof t === 'string' && t && words(t) <= MAX_WORDS && t.length <= MAX_CHARS, String(t));
     }
   }
   // requestRationale: mode and idea reach the background message; rogue long text from messaging is passed through (panel renders via textContent)

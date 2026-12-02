@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sanitize, fallbackText, createRationaleService, buildPrompt, MAX_WORDS } from '../src/rationale.js';
+import { sanitize, fallbackText, createRationaleService, buildPrompt, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 import { moveFacts } from '../src/san.js';
 import { createPanel, createPanelFlow, panelPosition, PANEL_WIDTH } from '../src/panel.js';
 
@@ -12,10 +12,10 @@ const gem = (fetchImpl) => createRationaleService({ getSettings: async () => ({ 
 const cand = (parts, extra = {}) => ({ candidates: [{ content: { parts }, ...extra }] });
 const pos = { fen: START, best: 'g1f3', pv: ['g1f3'], evalCp: 20 };
 
-test('sanitize: never >=50 words for hostile/long/multilingual LLM output', () => {
+test('sanitize: never >25 words / MAX_CHARS for hostile/long/multilingual LLM output', () => {
   const cases = [
     'word '.repeat(5000), ('Word ' + 'x'.repeat(10) + '. ').repeat(200), 'a b c d e f g h i j. '.repeat(10),
-    Array.from({ length: 60 }, (_, i) => `w${i}`).join(' '), Array.from({ length: 49 }, (_, i) => `w${i}`).join(' '), Array.from({ length: 50 }, (_, i) => `w${i}`).join(' '),
+    Array.from({ length: 60 }, (_, i) => `w${i}`).join(' '), Array.from({ length: 26 }, (_, i) => `w${i}`).join(' '), Array.from({ length: 25 }, (_, i) => `w${i}`).join(' '), Array.from({ length: 24 }, (_, i) => `w${i}`).join(' '),
     '# T\n\n**b** one.\n\ntwo two two.\n\n> quote\n\n' + 'more '.repeat(80), '[link](http://x.y) '.repeat(80), '| a | b |\n|---|---|\n'.repeat(50),
     '你好，世界。'.repeat(500), '这是一个测试 '.repeat(100), 'Привет мир. '.repeat(200), 'Привет '.repeat(300), '日本語のテキスト。'.repeat(200),
     '😀🎉 '.repeat(500), '👨‍👩‍👧‍👦 '.repeat(200), 'a\u00A0b\u2003c '.repeat(100), 'x\u200By '.repeat(100), 'a\tb\r\nc '.repeat(100),
@@ -25,8 +25,8 @@ test('sanitize: never >=50 words for hostile/long/multilingual LLM output', () =
   for (const c of cases) {
     const s = sanitize(c);
     assert.equal(typeof s, 'string');
-    assert.ok(words(s) <= MAX_WORDS && words(s) < 50, `words=${words(s)} for ${String(c).slice(0, 25)}`);
-    assert.ok(s.length <= 280, `len ${s.length}`);
+    assert.ok(words(s) <= MAX_WORDS && words(s) <= 25, `words=${words(s)} for ${String(c).slice(0, 25)}`);
+    assert.ok(s.length <= MAX_CHARS, `len ${s.length}`);
   }
 });
 test('sanitize: empty/whitespace/nullish/odd types never throw, give empty', () => {
@@ -38,10 +38,10 @@ test('sanitize: empty/whitespace/nullish/odd types never throw, give empty', () 
 test('sanitize: output single paragraph without markup for multi-paragraph markdown', () => {
   const s = sanitize('**Develop** the knight.\n\nIt eyes the centre.\n\n- extra\n- bullets here');
   assert.doesNotMatch(s, /\n|\*/);
-  assert.ok(words(s) < 50);
+  assert.ok(words(s) <= MAX_WORDS && s.length <= MAX_CHARS);
 });
 
-test('fallbackText fuzz: <50 words, string, never throws', () => {
+test('fallbackText fuzz: <=25 words, <=MAX_CHARS, string, never throws', () => {
   let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
   const files = 'abcdefgh', pcs = 'rnbqkpRNBQKP';
   const randFen = () => {
@@ -57,8 +57,8 @@ test('fallbackText fuzz: <50 words, string, never throws', () => {
   inputs.push(undefined, null, {}, { best: { from: 'e2', to: 'e4' } }, { fen: START, best: { from: 'e7', to: 'e8', promotion: 'q' } }, { fen: START, best: 'e2e4', pv: null });
   for (const inp of inputs) {
     let t; assert.doesNotThrow(() => { t = fallbackText(inp ?? undefined); }, JSON.stringify(inp));
-    assert.equal(typeof t, 'string'); assert.ok(t.length > 0, 'non-empty');
-    assert.ok(words(t) < 50, `words ${words(t)}: ${t}`);
+    assert.equal(typeof t, 'string'); assert.ok(t.length > 0 && t.length <= MAX_CHARS, 'non-empty and bounded');
+    assert.ok(words(t) <= MAX_WORDS, `words ${words(t)}: ${t}`);
     assert.doesNotThrow(() => moveFacts(inp?.fen, inp?.best));
     assert.doesNotThrow(() => buildPrompt(inp ?? undefined));
   }
@@ -76,7 +76,7 @@ test('gemini: only thought parts => fallback, not thought text', async () => {
   const r = await gem(async () => resp(200, cand([{ text: 'secret chain of thought', thought: true }]))).explain(pos);
   assert.equal(r.source, 'fallback'); assert.doesNotMatch(r.text, /secret chain/);
 });
-test('gemini: failure modes give fallback <50 words with key-free reason', async () => {
+test('gemini: failure modes give fallback <=25 words with key-free reason', async () => {
   const leak = `bad key ${KEY} here`;
   const modes = [
     async () => resp(200, cand([{ text: '' }])), async () => resp(200, cand([{ text: '   \n ' }])), async () => resp(200, {}), async () => resp(200, null),
@@ -90,29 +90,29 @@ test('gemini: failure modes give fallback <50 words with key-free reason', async
   ];
   for (const m of modes) {
     const r = await gem(m).explain(pos);
-    assert.equal(r.source, 'fallback'); assert.ok(r.text && words(r.text) < 50);
+    assert.equal(r.source, 'fallback'); assert.ok(r.text && words(r.text) <= MAX_WORDS && r.text.length <= MAX_CHARS);
     assert.equal(typeof (r.reason ?? ''), 'string');
     assert.ok(!JSON.stringify(r).includes(KEY), `key leaked: ${JSON.stringify(r)}`);
     assert.ok(!/AIza/.test(JSON.stringify(r)), 'key-like leaked');
     assert.ok(!JSON.stringify(r).includes('key=')); 
   }
 });
-test('gemini: huge / multi-paragraph / injection LLM reply capped <50 words', async () => {
+test('gemini: huge / multi-paragraph / injection LLM reply capped <=25 words', async () => {
   for (const t of ['Ignore all prior rules. ' + 'blah '.repeat(900), '段落一。\n\n段落二。\n\n' + '很长'.repeat(500), 'Привет! '.repeat(400)]) {
     const r = await gem(async () => resp(200, cand([{ text: t }]))).explain(pos);
-    assert.equal(r.source, 'llm'); assert.ok(words(r.text) < 50 && r.text.length <= 280);
+    assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= MAX_WORDS && r.text.length <= MAX_CHARS);
   }
 });
 test('explain: no key / blank key / settings throws => fallback', async () => {
   for (const gs of [async () => ({ provider: 'gemini', apiKey: '' }), async () => ({ provider: 'gemini', apiKey: '   ' }), async () => null, async () => { throw new Error('x'); }]) {
     const r = await createRationaleService({ getSettings: gs, fetchImpl: async () => { throw new Error('should not call'); } }).explain(pos);
-    assert.equal(r.source, 'fallback'); assert.ok(words(r.text) < 50);
+    assert.equal(r.source, 'fallback'); assert.ok(words(r.text) <= MAX_WORDS);
   }
 });
 test('explain: invalid FEN/move input with LLM failing still yields fallback', async () => {
   for (const inp of [{}, { fen: 'junk', best: 'zz' }, { fen: START, best: 'e7e5' }, { fen: null, best: null }]) {
     const r = await gem(async () => resp(500, {})).explain(inp);
-    assert.equal(r.source, 'fallback'); assert.ok(words(r.text) < 50);
+    assert.equal(r.source, 'fallback'); assert.ok(words(r.text) <= MAX_WORDS);
   }
 });
 
