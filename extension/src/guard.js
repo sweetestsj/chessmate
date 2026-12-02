@@ -40,6 +40,60 @@ export function inMoveList(node) {
   return false;
 }
 
+const NAV_RE = /(?:^|[\s_-])(nav-menu|nav-panel|nav-link|sidebar-nav|left-nav|global-nav)(?:$|[\s_-])/i;
+/** True if the node is inside chess.com's global navigation bar. */
+export function isNavNode(node) {
+  let n = elementOf(node);
+  for (let i = 0; n && i < WALK_LIMIT; i++, n = n.parentNode) {
+    if (n.nodeType !== 1) continue;
+    const tag = String(n.tagName || n.tag || '').toLowerCase();
+    if (tag === 'nav' || attrOf(n, 'role') === 'navigation' || hasAttr(n, 'data-nav') || attrOf(n, 'id') === 'sb' || NAV_RE.test(classOf(n))) return true;
+  }
+  return false;
+}
+
+const AD_RE = /(?:^|[\s_-])(ad|ads|ad-slot|ad-banner|advertisement|ad-container|gpt-ad|google_ads)(?:$|[\s_-])/i;
+/** True if the node is inside an ad container. */
+export function isAdNode(node) {
+  let n = elementOf(node);
+  for (let i = 0; n && i < 12; i++, n = n.parentNode) {
+    if (n.nodeType !== 1) continue;
+    if (AD_RE.test(classOf(n)) || AD_RE.test(attrOf(n, 'id') || '')) return true;
+  }
+  return false;
+}
+
+const GAME_STATE_NODE_RE = /(?:^|[\s_-])(game-over|gameover|game-result|game-status|game-end|new-game|create-game|lobby-setup|game-setup|bot-selection|select-bot|game-controls|resign|abort|rematch|start-game|time-selector|time-control|board-modal-container|modal|status|result|termination)(?:$|[\s_-])/i;
+const GAME_STATE_CONTAINER_RE = /(?:^|[\s_-])(sidebar-play|board-modal|game-over|gameover|game-result|game-status|game-end|new-game|create-game|lobby-setup|game-setup|bot-selection|select-bot|game-controls|time-selector|time-control)(?:$|[\s_-])/i;
+export const STATE_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="tab"], [class*="game-over"], [class*="gameover"], [class*="game-result"], [class*="game-end"], [class*="new-game"], [class*="create-game"], [class*="bot-selection"], [class*="select-bot"], [class*="game-controls"], [class*="modal"], [class*="status"], [data-cy*="game-over"], [data-cy*="new-game"], [data-cy*="resign"], [data-cy*="abort"], [data-cy*="rematch"], button, [role="button"]';
+
+function isGameStateNode(node, limit = 6) {
+  let n = elementOf(node);
+  for (let i = 0; n && i < limit; i++, n = n.parentNode) {
+    if (n.nodeType !== 1) continue;
+    const tag = String(n.tagName || n.tag || '').toLowerCase();
+    const role = attrOf(n, 'role') || '';
+    if (tag === 'button' || role === 'dialog' || role === 'alertdialog' || role === 'tab' || role === 'button') return true;
+    const cls = classOf(n);
+    const cy = attrOf(n, 'data-cy') || '';
+    if (GAME_STATE_NODE_RE.test(cls) || GAME_STATE_NODE_RE.test(cy)) return true;
+  }
+  return false;
+}
+
+function isGameStateContainer(node) {
+  let n = elementOf(node);
+  for (let i = 0; n && i < 8; i++, n = n.parentNode) {
+    if (n.nodeType !== 1) continue;
+    const role = attrOf(n, 'role') || '';
+    if (role === 'dialog' || role === 'alertdialog') return true;
+    const cls = classOf(n);
+    const cy = attrOf(n, 'data-cy') || '';
+    if (GAME_STATE_CONTAINER_RE.test(cls) || GAME_STATE_CONTAINER_RE.test(cy)) return true;
+  }
+  return false;
+}
+
 const within = (outer, n) => { if (!outer || !n) return false; try { return outer === n || (outer.contains ? outer.contains(n) : false); } catch { return false; } };
 const mayContainBoard = (n, selector) => {
   const e = elementOf(n);
@@ -48,26 +102,28 @@ const mayContainBoard = (n, selector) => {
 };
 
 /**
- * Does this batch of MutationRecords need a board re-read? Ignores our own nodes and clocks; attributes only matter
- * on/in the board, text only in the move list/board; childList in board/move list or when a board may have been (re)added.
+ * Does this batch of MutationRecords need a board / game-state re-read? Ignores our own nodes, clocks, ads, and nav;
+ * attributes/characterData matter on/in board, move list, or game-state modals/controls/setup containers; childList
+ * matters in board/move list/game-state containers or when a board or game-state element is added/removed.
  * Pure/cheap: at most ~O(records) cheap ancestor walks. Non-array input => true (fail open).
  */
-export function relevantRecords(records, { board = null, boardSelector = 'wc-chess-board, chess-board' } = {}) {
+export function relevantRecords(records, { board = null, boardSelector = 'wc-chess-board, chess-board', stateSelector = STATE_SELECTOR } = {}) {
   if (!Array.isArray(records)) return true;
+  const combined = stateSelector ? `${boardSelector}, ${stateSelector}` : boardSelector;
   for (let i = 0; i < records.length && i < 500; i++) {
     const r = records[i];
     const t = r && r.target;
-    if (!t || isOwnNode(t) || isClockNode(t)) continue;
-    if (r.type === 'attributes') { if (board && within(board, t)) return true; continue; }
-    if (r.type === 'characterData') { if ((board && within(board, t)) || inMoveList(t)) return true; continue; }
+    if (!t || isOwnNode(t) || isClockNode(t) || isAdNode(t) || isNavNode(t)) continue;
+    if (r.type === 'attributes') { if ((board && within(board, t)) || isGameStateNode(t, 4)) return true; continue; }
+    if (r.type === 'characterData') { if ((board && within(board, t)) || inMoveList(t) || isGameStateNode(t, 6)) return true; continue; }
     // childList
-    if ((board && within(board, t)) || inMoveList(t)) {
+    if ((board && within(board, t)) || inMoveList(t) || isGameStateContainer(t)) {
       const nodes = [...(r.addedNodes || []), ...(r.removedNodes || [])];
-      if (!nodes.length || nodes.some((n) => !isOwnNode(n) && !isClockNode(n))) return true;
+      if (!nodes.length || nodes.some((n) => !isOwnNode(n) && !isClockNode(n) && !isAdNode(n) && !isNavNode(n))) return true;
       continue;
     }
     const nodes = [...(r.addedNodes || []), ...(r.removedNodes || [])].slice(0, 20);
-    if (nodes.some((n) => !isOwnNode(n) && mayContainBoard(n, boardSelector))) return true;
+    if (nodes.some((n) => !isOwnNode(n) && !isClockNode(n) && !isAdNode(n) && !isNavNode(n) && mayContainBoard(n, combined))) return true;
   }
   return false;
 }

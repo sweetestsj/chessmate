@@ -394,10 +394,19 @@ test('isLiveGameVsPerson URL matrix (casing, trailing slash, subpaths, odd input
   for (const bad of [null, undefined, 0, 'x', {}, { pathname: null }, { pathname: 42 }, { pathname: { toString: () => '/game/1' } }, []]) assert.doesNotThrow(() => isLiveGameVsPerson(bad));
 });
 
-test('start() with a location whose pathname getter throws: boots, no warning, no crash', async () => {
+test('start() with a location whose pathname getter throws: boots fail-closed (no panel/warning/engine) on static board, activates without warning when active signals appear', async () => {
   const loc = { get pathname() { throw new Error('nope'); } };
-  const { dom } = await boot({ loc });
-  assert.ok(panelOf(dom)); assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
+  const { dom, clock, page } = await boot({ loc });
+  assert.ok(!panelOf(dom) || panelOf(dom).style.display === 'none', 'fail-closed: panel hidden/omitted without active signals');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
+  assert.equal(workersCreated, 0, 'no Stockfish loaded when inactive');
+  assert.equal(dom.runaway, false);
+  // Active signals appear (e.g. move played + user turn): activates safely without warning or crash
+  page.board.className = 'board flipped';
+  dom.movePiece('e2', 'e4'); page.addMove('e4'); await tick(); await settle(clock, 1200);
+  assert.ok(panelOf(dom) && panelOf(dom).style.display !== 'none', 'activates when active signals present');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
+  assert.equal(dom.runaway, false);
 });
 
 test('warning is non-collapsible and non-dismissable: survives collapse, clear, banner on/off, results; control-free', () => {

@@ -1,13 +1,14 @@
-import { createOverlay, updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { fallbackText } from './rationale.js';
-import { maybeShowBanner } from './fairplay.js';
+import { maybeShowBanner, findBanner } from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
+import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -17,16 +18,26 @@ const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/
 // engine never breaks overlay/turn wiring.
 // Load failures are retried at most 3 times with exponential cooldown (never in a tight loop).
 let enginePromise = null;
+let loadedEngine = null;
 const engineFail = { n: 0, until: 0 };
 function getEngine() {
   if (enginePromise) return enginePromise;
   if (engineFail.n >= 3 || Date.now() < engineFail.until) return Promise.reject(new Error('engine unavailable'));
-  const p = import('./engine.js').then(async (m) => m.createEngine({
-    workerFactory: await m.prepareBlobWorkerFactory(),
-  }));
+  const p = import('./engine.js').then(async (m) => {
+    const eng = m.createEngine({ workerFactory: await m.prepareBlobWorkerFactory() });
+    if (enginePromise === p) loadedEngine = eng;
+    return eng;
+  });
   enginePromise = p;
-  p.catch(() => { if (enginePromise === p) enginePromise = null; engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n; });
+  p.catch(() => { if (enginePromise === p) { enginePromise = null; loadedEngine = null; } engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n; });
   return p;
+}
+function stopLoadedEngine(isStillInactive = () => true) {
+  if (!enginePromise) return;
+  if (loadedEngine) { try { loadedEngine.stop(); } catch { /* ignore */ } return; }
+  Promise.resolve(enginePromise).then((eng) => {
+    if (isStillInactive()) { try { eng?.stop?.(); } catch { /* ignore */ } }
+  }).catch(() => {});
 }
 async function analyzeWithTimeout(fen, o) {
   const engine = await getEngine();
@@ -39,7 +50,7 @@ async function analyzeWithTimeout(fen, o) {
   } catch (e) {
     if (e && e.name === 'TimeoutError') { // engine wedged: throw it away so the next attempt builds a fresh one (bounded by engineFail)
       try { engine.dispose(); } catch { /* ignore */ }
-      if (enginePromise) { enginePromise = null; engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n; }
+      if (enginePromise) { enginePromise = null; loadedEngine = null; engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n; }
     }
     throw e;
   } finally { clearTimeout(timer); }
@@ -51,23 +62,59 @@ const scheduler = createAnalysisScheduler({
 });
 
 /**
- * Wire everything up. `opts` is for tests: { setTimer, clearTimer, now, loc, storage, notifyDelay, watchdog, chromeApi }.
+ * Wire everything up. `opts` is for tests: { setTimer, clearTimer, now, loc, storage, notifyDelay, watchdog, chromeApi, win }.
  * Freeze protection (issue #20): the observer is throttled (notifyDelay, default 120ms), ignores our own nodes and
  * clock ticks, every tick is timed by a watchdog that switches ChessMate off for the tab (with a small notice) if it
  * keeps overrunning, and all storage/messaging failures are swallowed (no retry loops).
+ * Fail-closed gate (issue #22): Stockfish, overlay, panel, blunder detector, fair-play banner/warning and LLM calls
+ * stay off unless an active game/analysis/puzzle session is confirmed.
  */
 /** Test hook: replace/reset the shared engine promise and its failure counters. */
-export function __resetEngine(p = null) { enginePromise = p; engineFail.n = 0; engineFail.until = 0; }
+export function __resetEngine(p = null) {
+  enginePromise = p;
+  loadedEngine = null;
+  engineFail.n = 0;
+  engineFail.until = 0;
+  if (p) Promise.resolve(p).then((eng) => { if (enginePromise === p) loadedEngine = eng; }).catch(() => {});
+}
+
+/** Exported diagnostics helper for testing / inspection. */
+export function getDiagnostics(doc = document, loc = globalThis.location, opts = {}) {
+  return formatDiagnostics(doc, loc, opts);
+}
 
 export function start(doc = document, opts = {}) {
   const { setTimer = setTimeout, clearTimer = clearTimeout, notifyDelay = 120, now = () => Date.now() } = opts;
   const loc = opts.loc || globalThis.location;
+  const win = opts.win || doc?.defaultView || (typeof window !== 'undefined' ? window : null);
   const api = opts.chromeApi || globalThis.chrome;
   const storage = opts.storage !== undefined ? opts.storage : api?.storage?.local;
   let disabled = false;
+  let active = false;
   let watcher = null;
-  maybeShowBanner({ doc, storage }).catch(() => {}); // warning only; never blocks or disables anything
   let board = null;
+  let bannerAttempted = false;
+  let bannerGen = 0;
+  let activeEpoch = 0;
+
+  const syncBanner = (isActive) => {
+    if (!isActive || disabled) {
+      bannerGen++;
+      const b = findBanner(doc);
+      if (b) { try { b.remove(); } catch { /* ignore */ } }
+      bannerAttempted = false;
+      return;
+    }
+    if (bannerAttempted || findBanner(doc)) return;
+    bannerAttempted = true;
+    const my = ++bannerGen;
+    Promise.resolve(maybeShowBanner({ doc, storage })).then((b) => {
+      if (b && (disabled || !active || my !== bannerGen)) {
+        try { b.remove(); } catch { /* ignore */ }
+      }
+    }).catch(() => {});
+  };
+
   const send = (m) => { try { return Promise.resolve(api.runtime.sendMessage(m)); } catch (e) { return Promise.reject(e); } };
   let suggestions = null;
   const panel = createPanel({ doc, getBoard: () => board, modes: modeList(), getMode: () => suggestions?.getMode(),
@@ -76,22 +123,25 @@ export function start(doc = document, opts = {}) {
     panel,
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
   });
+
   // Fair-play safeguard: live game against a person => prominent, non-dismissable warning (warning only, never disables).
   let liveShown = null;
-  const syncLive = () => {
+  const syncLive = (isActive = active) => {
     let live = false;
-    try { live = isLiveGameVsPerson(loc); } catch { /* unknown location: no warning */ }
+    if (isActive && !disabled) {
+      try { live = isLiveGameVsPerson(loc); } catch { /* unknown location: no warning */ }
+    }
     if (live === liveShown) return;
     liveShown = live;
     panel.setWarning(live ? LIVE_WARNING_TEXT : null);
   };
-  syncLive();
+
   // One cached MultiPV analysis per position; switching mode re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
-      if (!board || disabled) return;
+      if (!board || disabled || !active) return;
       // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode, so the gain is taken.
       const take = blunder && blunder.kind === 'opp' && blunder.fen === fen ? applyMode('orthodox', res, fen) : null;
       if (take) sel = take;
@@ -101,15 +151,17 @@ export function start(doc = document, opts = {}) {
     onClear: () => { flow.clear(); if (board) removeArrow(board); },
     onMode: (m) => panel.setMode(m),
   });
+
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   try { loadMode(storage).then((m) => { if (m && !disabled) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => { if (!disabled && area === 'local' && ch?.[MODE_KEY]) safe(() => suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue))); }));
+
   const showVerdict = (v) => {
     if (disabled) return;
     const prev = blunder;
-    blunder = v && blunderOn ? v : null;
+    blunder = v && blunderOn && active ? v : null;
     panel.setBanner(blunder ? { kind: blunder.kind, text: blunder.text } : null);
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
@@ -117,26 +169,65 @@ export function start(doc = document, opts = {}) {
     }
     if ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp')) suggestions.redraw(); // arrow emphasis on/off
   };
+
   const tracker = createBlunderTracker({
     peek: (fen) => scheduler.peek(fen),
-    request: (fen) => scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' }),
-    enabled: () => blunderOn && !disabled,
+    request: (fen) => {
+      if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      return scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' });
+    },
+    enabled: () => blunderOn && !disabled && active,
     onVerdict: showVerdict,
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
+
   Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => { if (typeof v === 'boolean') { blunderOn = v; if (!v) tracker.reset(); } }).catch(() => {});
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
   }));
+
   let lastState = null;
   const controller = createTurnController({
     getState: () => (lastState = readState(board, doc)),
-    analyze: (fen) => scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' }),
-    onArrow: (best, res, fen) => { if (board && !disabled) suggestions.setResult(res, fen); },
+    analyze: (fen) => {
+      if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      return scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
+    },
+    onArrow: (best, res, fen) => { if (board && !disabled && active) suggestions.setResult(res, fen); },
     onClear: () => suggestions.clear(),
-    onError: (e) => console.debug('[ChessMate]', e),
+    onError: (e) => { if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e); },
     setTimer, clearTimer, now,
   });
+
+  function deactivate() {
+    const myEpoch = ++activeEpoch;
+    active = false;
+    lastState = null;
+    syncBanner(false);
+    syncLive(false);
+    try { controller.reset(); } catch { /* ignore */ }
+    try { tracker.reset(); } catch { /* ignore */ }
+    try { scheduler.clear(); } catch { /* ignore */ }
+    try { flow.clear(); } catch { /* ignore */ }
+    try { panel.setWarning(null); panel.setBanner(null); panel.clear(); } catch { /* ignore */ }
+    if (board) {
+      try { removeArrow(board); } catch { /* ignore */ }
+      try { clearBlunderMarks(board); } catch { /* ignore */ }
+    }
+    stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
+  }
+
+  // Diagnostics helper exposed on window / defaultView (non-sensitive only).
+  const diagFn = () => formatDiagnostics(doc, loc, { board, win, now, disabled });
+  if (doc?.defaultView && typeof doc.defaultView === 'object') {
+    try { doc.defaultView.__chessmateDiag = diagFn; } catch { /* ignore */ }
+  }
+  if (typeof window !== 'undefined' && window !== doc?.defaultView) {
+    try { window.__chessmateDiag = diagFn; } catch { /* ignore */ }
+  }
+  if (typeof globalThis !== 'undefined' && globalThis !== doc?.defaultView) {
+    try { globalThis.__chessmateDiag = diagFn; } catch { /* ignore */ }
+  }
 
   // Watchdog: if ChessMate itself keeps a tick over budget, stop everything for this tab and tell the user.
   function showNotice(why) {
@@ -154,21 +245,41 @@ export function start(doc = document, opts = {}) {
     disabled = true;
     console.warn('[ChessMate] disabled for this tab:', why);
     try { watcher && watcher.stop(); } catch { /* ignore */ } // stop() detaches: clears arrow, marks, panel flow
-    try { tracker.reset(); controller.reset(); scheduler.clear(); } catch { /* ignore */ }
+    try { deactivate(); } catch { /* ignore */ }
     try { panel.destroy(); } catch { /* ignore */ }
     showNotice(why);
   } });
 
   watcher = watchBoard({
-    doc, delay: notifyDelay, setTimer, clearTimer,
+    doc, delay: notifyDelay, setTimer, clearTimer, win,
+    getPath: () => safePathname(loc),
     onError: (e) => console.debug('[ChessMate] tick', e),
-    attach: (b) => { board = b; tracker.reset(); controller.reset(); createOverlay(b, doc); },
-    detach: (b) => { controller.reset(); tracker.reset(); clearBlunderMarks(b); removeArrow(b); flow.clear(); board = null; },
+    attach: (b) => { board = b; tracker.reset(); controller.reset(); },
+    detach: (b) => {
+      deactivate();
+      try { clearBlunderMarks(b); removeArrow(b); } catch { /* ignore */ }
+      board = null;
+    },
+    onIdle: () => {
+      if (disabled) return;
+      const ev = evaluateGameState(doc, loc, { board: null, win, now });
+      logGameState(doc, ev);
+      deactivate();
+    },
     notify: () => {
       if (disabled) return;
       watchdog.measure(() => {
         lastState = null;
-        syncLive();
+        const ev = evaluateGameState(doc, loc, { board, win, now });
+        logGameState(doc, ev);
+        if (!ev.active) {
+          deactivate();
+          return;
+        }
+        if (!active) activeEpoch++;
+        active = true;
+        syncBanner(true);
+        syncLive(true);
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         panel.reposition();

@@ -9,7 +9,7 @@ const satisfies = (have, want) => have.multipv >= want.multipv && have.movetime 
  * createAnalysisScheduler({ analyze(fen,{movetime,multipv}) -> Promise<res>, cacheSize = 64, maxLow = 3 })
  *  get(fen,{movetime=1000,multipv=1,priority='low'}) -> Promise<res>  (rejects on engine failure / dropped job)
  *  peek(fen) -> cached res | null (any quality)
- *  clear() -> drop cache + pending low jobs
+ *  clear() -> drop cache + cancel queued & running jobs
  */
 export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } = {}) {
   if (typeof analyze !== 'function') throw new Error('analyze required');
@@ -44,13 +44,20 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
           // and start the next analyze(), which makes the engine cancel the previous search itself.
           const mine = analyze(job.fen, { movetime: job.opts.movetime, multipv: job.opts.multipv });
           mine.catch(() => {});
-          const res = await Promise.race([mine, new Promise((_, rej) => { job.abort = () => rej(Object.assign(new Error('preempted'), { name: 'AbortError', preempt: true })); })]);
+          const res = await Promise.race([
+            mine,
+            new Promise((_, rej) => {
+              job.abort = () => rej(Object.assign(new Error('preempted'), { name: 'AbortError', preempt: true }));
+              job.cancel = () => rej(Object.assign(new Error('dropped'), { name: 'DroppedError' }));
+            }),
+          ]);
+          if (job.cancelled) throw Object.assign(new Error('dropped'), { name: 'DroppedError' });
           if (res && (res.evalCp != null || res.mate != null || res.best)) remember(job.fen, res, job.opts);
           for (const w of job.waiters) w.resolve(res);
         } catch (e) {
-          if (e && e.preempt) { job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
+          if (e && e.preempt && !job.cancelled) { job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
           else for (const w of job.waiters) w.reject(e);
-        } finally { running = null; }
+        } finally { if (running === job) running = null; }
       }
     } finally { pumping = false; }
   }
@@ -61,7 +68,7 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
     const hit = lookup(fen);
     if (hit && satisfies(hit, opts)) return Promise.resolve(hit.res);
     const key = positionKey(fen) || fen;
-    const same = [running, ...queue].find((j) => j && (positionKey(j.fen) || j.fen) === key && satisfies(j.opts, opts));
+    const same = [running, ...queue].find((j) => j && !j.cancelled && (positionKey(j.fen) || j.fen) === key && satisfies(j.opts, opts));
     return new Promise((resolve, reject) => {
       if (same) {
         same.waiters.push({ resolve, reject });
@@ -92,7 +99,16 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
     peek: (fen) => lookup(fen)?.res || null,
     clear() {
       cache.clear();
-      for (const j of queue.splice(0)) for (const w of j.waiters) w.reject(Object.assign(new Error('dropped'), { name: 'DroppedError' }));
+      if (running) {
+        const r = running;
+        running = null;
+        r.cancelled = true;
+        if (r.cancel) r.cancel();
+      }
+      for (const j of queue.splice(0)) {
+        j.cancelled = true;
+        for (const w of j.waiters) w.reject(Object.assign(new Error('dropped'), { name: 'DroppedError' }));
+      }
     },
     get size() { return cache.size; },
   };
