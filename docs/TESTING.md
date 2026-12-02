@@ -111,3 +111,14 @@ Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *de
 - Not verifiable offline: chess.com DOM class names/animations, SMIL animations on the live board, real timing against bots.
 
 Report failures as GitHub issues (label `bug`) with console output and the chess.com URL type (computer/puzzle/analysis).
+
+## Tab freeze / "Page Unresponsive" check (issue #20)
+1. Reload the extension (`chrome://extensions` -> reload) and, for incognito, make sure **Allow in Incognito** is on.
+2. In an incognito window open a live game (`chess.com/game/<id>`) and play a move (e.g. c2-c4). The tab must stay responsive; the ChessMate panel must show a red **"Live game vs a person: engine help violates chess.com fair-play policy"** warning (it cannot be dismissed; it is warning-only, ChessMate is not disabled).
+3. On `/play/computer` and on analysis/puzzles/review pages the red warning must not appear.
+4. If ChessMate ever slows the tab it switches itself off and shows "ChessMate paused on this tab ..." (bottom-right); reload to retry.
+
+If the tab still freezes, capture one of:
+- **Performance profile:** DevTools (F12) -> *Performance* -> record, play c2-c4, stop after ~5 s (or after Chrome shows the dialog: click *Wait*, then stop). Save with the *Save profile* arrow and attach the `.json`. Look for a long task whose bottom-up shows `chrome-extension://.../src/*.js`.
+- **Console output:** DevTools -> *Console*, set the context dropdown ("top") to *ChessMate* if listed, enable *Preserve log* and *Verbose* levels, reproduce, copy everything containing `[ChessMate]`.
+- If DevTools itself hangs: `chrome://extensions` -> disable ChessMate for incognito, reproduce (should not hang), re-enable and retry with `chrome://inspect/#pages` open to attach.
