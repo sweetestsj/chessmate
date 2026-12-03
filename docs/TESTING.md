@@ -84,24 +84,27 @@ curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" -H "content-type: application/j
 ```
 Then put a listed model id in options -> Model. A 404 shows the provider's message in the panel's source line. Empty answers (`empty response (MAX_TOKENS)`) mean hidden thinking ate the output budget.
 
-Mode toggle: Orthodox vs Gimmicky (issue #16)
-- [ ] A compact segmented control (Orthodox | Gimmicky) sits at the bottom of the ChessMate panel and stays visible when the panel is collapsed (–). Default after a fresh install is Orthodox.
-- [ ] Orthodox: arrow + heading show Stockfish's top move (as before).
-- [ ] Gimmicky: arrow, SAN heading and the "Why" text switch to an unusual-but-sound move (flank pawn push, rook lift, rim knight, fianchetto, queen/king manoeuvre...), never a blunder or a hanging piece. Try the start position, an opening, a middlegame, and a position with a free capture/forced mate (should fall back).
-- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; instant engine Why updates immediately, and AI reloads in the background only if AI explanations are enabled), in both directions, many times in a row.
-- [ ] Toggle while the engine is still thinking, or while the opponent is moving: no stale arrow/text from the other mode; the result shows in the currently selected mode.
-- [ ] When Gimmicky has no sound alternative (forced mate, only move, nothing within ~0.5 pawn), the panel shows the best move plus a yellow italic note "… showing the best move".
-- [ ] Gimmicky "Why" (with an AI key) is 1 crisp sentence (<= 25 words, no generic intros/filler) explaining what the move accomplishes and why it stays sound, mentioning no other move; without a key the basic tip is a direct 1-sentence offbeat rationale <= 25 words (no "Offbeat but sound:" prefix).
-- [ ] Reload the page / restart the browser: the chosen mode is remembered (`chessmate.mode` in chrome.storage.local). Open a second chess.com tab: it follows a mode change made in the first.
-- [ ] Panel clicks: mode buttons are clickable, everything else in the panel still lets clicks through to the page. Check the control fits the 260px panel width (no wrapping) at a few zoom levels.
-- [ ] Engine strength unaffected: Orthodox moves are sensible with MultiPV 5 / 1s search; CPU stays calm.
+Always-reachable Control Bar + 5-Vibe selector (issues #16, #35)
+- [ ] A compact ChessMate control bar (`CHESSMATE` header + status badge + collapse `–/+` button + 5 Vibe pills: **Orthodox | Gimmicky | Aggressive | Defensive | Solid** in a clean 3+2 wrap inside 260px) is reachable whenever a chess.com board is present — including pre-game lobby, bot-picker, opponent's turn, and game-over states. Default after a fresh install is **Orthodox**.
+- [ ] **Pre-game / inactive state (`Ready`):** switching Vibes works and persists to `chessmate.mode` in `chrome.storage.local`, while Stockfish worker load, engine search, LLM calls, arrows, blunder marks, live-game warning, and move/Why body remain **strictly zero/hidden**, and the bar does NOT cover `Start Game`, bot **Choose**, or **Rematch** controls.
+- [ ] **Opponent's turn (`Waiting for opponent…`):** move heading, `Why` body, and best-move arrow hide cleanly while the compact Vibe bar (and any active `Your blunder` banner / live-game warning) stays visible; clicking a Vibe persists immediately without triggering engine/LLM work.
+- [ ] **Orthodox:** arrow + heading show Stockfish's top move.
+- [ ] **Gimmicky / Aggressive / Defensive / Solid:** arrow, SAN heading, and 1-sentence `Why` text match the chosen vibe within soundness guardrails (`<= 50 cp` loss for Gimmicky/Aggressive/Defensive, `<= 40 cp` for Solid, never crossing `+-300 cp` decisive boundary or dropping forced mate):
+  - **Aggressive:** favors checks, captures, pawn breaks/storms, direct threats, and king-zone attacks.
+  - **Defensive:** favors castling, rescuing/defending attacked pieces, prophylaxis (`a3`/`h3`), and king shelter.
+  - **Solid:** favors safe minor development, centre control, sound pawn structure, and low-risk simplifications when ahead/equal.
+  - **Gimmicky:** favors sound offbeat moves (flank pawns, knight hops/rim, fianchetto, rook lifts).
+- [ ] Switching Vibe on your turn re-renders immediately from the cached MultiPV=5 search (no `"Thinking…"` delay for the move; instant engine `Why` updates at 0ms, AI reloads in background only if `Use AI` is enabled).
+- [ ] When no sound vibe-matching alternative exists (forced mate, single legal move, or alternatives exceed soundness bounds), the panel falls back to Stockfish rank-1 plus a concise fallback note (`"... showing the best move"`).
+- [ ] Reload the page / restart the browser: the chosen Vibe persists (`chessmate.mode`), and a second chess.com tab syncs automatically.
+- [ ] Panel clicks: Vibe pills and collapse/options controls are clickable (`pointer-events: auto`), while the rest of the container lets clicks pass through to chess.com (`pointer-events: none`).
 
 Blunder detector (issue #18, tuned #33)
 Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *deliberately* hang a piece, e.g. as White 1.d4 e5 2.dxe5 then later put your bishop/knight/queen on an attacked square. To see an opponent blunder, play a weak bot (Beginner/Easy) and wait for it to hang a minor piece or queen. Do not use this in rated games.
 - [ ] Tuned thresholds (`blunder.js`): win-probability drop cut-offs are **10% inaccuracy / 15% mistake / 20% blunder** (under Lichess logistic `k = 0.00368208`), PLUS a centipawn-drop trigger (`lossCp >= 200`, with `drop >= 10%` and post-move eval `< +400 cp`) so hanging a bishop or knight (~250–300+ cp loss) is flagged even from slightly worse (`-150` to `-250 cp`) positions. Moves in already-decided positions (`>= +700 cp` or `<= -700 cp` both before and after) are still suppressed.
 - [ ] Options page has "Blunder alerts" (checkbox, **on** by default); toggling persists across reload and takes effect immediately on open chess.com tabs (marks/banner disappear when switched off).
 - [ ] **Your blunder (A)**: after you hang a minor piece, rook, or queen (or miss a mate and lose material) the destination square of your move gets a red/orange tinted square with a solid border, a round red badge with `??`, it flashes and the badge shakes; the panel shows a red banner with a warning sign: "Blunder: you lost ~X pawns, better was <SAN>" (or "a forced mate"). Banner stays while the opponent replies, disappears when you move again. Marks fade after ~8 s.
-- [ ] **Opponent blunder (B)**: after the bot hangs a bishop/knight/queen (even on a fast reply after you played a move outside Stockfish's top-5), its destination square gets a gold-tinted square with a green target ring and a green diamond badge with `!`, glow pulse; the panel shows a green banner with a target icon: "Opponent blundered! Take the gain: <SAN>"; the best-move arrow is thicker, gold-outlined and pulses, and shows the engine's best move even in Gimmicky mode.
+- [ ] **Opponent blunder (B)**: after the bot hangs a bishop/knight/queen (even on a fast reply after you played a move outside Stockfish's top-5), its destination square gets a gold-tinted square with a green target ring and a green diamond badge with `!`, glow pulse; the panel shows a green banner with a target icon: "Opponent blundered! Take the gain: <SAN>"; the best-move arrow is thicker, gold-outlined and pulses, and shows the engine's best move even in non-Orthodox Vibes.
 - [ ] (A) and (B) are distinguishable **without colour** (circle `??` + shake vs target ring + diamond `!` + pulse; solid vs dashed banner border; different icons). Check with a grayscale/colour-blind filter.
 - [ ] Flip the board (play as Black): marks land on the correct squares for both kinds, banner kinds are not swapped (your move = A, bot's move = B).
 - [ ] Normal moves, small inaccuracies (~50–120 cp), and moves in an already won/lost game (|eval| >= ~7 pawns both before and after) show no blunder marks.
@@ -125,13 +128,13 @@ If the tab still freezes, capture one of:
 - **Console output:** DevTools -> *Console*, set the context dropdown ("top") to *ChessMate* if listed, enable *Preserve log* and *Verbose* levels, reproduce, copy everything containing `[ChessMate]`.
 - If DevTools itself hangs: `chrome://extensions` -> disable ChessMate for incognito, reproduce (should not hang), re-enable and retry with `chrome://inspect/#pages` open to attach.
 
-## Active-game gate & SPA lifecycle (issue #22)
-- [ ] **Lobby (`/play/online`, `/play`):** preview board shows `Opponent` / `Player`, time-control selector, and `Start Game` — NO ChessMate arrow, NO side panel, NO M4 banner, NO Stockfish or LLM activity.
-- [ ] **Vs-computer pre-game (`/play/computer` bot-selection screen):** before clicking **Choose** / **Play**, NO arrow and NO side panel appear. Once the bot game actually starts (at move 0 or mid-game), suggestions and the side panel appear (and NO red live-game warning).
-- [ ] **Live game move 0 (before White's 1st move):** once a live game starts (e.g. `/game/live/<id>` with running clock / **Abort** button and without lobby setup UI), move 1 recommendation (`e4`, etc.) appears for White.
+## Active-game gate & SPA lifecycle (issue #22, #35)
+- [ ] **Lobby (`/play/online`, `/play`):** preview board shows `Opponent` / `Player`, time-control selector, and `Start Game` — only the compact Vibe control bar (`Ready`) is shown without overlapping site controls; NO ChessMate arrow, NO move heading/`Why` card, NO blunder marks, NO M4 banner, NO Stockfish or LLM activity.
+- [ ] **Vs-computer pre-game (`/play/computer` bot-selection screen):** before clicking **Choose** / **Play**, only the compact Vibe control bar (`Ready`) appears; NO arrow, NO move suggestion, NO Stockfish/LLM activity. Once the bot game actually starts (at move 0 or mid-game), suggestions expand (and NO red live-game warning).
+- [ ] **Live game move 0 (before White's 1st move):** once a live game starts (e.g. `/game/live/<id>` with running clock / **Abort** button and without lobby setup UI), move 1 recommendation (`e4`, etc.) appears for White in the active Vibe.
 - [ ] **Analysis & puzzles (`/analysis`, `/puzzles`):** suggestions and panel appear while studying positions/puzzles (no false blocks from the left navigation bar `Play` / `Puzzles` links).
-- [ ] **Game over / aborted:** as soon as a game ends (checkmate, resignation, draw, **Game Aborted**, **Rematch** / **New 10 min** modal), the arrow, blunder marks, side panel, and live-game warning disappear immediately.
-- [ ] **SPA navigation (`lobby -> game -> game over -> lobby`):** ChessMate activates when a game starts and cleans up when returning to the lobby without requiring a page reload.
+- [ ] **Game over / aborted:** as soon as a game ends (checkmate, resignation, draw, **Game Aborted**, **Rematch** / **New 10 min** modal), the arrow, blunder marks, M4 banner, move suggestion, and live-game warning clear immediately, leaving only the compact Vibe bar (`Ready`, positioned clear of the modal).
+- [ ] **SPA navigation (`lobby -> game -> game over -> lobby`):** ChessMate activates when a game starts and collapses cleanly back to the `Ready` control bar when returning to the lobby without requiring a page reload.
 
 ### Running `window.__chessmateDiag()` in Chrome DevTools
 1. Open DevTools (`F12`) -> **Console** tab.

@@ -1,10 +1,10 @@
-// Suggestion modes. Pure logic (no DOM, no engine): given a MultiPV analysis result, pick which move to show.
+// Suggestion modes (Vibes). Pure logic (no DOM, no engine): given a MultiPV analysis result, pick which move to show.
 // Add a mode by adding an entry to MODES: { id, label, title, multipv, select(res, fen) -> selection }.
 //
-// selection = { mode, effectiveMode, move:{from,to,promotion}, evalCp, mate, pv, fallback, note, idea, tags, lossCp }
+// selection = { mode, effectiveMode, move:{from,to,promotion}, line, evalCp, mate, pv, fallback, fallbackReason, note, idea, tags, lossCp }
 //  - effectiveMode is the style of the move actually shown ('orthodox' when a mode fell back to the best move);
 //    the rationale prompt/fallback is keyed on it.
-import { parseFen, moveFacts } from './san.js';
+import { parseFen, moveFacts, legalMoves } from './san.js';
 
 export const MODE_KEY = 'chessmate.mode';
 export const DEFAULT_MODE = 'orthodox';
@@ -13,17 +13,111 @@ export const DEFAULT_MODE = 'orthodox';
 export const GIMMICKY = Object.freeze({
   maxLossCp: 50,     // an alternative may be at most this much worse than Stockfish's best line
   decisiveCp: 300,   // never trade across +-this boundary (winning -> merely better, or equal -> losing)
-  minAdvantage: 1,   // an alternative must out-score the best move on the "unorthodoxy" scale by at least this
-  minScore: 1,       // ...and reach at least this score, so it is genuinely offbeat
+  minAdvantage: 1,   // an alternative must out-score the best move on the vibe scale by at least this
+  minScore: 1,       // ...and reach at least this score, so it genuinely fits the vibe
+});
+
+/** Aggressive tuning (attacking/forcing within soundness guardrails). */
+export const AGGRESSIVE = Object.freeze({
+  maxLossCp: 50,
+  decisiveCp: 300,
+  minAdvantage: 1,
+  minScore: 2,
+});
+
+/** Defensive tuning (king safety, saving/defending pieces, prophylaxis). */
+export const DEFENSIVE = Object.freeze({
+  maxLossCp: 50,
+  decisiveCp: 300,
+  minAdvantage: 1,
+  minScore: 2,
+});
+
+/** Solid tuning (low-risk positional play, tighter centipawn budget). */
+export const SOLID = Object.freeze({
+  maxLossCp: 40,
+  decisiveCp: 300,
+  minAdvantage: 1,
+  minScore: 2,
 });
 
 const FILES = 'abcdefgh';
+const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const DIRS = {
+  n: [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]],
+  b: [[1, 1], [1, -1], [-1, 1], [-1, -1]],
+  r: [[1, 0], [-1, 0], [0, 1], [0, -1]],
+};
+DIRS.q = DIRS.k = [...DIRS.b, ...DIRS.r];
+
 const sqToXY = (s) => [FILES.indexOf(s[0]), +s[1] - 1];
 const uciOf = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
 const toMove = (uci) => ({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || null });
+const colorOf = (p) => (p === p.toUpperCase() ? 'w' : 'b');
+
+function attacks(board, f, r, p) {
+  const t = p.toLowerCase(), out = [];
+  if (t === 'p') {
+    const dr = colorOf(p) === 'w' ? 1 : -1;
+    for (const df of [-1, 1]) if (f + df >= 0 && f + df < 8 && r + dr >= 0 && r + dr < 8) out.push([f + df, r + dr]);
+    return out;
+  }
+  const slide = t === 'b' || t === 'r' || t === 'q';
+  for (const [df, dr] of DIRS[t]) {
+    let x = f + df, y = r + dr;
+    while (x >= 0 && x < 8 && y >= 0 && y < 8) {
+      out.push([x, y]);
+      if (!slide || board[y][x]) break;
+      x += df; y += dr;
+    }
+  }
+  return out;
+}
+
+function findKing(board, color) {
+  const want = color === 'w' ? 'K' : 'k';
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) if (board[r][f] === want) return [f, r];
+  return null;
+}
+
+function squareAttackers(board, tx, ty, byColor) {
+  const out = [];
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const p = board[r][f];
+    if (!p || colorOf(p) !== byColor) continue;
+    if (attacks(board, f, r, p).some(([x, y]) => x === tx && y === ty)) out.push({ f, r, type: p.toLowerCase(), piece: p });
+  }
+  return out;
+}
+
+function inCheck(board, color) {
+  const k = findKing(board, color);
+  return k ? squareAttackers(board, k[0], k[1], color === 'w' ? 'b' : 'w').length > 0 : false;
+}
+
+function makeAfterBoard(board, f) {
+  const b = board.map((row) => row.slice());
+  const promoName = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] : null;
+  const piece = b[f.fromRank][f.fromFile];
+  b[f.toRank][f.toFile] = promoName ? (f.color === 'w' ? promoName.toUpperCase() : promoName) : piece;
+  b[f.fromRank][f.fromFile] = null;
+  if (f.enPassant) b[f.fromRank][f.toFile] = null;
+  if (f.castle) {
+    const rf = f.toFile > f.fromFile ? 7 : 0;
+    b[f.toRank][f.toFile > f.fromFile ? 5 : 3] = b[f.toRank][rf];
+    b[f.toRank][rf] = null;
+  }
+  return b;
+}
+
+function finishWeightedScore(score, tagPts) {
+  const tags = [...tagPts.entries()].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+  return { score, tags, idea: tags[0] || null };
+}
 
 /**
- * Deterministic "unorthodoxy" score of a move (higher = stranger). Returns { score, tags } or null for an
+ * Deterministic "unorthodoxy" score of a move (higher = stranger). Returns { score, tags, idea } or null for an
  * illegal/unparseable move. `tags` are ordered by importance; tags[0] is the main idea
  * (flank-pawn, pawn-lever, knight-rim, fianchetto, rook-lift, queen-manoeuvre, king-walk, retreat, edge).
  */
@@ -86,54 +180,315 @@ export function gimmickScore(fen, move) {
   return { score, tags, idea: tags[0] || null };
 }
 
+/**
+ * Deterministic aggressiveness score: checks, captures, direct threats, enemy king-zone pressure,
+ * and forward pawn storms / piece advances. Returns { score, tags, idea } or null.
+ */
+export function aggressiveScore(fen, move) {
+  const uci = uciOf(move);
+  const pos = parseFen(fen);
+  const f = moveFacts(fen, uci);
+  if (!pos || !f) return null;
+  const board = pos.board, after = makeAfterBoard(board, f);
+  const color = f.color, enemy = color === 'w' ? 'b' : 'w', white = color === 'w';
+  const rel = (y) => (white ? y : 7 - y);
+  const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank, r1 = rel(y1), r2 = rel(y2);
+  const ek = findKing(after, enemy);
+  let score = 0;
+  const tagPts = new Map();
+  const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
+
+  if (f.check) add(4, 'check');
+  if (f.promotion) add(4, 'promotion');
+  if (f.captured) add(f.capturedValue >= 3 ? 3 : 2, 'capture');
+  if (f.threatens) add(3, 'threat');
+
+  const movedAfter = after[y2][x2], movedBefore = board[y1][x1];
+  const atksAfter = attacks(after, x2, y2, movedAfter);
+  const atksBefore = attacks(board, x1, y1, movedBefore);
+  let eqTargets = 0;
+  for (const [ax, ay] of atksAfter) {
+    const t = after[ay][ax];
+    if (t && colorOf(t) === enemy && t.toLowerCase() !== 'k' && VALUES[t.toLowerCase()] >= 3) eqTargets++;
+  }
+  if (!f.threatens && eqTargets > 0) add(2, 'threat');
+
+  let kzAfter = 0, kzBefore = 0;
+  if (ek) {
+    const inKz = ([ax, ay]) => Math.max(Math.abs(ax - ek[0]), Math.abs(ay - ek[1])) <= 1;
+    kzAfter = atksAfter.filter(inKz).length;
+    kzBefore = atksBefore.filter(inKz).length;
+    if (f.type !== 'k' && kzAfter > kzBefore) add(2, 'king-attack');
+  }
+
+  if (f.type === 'p') {
+    if (!f.captured) {
+      const dy = white ? 1 : -1, enemyPawn = white ? 'p' : 'P';
+      if ([-1, 1].some((dx) => x2 + dx >= 0 && x2 + dx < 8 && y2 + dy >= 0 && y2 + dy < 8 && board[y2 + dy][x2 + dx] === enemyPawn)) {
+        add(2, 'pawn-break');
+      }
+    }
+    if (r2 >= 4) add(2, 'pawn-storm');
+    else if (r2 - r1 === 2 && r2 === 3 && ((x2 >= 2 && x2 <= 5) || (ek && Math.abs(x2 - ek[0]) <= 2))) add(1, 'forward-attack');
+    if (ek && (ek[0] <= 2 || ek[0] >= 6) && Math.abs(x2 - ek[0]) <= 2 && r2 >= 3 && r2 > r1) add(2, 'pawn-storm');
+    if ((x2 === 0 || x2 === 7) && r2 === 2 && !f.captured) add(-1);
+  } else if (f.type === 'k') {
+    if (f.castle && !f.check) add(-2);
+    else if (!f.castle && !f.captured && !f.check) add(-3);
+  } else {
+    if (r2 >= 4 && r2 > r1) add(2, 'forward-attack');
+    else if (r2 > r1 && r2 >= 3) add(1, 'forward-attack');
+    if (r2 < r1 && !f.captured && !f.check && !f.threatens && kzAfter <= kzBefore) add(-2);
+  }
+  return finishWeightedScore(score, tagPts);
+}
+
+/**
+ * Deterministic defensive / prophylaxis score: castling, rescuing attacked pieces, reinforcing
+ * vulnerable points, blocking threats, eliminating attackers, and king shelter.
+ */
+export function defensiveScore(fen, move) {
+  const uci = uciOf(move);
+  const pos = parseFen(fen);
+  const f = moveFacts(fen, uci);
+  if (!pos || !f) return null;
+  const board = pos.board, after = makeAfterBoard(board, f);
+  const color = f.color, enemy = color === 'w' ? 'b' : 'w', white = color === 'w';
+  const rel = (y) => (white ? y : 7 - y);
+  const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank, r1 = rel(y1), r2 = rel(y2);
+  const mk = findKing(after, color);
+  const atksBefore = squareAttackers(board, x1, y1, enemy), defsBefore = squareAttackers(board, x1, y1, color);
+  const atksAfter = squareAttackers(after, x2, y2, enemy), defsAfter = squareAttackers(after, x2, y2, color);
+  const moverVal = VALUES[f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type];
+  const moverSafeAfter = !atksAfter.some((a) => a.type !== 'k' && VALUES[a.type] < moverVal) && (atksAfter.length === 0 || defsAfter.length > 0);
+  let score = 0;
+  const tagPts = new Map();
+  const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
+
+  if (f.castle) add(5, 'castle-safety');
+  if (!f.castle && f.type !== 'k' && f.type !== 'p' && atksBefore.length > 0 && moverSafeAfter) {
+    if (atksBefore.some((a) => VALUES[a.type] < moverVal) || defsBefore.length === 0) add(5, 'save-piece');
+  }
+  if (inCheck(board, color)) {
+    if (!f.captured && f.type !== 'k') add(3, 'defend-piece');
+    else if (f.type === 'k' && !f.castle && atksAfter.length === 0) add(3, 'king-shelter');
+  }
+
+  let helped = false;
+  for (let r = 0; r < 8 && !helped; r++) for (let c = 0; c < 8 && !helped; c++) {
+    if (r === y1 && c === x1) continue;
+    const p = board[r][c];
+    if (!p || colorOf(p) !== color || p.toLowerCase() === 'k') continue;
+    const pt = p.toLowerCase();
+    const ea0 = squareAttackers(board, c, r, enemy);
+    if (!ea0.length) continue;
+    const fd0 = squareAttackers(board, c, r, color);
+    if (ea0.some((a) => VALUES[a.type] <= VALUES[pt]) || fd0.length === 0) {
+      const ea1 = squareAttackers(after, c, r, enemy);
+      const fd1 = squareAttackers(after, c, r, color);
+      if (ea1.length < ea0.length || fd1.length > fd0.length) helped = true;
+    }
+  }
+  if (helped) add(4, 'defend-piece');
+
+  if (f.captured && r2 <= 3) add(f.capturedValue >= 3 ? 3 : 2, 'eliminate-threat');
+  if (f.type === 'p' && !f.captured && r2 - r1 === 1 && r2 === 2 && (x2 === 0 || x2 === 1 || x2 === 6 || x2 === 7)) {
+    add(3, 'prophylaxis');
+  }
+  if (mk) {
+    const kingWing = mk[0] <= 2 || mk[0] >= 6;
+    if (f.type === 'p' && !f.captured && r2 - r1 === 1 && r2 <= 2 && Math.abs(x2 - mk[0]) <= 1 && rel(mk[1]) === 0 && x2 !== 5) {
+      add(2, 'king-shelter');
+    }
+    if (!f.castle && f.type !== 'k' && f.type !== 'p' && r2 <= 2 && Math.abs(x2 - mk[0]) <= 2 && moverSafeAfter) add(2, 'king-shelter');
+    if (f.type === 'p' && kingWing && rel(mk[1]) === 0 && Math.abs(x2 - mk[0]) <= 1 && r2 >= 3) add(-3);
+  }
+  if (!f.castle && f.type !== 'k' && f.type !== 'p' && r2 < r1 && r2 <= 3 && moverSafeAfter) add(2, 'retreat-safety');
+  if (f.type === 'p' && x1 === 5 && r1 === 1 && r2 === 3) add(-3);
+  if (r2 >= 4 && !f.captured && !atksBefore.length) add(-2);
+  if (!moverSafeAfter && !f.captured) add(-2);
+  return finishWeightedScore(score, tagPts);
+}
+
+/**
+ * Deterministic solid/positional score: safe minor development, centre control, solid pawn support,
+ * calm castling, simplifying equal trades when ahead/equal, avoiding flank lunges or weakening cover.
+ */
+export function solidScore(fen, move, opts = {}) {
+  const uci = uciOf(move);
+  const pos = parseFen(fen);
+  const f = moveFacts(fen, uci);
+  if (!pos || !f) return null;
+  const board = pos.board, after = makeAfterBoard(board, f);
+  const color = f.color, enemy = color === 'w' ? 'b' : 'w', white = color === 'w';
+  const rel = (y) => (white ? y : 7 - y);
+  const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank, r1 = rel(y1), r2 = rel(y2);
+  const mk = findKing(after, color);
+  const atksAfter = squareAttackers(after, x2, y2, enemy), defsAfter = squareAttackers(after, x2, y2, color);
+  const moverVal = VALUES[f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type];
+  const safeSq = !atksAfter.some((a) => a.type !== 'k' && VALUES[a.type] < moverVal) && (atksAfter.length === 0 || defsAfter.length > 0);
+  const topEvalCp = typeof opts.topEvalCp === 'number' ? opts.topEvalCp : (typeof opts.evalCp === 'number' ? opts.evalCp : null);
+  let score = 0;
+  const tagPts = new Map();
+  const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
+
+  if (f.develops && x2 >= 1 && x2 <= 6 && r2 <= 3 && safeSq) {
+    add(4, 'safe-development');
+    if (x2 >= 2 && x2 <= 5) add(1, 'safe-development');
+  }
+  if (f.centre && (safeSq || (f.type === 'p' && atksAfter.length === 0))) add(3, 'centre-control');
+  if (f.type === 'p' && x2 >= 2 && x2 <= 5 && r2 <= 2 && (defsAfter.length > 0 || atksAfter.length === 0)) add(2, 'solid-structure');
+  if (f.castle) add(5, 'castle-solid');
+  if (f.captured && (topEvalCp == null || topEvalCp >= -30)) {
+    if (f.capturedValue >= 3 && f.capturedValue >= moverVal) add(3, 'simplify');
+    else if (f.capturedValue === 1 && (x2 === 3 || x2 === 4)) add(2, 'simplify');
+  }
+  if (!f.castle && !f.develops && (f.type === 'r' || f.type === 'b' || f.type === 'q') && x2 >= 2 && x2 <= 5 && r2 <= 2 && safeSq) {
+    add(f.type === 'r' ? 4 : 3, 'coordination');
+  }
+  if (f.type === 'k' && !f.castle && f.pieceCount <= 12 && x2 >= 2 && x2 <= 5 && atksAfter.length === 0) add(3, 'coordination');
+
+  if ((f.type === 'p' && (x2 === 0 || x2 === 7) && r2 >= 3) || (f.type === 'n' && (x2 === 0 || x2 === 7))) add(-4);
+  if (f.type === 'p' && (x2 === 0 || x2 === 1 || x2 === 6 || x2 === 7) && r2 >= 3) add(-2);
+  const kingWing = mk && (mk[0] <= 2 || mk[0] >= 6);
+  if (f.type === 'p' && kingWing && rel(mk[1]) === 0 && Math.abs(x2 - mk[0]) <= 1 && r2 >= 3) add(-4);
+  if (f.type === 'p' && x1 === 5 && r1 === 1 && r2 === 3) add(-4);
+  if (f.type === 'q' && r2 >= 4 && !f.captured) add(-3);
+  if (!safeSq && !f.captured && !(f.type === 'p' && atksAfter.length === 0)) add(-3);
+  if (r2 >= 4 && !f.captured && f.type !== 'p') add(-1);
+  return finishWeightedScore(score, tagPts);
+}
+
 const hasEval = (l) => l && (typeof l.evalCp === 'number' || typeof l.mate === 'number');
 const lossOf = (best, cand) => Math.max(0, best.evalCp - cand.evalCp);
 
 function orthodoxFrom(res, mode = 'orthodox', extra = {}) {
-  return { mode, effectiveMode: 'orthodox', move: res.best, evalCp: res.evalCp ?? null, mate: res.mate ?? null, pv: res.pv || [],
-    fallback: false, note: '', idea: null, tags: [], lossCp: 0, ...extra };
+  const lines = Array.isArray(res?.lines) ? res.lines : [];
+  return {
+    mode,
+    effectiveMode: 'orthodox',
+    move: res.best,
+    line: lines[0] || null,
+    evalCp: res.evalCp ?? null,
+    mate: res.mate ?? null,
+    pv: res.pv || [],
+    fallback: false,
+    fallbackReason: null,
+    note: '',
+    idea: null,
+    tags: [],
+    lossCp: 0,
+    ...extra,
+  };
 }
 
-/**
- * Gimmicky: among MultiPV lines within `maxLossCp` of the best (never across a decisive boundary, never mate lines),
- * pick the one with the highest gimmickScore; ties -> smaller loss -> the engine's own best -> lexicographic UCI.
- * Falls back to the best move (fallback:true + note) when nothing sound and stranger exists.
- */
-export function selectGimmicky(res, fen, opts = {}) {
-  const cfg = { ...GIMMICKY, ...opts };
+function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, singleLineNote, noAltNote }) {
   if (!res || !res.best) return null;
   const lines = (Array.isArray(res.lines) ? res.lines : []).filter((l) => l && l.best && hasEval(l))
     .sort((a, b) => (a.multipv ?? 99) - (b.multipv ?? 99));
-  const fb = (note) => orthodoxFrom(res, 'gimmicky', { fallback: true, note });
+  const top = lines[0] || null;
+  const fb = (fallbackReason, note) => orthodoxFrom(res, mode, { line: top, fallback: true, fallbackReason, note });
   const bestUci = uciOf(res.best);
   // reference = rank-1 line of the (complete) MultiPV iteration; `bestmove` can come from a deeper, partial iteration
   // when the search is cut by time, so every candidate is compared with the same-depth rank-1 eval.
-  const top = lines[0];
-  if (!top) return fb('No alternatives analysed — showing the best move.');
-  if (top.mate != null || res.mate != null) return fb('Forced mate in the position — showing the best move.');
-  if (typeof top.evalCp !== 'number') return fb('No alternatives analysed — showing the best move.');
-  const bestScore = gimmickScore(fen, bestUci);
+  if (!top) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
+  if (top.mate != null || res.mate != null) return fb('forced-mate', 'Forced mate in the position — showing the best move.');
+  if (typeof top.evalCp !== 'number') return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
+
+  const legal = checkLegal ? legalMoves(fen) : null;
+  if (legal && legal.length === 1) return fb('single-move', 'Only one legal move here — showing the best move.');
+  const legalSet = legal && legal.length > 0 ? new Set(legal) : null;
+
+  const scoreOpts = { topEvalCp: top.evalCp };
+  const bestScore = scoreFn(fen, bestUci, scoreOpts);
   const cands = [];
   for (const l of lines) {
     const uci = uciOf(l.best);
     if (uci === bestUci || l.mate != null || typeof l.evalCp !== 'number') continue;
+    if (legalSet && !legalSet.has(uci)) continue;
     const loss = lossOf(top, l);
     if (loss > cfg.maxLossCp) continue;
     if (top.evalCp >= cfg.decisiveCp && l.evalCp < cfg.decisiveCp) continue;
     if (top.evalCp > -cfg.decisiveCp && l.evalCp <= -cfg.decisiveCp) continue;
-    const g = gimmickScore(fen, uci);
-    if (!g) continue;
-    if (g.score < cfg.minScore || g.score < (bestScore ? bestScore.score : 0) + cfg.minAdvantage) continue;
-    cands.push({ l, uci, loss, g });
+    const s = scoreFn(fen, uci, { ...scoreOpts, evalCp: l.evalCp });
+    if (!s) continue;
+    if (s.score < cfg.minScore || s.score < (bestScore ? bestScore.score : 0) + cfg.minAdvantage) continue;
+    cands.push({ l, uci, loss, s });
   }
   if (!cands.length) {
     const anyAlt = lines.some((l) => uciOf(l.best) !== bestUci);
-    return fb(anyAlt ? 'No sound offbeat alternative here — showing the best move.' : 'Only one reasonable move here — showing the best move.');
+    if (!anyAlt) return fb('single-move', singleLineNote);
+    return fb('no-sound-alternative', noAltNote);
   }
-  cands.sort((a, b) => b.g.score - a.g.score || a.loss - b.loss || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
+  cands.sort((a, b) => b.s.score - a.s.score || a.loss - b.loss || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
   const c = cands[0];
-  return { mode: 'gimmicky', effectiveMode: 'gimmicky', move: toMove(c.uci), evalCp: c.l.evalCp, mate: null, pv: c.l.pv || [],
-    fallback: false, note: '', idea: c.g.idea, tags: c.g.tags, lossCp: c.loss };
+  return {
+    mode,
+    effectiveMode: mode,
+    move: toMove(c.uci),
+    line: c.l,
+    evalCp: c.l.evalCp,
+    mate: null,
+    pv: c.l.pv || [],
+    fallback: false,
+    fallbackReason: null,
+    note: '',
+    idea: c.s.idea,
+    tags: c.s.tags,
+    lossCp: c.loss,
+  };
+}
+
+/**
+ * Gimmicky: among MultiPV lines within `maxLossCp` of the best (never across a decisive boundary, never mate lines),
+ * pick the one with the highest gimmickScore; ties -> smaller loss -> lexicographic UCI.
+ * Falls back to the best move (fallback:true + note) when nothing sound and stranger exists.
+ */
+export function selectGimmicky(res, fen, opts = {}) {
+  return selectByVibe(res, fen, {
+    mode: 'gimmicky',
+    cfg: { ...GIMMICKY, ...opts },
+    scoreFn: gimmickScore,
+    checkLegal: false,
+    singleLineNote: 'Only one reasonable move here — showing the best move.',
+    noAltNote: 'No sound offbeat alternative here — showing the best move.',
+  });
+}
+
+/** Aggressive: among MultiPV lines within soundness bounds, pick the strongest attacking/forcing alternative. */
+export function selectAggressive(res, fen, opts = {}) {
+  return selectByVibe(res, fen, {
+    mode: 'aggressive',
+    cfg: { ...AGGRESSIVE, ...opts },
+    scoreFn: aggressiveScore,
+    checkLegal: true,
+    singleLineNote: 'Only one reasonable move here — showing the best move.',
+    noAltNote: 'No sound aggressive alternative here — showing the best move.',
+  });
+}
+
+/** Defensive: among MultiPV lines within soundness bounds, pick the strongest king-safety/prophylaxis alternative. */
+export function selectDefensive(res, fen, opts = {}) {
+  return selectByVibe(res, fen, {
+    mode: 'defensive',
+    cfg: { ...DEFENSIVE, ...opts },
+    scoreFn: defensiveScore,
+    checkLegal: true,
+    singleLineNote: 'Only one reasonable move here — showing the best move.',
+    noAltNote: 'No sound defensive alternative here — showing the best move.',
+  });
+}
+
+/** Solid: among MultiPV lines within tighter soundness bounds, pick the calmest low-risk positional alternative. */
+export function selectSolid(res, fen, opts = {}) {
+  return selectByVibe(res, fen, {
+    mode: 'solid',
+    cfg: { ...SOLID, ...opts },
+    scoreFn: solidScore,
+    checkLegal: true,
+    singleLineNote: 'Only one reasonable move here — showing the best move.',
+    noAltNote: 'No sound solid alternative here — showing the best move.',
+  });
 }
 
 export const MODES = {
@@ -147,6 +502,21 @@ export const MODES = {
     title: 'Unusual but still sound: an offbeat move close to the best',
     select: (res, fen) => selectGimmicky(res, fen),
   },
+  aggressive: {
+    id: 'aggressive', label: 'Aggressive', multipv: 5,
+    title: 'Attacking and forcing: checks, captures, threats, and forward pressure',
+    select: (res, fen) => selectAggressive(res, fen),
+  },
+  defensive: {
+    id: 'defensive', label: 'Defensive', multipv: 5,
+    title: 'King safety and prophylaxis: castling, saving pieces, and defending threats',
+    select: (res, fen) => selectDefensive(res, fen),
+  },
+  solid: {
+    id: 'solid', label: 'Solid', multipv: 5,
+    title: 'Calm positional play: safe development, centre control, and sound simplification',
+    select: (res, fen) => selectSolid(res, fen),
+  },
 };
 
 /** MultiPV the engine must run so every mode can be served from one cached analysis. */
@@ -158,7 +528,11 @@ export const normalizeMode = (id) => (typeof id === 'string' && Object.hasOwn(MO
 export function applyMode(modeId, res, fen) {
   const id = normalizeMode(modeId);
   try { const s = MODES[id].select(res, fen); if (s) return s; } catch { /* fall through */ }
-  return res && res.best ? orthodoxFrom(res, id, { fallback: id !== DEFAULT_MODE, note: id !== DEFAULT_MODE ? 'Mode unavailable — showing the best move.' : '' }) : null;
+  return res && res.best ? orthodoxFrom(res, id, {
+    fallback: id !== DEFAULT_MODE,
+    fallbackReason: id !== DEFAULT_MODE ? 'unavailable' : null,
+    note: id !== DEFAULT_MODE ? 'Mode unavailable — showing the best move.' : '',
+  }) : null;
 }
 
 // ---- persistence (chrome.storage.local, key chessmate.mode) ----

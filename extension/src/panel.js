@@ -1,4 +1,4 @@
-// Side panel (M3). All text goes through textContent, never innerHTML.
+// Side panel (M3) + always-reachable compact control bar (issue #35). All text goes through textContent, never innerHTML.
 import { moveFacts } from './san.js';
 import { prefersReducedMotion } from './overlay.js';
 import { explainMove } from './explainer.js';
@@ -6,7 +6,8 @@ import { explainMove } from './explainer.js';
 const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
-const EST_HEIGHT = 190; // rough panel height, used only for corner fallback
+const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
+const BAR_HEIGHT = 96;  // compact control bar height (header + 5-vibe pills)
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -28,6 +29,62 @@ export function panelPosition(rect, vw, vh, width = PANEL_WIDTH, anchorTop = nul
   return { left: Math.max(8, vw - w - 16), top: Math.max(8, vh - EST_HEIGHT - 16), width: w };
 }
 
+function rectsOverlap(a, b) {
+  if (!a || !b) return false;
+  const aw = a.width ?? ((a.right ?? 0) - (a.left ?? 0));
+  const ah = a.height ?? ((a.bottom ?? 0) - (a.top ?? 0));
+  const bw = b.width ?? ((b.right ?? 0) - (b.left ?? 0));
+  const bh = b.height ?? ((b.bottom ?? 0) - (b.top ?? 0));
+  if (!(aw > 0 && ah > 0 && bw > 0 && bh > 0)) return false;
+  const ar = a.left + aw, ab = a.top + ah;
+  const br = b.right ?? (b.left + bw), bb = b.bottom ?? (b.top + bh);
+  return a.left < br && ar > b.left && a.top < bb && ab > b.top;
+}
+
+/**
+ * Placement with optional obstacle avoidance (e.g. lobby setup sidebar, bot picker, Start Game button, game-over modal).
+ * Keeps the control bar off the board and off interactive site controls whenever space permits.
+ */
+export function choosePanelPosition({ boardRect, vw = 1280, vh = 800, width = PANEL_WIDTH, estHeight = EST_HEIGHT, anchorTop = null, avoidRects = [] } = {}) {
+  const base = panelPosition(boardRect, vw, vh, width, anchorTop);
+  const clampTop = (t) => Math.max(8, Math.min(Math.round(t), Math.max(8, vh - estHeight - 8)));
+  const cleanAvoid = (Array.isArray(avoidRects) ? avoidRects : []).filter((r) => {
+    if (!r || !(r.width > 0 && r.height > 0)) return false;
+    if (boardRect && r.left === boardRect.left && r.top === boardRect.top && r.width === boardRect.width && r.height === boardRect.height) return false;
+    return true;
+  });
+  const candidate = { left: base.left, top: clampTop(base.top), width: base.width, height: estHeight };
+  const hit = cleanAvoid.find((r) => rectsOverlap(candidate, r));
+  if (!hit) return { left: candidate.left, top: candidate.top, width: candidate.width };
+
+  const fits = (c) => {
+    if (c.left < 8 || c.top < 8 || c.left + c.width > vw - 8 || c.top + estHeight > vh - 8) return false;
+    if (boardRect && boardRect.width > 0 && boardRect.height > 0 && rectsOverlap({ ...c, height: estHeight }, boardRect)) return false;
+    return !cleanAvoid.some((r) => rectsOverlap({ ...c, height: estHeight }, r));
+  };
+
+  const hitRight = hit.right ?? (hit.left + hit.width);
+  const hitBottom = hit.bottom ?? (hit.top + hit.height);
+  const options = [];
+  // 1. Right of the setup/modal container (if wide screen)
+  const rightRoom = vw - (hitRight + GAP) - 12;
+  if (rightRoom >= 200) {
+    options.push({ left: Math.round(hitRight + GAP), top: clampTop(base.top), width: Math.min(width, rightRoom) });
+  }
+  // 2. Below the setup/modal container
+  if (hitBottom + 8 + estHeight <= vh - 8) {
+    options.push({ left: base.left, top: Math.round(hitBottom + 8), width: base.width });
+  }
+  // 3. Bottom-right viewport corner (clear of board & center setup buttons)
+  const cw = Math.min(width, Math.max(180, vw - 16));
+  options.push({ left: Math.max(8, vw - cw - 12), top: Math.max(8, vh - estHeight - 12), width: cw });
+  // 4. Bottom-left viewport corner
+  options.push({ left: 12, top: Math.max(8, vh - estHeight - 12), width: cw });
+
+  for (const opt of options) if (fits(opt)) return opt;
+  return { left: candidate.left, top: candidate.top, width: candidate.width };
+}
+
 /** "e2e4" / {from,to,promotion} -> "e2 → e4" (promotion appended, e.g. "e7 → e8=Q"). */
 export function moveLabel(best) {
   const s = !best ? '' : typeof best === 'string' ? best : `${best.from || ''}${best.to || ''}${best.promotion || ''}`;
@@ -39,6 +96,7 @@ export function moveLabel(best) {
 export function findPanel(doc) { return doc.querySelector(`[${PANEL_ATTR}]`); }
 
 const MOVELIST_SELECTORS = ['wc-simple-move-list', 'wc-move-list', '.move-list-wrapper-component', '[class*="move-list"]'];
+const AVOID_SELECTORS = '.new-game-index-component, .bot-selection-component, .create-game-component, .lobby-setup, .game-over-modal-component, .board-modal-container, button.cc-button-primary';
 
 function findMoveListBottom(doc) {
   for (const sel of MOVELIST_SELECTORS) {
@@ -49,6 +107,21 @@ function findMoveListBottom(doc) {
     } catch { /* ignore */ }
   }
   return null;
+}
+
+function findAvoidRects(doc) {
+  const out = [];
+  try {
+    const nodes = doc.querySelectorAll?.(AVOID_SELECTORS);
+    if (nodes) {
+      for (const n of nodes) {
+        if (n?.style?.display === 'none' || n?.style?.visibility === 'hidden') continue;
+        const r = n?.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0) out.push(r);
+      }
+    }
+  } catch { /* ignore */ }
+  return out;
 }
 
 export function reasonLine(source, reason) {
@@ -63,12 +136,15 @@ export function reasonLine(source, reason) {
 const getAttr = (el, k) => (el.getAttribute ? el.getAttribute(k) : el.attrs ? el.attrs[k] : undefined);
 export const setAttrIfChanged = (el, k, v) => { v = String(v); if (getAttr(el, k) !== v) el.setAttribute(k, v); };
 export const setTextIfChanged = (el, t) => { if (el.textContent !== t) el.textContent = t; };
+const setStyleIfChanged = (el, k, v) => { v = String(v); if (el.style[k] !== v) el.style[k] = v; };
 
 export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {}, modes = [], getMode = () => null, onModeChange = () => {} } = {}) {
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, hasSuggestion = false, bannerSpec = null, warningText = null, animKey = null;
+  let barVisible = false, barStatus = '';
   const sticky = () => !!(bannerSpec || warningText);
-  const idleDisplay = () => (sticky() ? 'flex' : 'none');
+  const idleDisplay = () => (sticky() ? 'flex' : (barVisible ? 'block' : 'none'));
+  const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
 
   function build() {
     root = doc.createElement('div');
@@ -80,16 +156,22 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 2px 10px rgba(0,0,0,0.45)',
     });
     const add = (parent, tag, css) => { const e = doc.createElement(tag); Object.assign(e.style, css || {}); parent.appendChild(e); return e; };
-    const head = add(root, 'div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between' });
+    const head = add(root, 'div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' });
     els = { head };
-    els.title = add(head, 'div', { fontWeight: '700', fontSize: '12px', letterSpacing: '0.04em', textTransform: 'uppercase', color: '#81b64c' });
-    els.toggle = add(head, 'div', { pointerEvents: 'auto', cursor: 'pointer', width: '22px', height: '22px', lineHeight: '20px', textAlign: 'center',
+    const titleWrap = add(head, 'div', { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0' });
+    els.titleWrap = titleWrap;
+    els.title = add(titleWrap, 'div', { fontWeight: '700', fontSize: '12px', letterSpacing: '0.04em', textTransform: 'uppercase', color: '#81b64c', whiteSpace: 'nowrap' });
+    els.status = add(titleWrap, 'span', { fontSize: '11px', fontWeight: '500', color: 'rgba(244,244,244,0.65)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'none' });
+    els.status.setAttribute('data-chessmate-status', '');
+    els.toggle = add(head, 'div', { pointerEvents: 'auto', cursor: 'pointer', width: '22px', height: '22px', flexShrink: '0', lineHeight: '20px', textAlign: 'center',
       borderRadius: '4px', background: 'rgba(255,255,255,0.1)', userSelect: 'none', fontSize: '16px' });
     els.title.textContent = 'ChessMate';
     els.toggle.setAttribute('role', 'button');
     els.toggle.addEventListener('click', (e) => { e.preventDefault?.(); e.stopPropagation?.(); setCollapsed(!collapsed); });
     els.move = add(root, 'div', { fontSize: '22px', fontWeight: '700', margin: '4px 0 2px' });
+    els.move.setAttribute('data-chessmate-move', '');
     els.body = add(root, 'div', {});
+    els.body.setAttribute('data-chessmate-body', '');
     els.whyLabel = add(els.body, 'div', { fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7' });
     els.whyLabel.textContent = 'Why';
     els.text = add(els.body, 'div', { color: '#ffffff' });
@@ -99,17 +181,21 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     Object.assign(els.link.style, { pointerEvents: 'auto', color: '#9ccc65', cursor: 'pointer', textDecoration: 'underline' });
     els.link.setAttribute('role', 'button');
     els.link.addEventListener('click', (e) => { e.preventDefault(); openOptions(); });
-    // compact segmented mode control: in the header block (outside the collapsible body) so it is always visible (footer row)
-    els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', pointerEvents: 'auto', margin: '8px 0 0', borderRadius: '6px', overflow: 'hidden',
-      border: '1px solid rgba(255,255,255,0.18)' });
+    // compact segmented Vibe selector: outside the collapsible body (index 3)
+    els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto', margin: '6px 0 0' });
     els.modes.setAttribute('role', 'radiogroup');
-    els.modes.setAttribute('aria-label', 'Suggestion mode');
+    els.modes.setAttribute('aria-label', 'Suggestion vibe');
     els.modeBtns = {};
     for (const m of modes) {
-      const b = add(els.modes, 'div', { flex: '1 1 0', textAlign: 'center', cursor: 'pointer', userSelect: 'none', padding: '3px 6px', fontSize: '12px', fontWeight: '600' });
+      const b = add(els.modes, 'div', {
+        flex: '1 0 30%', boxSizing: 'border-box', textAlign: 'center', cursor: 'pointer', userSelect: 'none',
+        padding: '4px 4px', fontSize: '11px', fontWeight: '600', lineHeight: '1.2', borderRadius: '4px',
+        whiteSpace: 'nowrap', border: '1px solid rgba(255,255,255,0.16)',
+      });
       b.textContent = m.label;
       b.setAttribute('role', 'radio');
       b.setAttribute('tabindex', '0');
+      b.setAttribute('data-chessmate-vibe', m.id);
       if (m.title) b.setAttribute('title', m.title);
       const pick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); onModeChange(m.id); };
       b.addEventListener('click', pick);
@@ -130,7 +216,8 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
 
   function applyWarning() {
     if (!els || !els.warn) return;
-    if (warningText) { setTextIfChanged(els.warn, `⛔ ${warningText}`); els.warn.style.display = 'block'; } else { els.warn.style.display = 'none'; setTextIfChanged(els.warn, ''); }
+    if (warningText) { setTextIfChanged(els.warn, `⛔ ${warningText}`); setStyleIfChanged(els.warn, 'display', 'block'); }
+    else { setStyleIfChanged(els.warn, 'display', 'none'); setTextIfChanged(els.warn, ''); }
   }
 
   function applyMode(id) {
@@ -138,15 +225,37 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (!els || !els.modeBtns) return;
     for (const [mid, b] of Object.entries(els.modeBtns)) {
       const on = mid === id;
-      b.setAttribute('aria-checked', String(on));
-      b.style.background = on ? '#81b64c' : 'rgba(255,255,255,0.06)';
-      b.style.color = on ? '#1b1b1b' : '#f4f4f4';
+      setAttrIfChanged(b, 'aria-checked', String(on));
+      setStyleIfChanged(b, 'background', on ? '#81b64c' : 'rgba(255,255,255,0.06)');
+      setStyleIfChanged(b, 'color', on ? '#1b1b1b' : '#f4f4f4');
+      setStyleIfChanged(b, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
     }
+    if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
   function applyCollapsed() {
-    els.body.style.display = collapsed || !hasSuggestion ? 'none' : 'block';
-    els.move.style.display = hasSuggestion ? 'block' : 'none';
+    if (!els) return;
+    setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion ? 'none' : 'block');
+    setStyleIfChanged(els.move, 'display', hasSuggestion ? 'block' : 'none');
+    setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    if (hasSuggestion) {
+      setStyleIfChanged(els.status, 'display', 'none');
+      setTextIfChanged(els.status, '');
+      setStyleIfChanged(root, 'padding', '10px 12px');
+      setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'suggestion');
+    } else {
+      const lbl = collapsed && modes.length ? modeLabelById(activeMode ?? getMode()) : '';
+      const statusTxt = collapsed && lbl ? (barStatus ? `${barStatus} · ${lbl}` : lbl) : barStatus;
+      if (statusTxt) {
+        setTextIfChanged(els.status, statusTxt);
+        setStyleIfChanged(els.status, 'display', 'inline');
+      } else {
+        setTextIfChanged(els.status, '');
+        setStyleIfChanged(els.status, 'display', 'none');
+      }
+      setStyleIfChanged(root, 'padding', '7px 10px');
+      setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'bar');
+    }
     setTextIfChanged(els.toggle, collapsed ? '+' : '–');
     setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
     setAttrIfChanged(els.toggle, 'aria-label', collapsed ? 'Expand ChessMate panel' : 'Collapse ChessMate panel');
@@ -162,10 +271,10 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
   function applyLayout() {
     if (!els) return;
     const flex = sticky();
-    root.style.flexDirection = flex ? 'column' : '';
-    if (root.style.display !== 'none') root.style.display = flex ? 'flex' : 'block';
-    els.head.style.order = flex ? '-1' : '';
-    for (const e of [els.move, els.body, els.modes]) e.style.order = flex ? '1' : '';
+    setStyleIfChanged(root, 'flexDirection', flex ? 'column' : '');
+    if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
+    setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
+    for (const e of [els.move, els.body, els.modes]) setStyleIfChanged(e, 'order', flex ? '1' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -177,11 +286,11 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       root.appendChild(els.banner);
     }
     applyLayout();
-    if (!b) { els.banner.style.display = 'none'; setTextIfChanged(els.banner, ''); animKey = null; return; }
+    if (!b) { setStyleIfChanged(els.banner, 'display', 'none'); setTextIfChanged(els.banner, ''); animKey = null; return; }
     setTextIfChanged(els.banner, `${b.icon} ${bannerSpec.text}`);
-    els.banner.style.display = 'block';
-    els.banner.style.background = b.bg;
-    els.banner.style.border = `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`;
+    setStyleIfChanged(els.banner, 'display', 'block');
+    setStyleIfChanged(els.banner, 'background', b.bg);
+    setStyleIfChanged(els.banner, 'border', `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`);
     setAttrIfChanged(els.banner, 'role', b.role);
     setAttrIfChanged(els.banner, 'aria-label', b.label);
     setAttrIfChanged(els.banner, 'data-chessmate-banner', bannerSpec.kind);
@@ -204,8 +313,8 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (bannerSpec) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
     applyBanner();
     applyCollapsed();
-    if (!bannerSpec && !hasSuggestion) root.style.display = idleDisplay();
-    else if (!bannerSpec) root.style.display = sticky() ? 'flex' : 'block';
+    if (!bannerSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!bannerSpec) setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
   }
 
   /** Persistent, prominent warning (not collapsible/dismissable). Pass null to remove. */
@@ -216,20 +325,49 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (warningText && !root) build();
     if (!root) return;
     applyWarning();
-    if (warningText) { place(); root.style.display = 'flex'; } else if (!sticky() && !hasSuggestion) root.style.display = 'none';
+    if (warningText) { place(); setStyleIfChanged(root, 'display', 'flex'); }
+    else if (!sticky() && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
     applyLayout();
   }
 
-  function setCollapsed(v) { collapsed = !!v; if (els) applyCollapsed(); }
+  function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
+
+  function setBarVisible(visible, status = '') {
+    const v = !!visible;
+    const s = status ? String(status) : '';
+    if (v === barVisible && s === barStatus && (!v || root)) {
+      if (v && root && root.style.display === 'none') { place(); setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block'); }
+      return;
+    }
+    barVisible = v;
+    barStatus = s;
+    if (barVisible && !root) build();
+    if (!root) return;
+    if (barVisible || hasSuggestion || sticky()) {
+      place();
+      setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+    } else {
+      setStyleIfChanged(root, 'display', 'none');
+    }
+    applyLayout();
+    applyCollapsed();
+  }
 
   function place() {
     const b = getBoard();
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
-    const p = panelPosition(rect, win?.innerWidth || 1280, win?.innerHeight || 800, PANEL_WIDTH, findMoveListBottom(doc));
-    root.style.left = `${p.left}px`; root.style.top = `${p.top}px`; root.style.width = `${p.width}px`;
+    const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
+    const estHeight = hasSuggestion ? EST_HEIGHT : (collapsed ? 42 : BAR_HEIGHT);
+    const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
+    const p = avoidRects.length || !hasSuggestion
+      ? choosePanelPosition({ boardRect: rect, vw, vh, width: PANEL_WIDTH, estHeight, anchorTop: findMoveListBottom(doc), avoidRects })
+      : panelPosition(rect, vw, vh, PANEL_WIDTH, findMoveListBottom(doc));
+    setStyleIfChanged(root, 'left', `${p.left}px`);
+    setStyleIfChanged(root, 'top', `${p.top}px`);
+    setStyleIfChanged(root, 'width', `${p.width}px`);
   }
 
-  function show() { if (!root) build(); place(); root.style.display = sticky() ? 'flex' : 'block'; }
+  function show() { if (!root) build(); place(); setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block'); }
 
   function setHint(source, reason) {
     els.hint.textContent = '';
@@ -244,21 +382,22 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       hasSuggestion = true;
       show();
       applyCollapsed();
-      els.move.textContent = heading(best, san);
-      els.text.textContent = 'Thinking…';
-      els.note.textContent = note || '';
-      els.hint.textContent = '';
+      setTextIfChanged(els.move, heading(best, san));
+      setTextIfChanged(els.text, 'Thinking…');
+      setTextIfChanged(els.note, note || '');
+      setTextIfChanged(els.hint, '');
     },
     result(best, { text, source, reason, san, note } = {}) {
       hasSuggestion = true;
       show();
       applyCollapsed();
-      els.move.textContent = heading(best, san);
-      els.note.textContent = note || '';
-      els.text.textContent = text || '';
+      setTextIfChanged(els.move, heading(best, san));
+      setTextIfChanged(els.note, note || '');
+      setTextIfChanged(els.text, text || '');
       setHint(source, reason);
     },
     setMode(id) { applyMode(id); },
+    setBarVisible,
     setBanner,
     setWarning,
     getWarning: () => warningText,
@@ -266,7 +405,14 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
-    clear() { hasSuggestion = false; if (root) { root.style.display = idleDisplay(); applyCollapsed(); for (const k of ['text', 'note', 'move', 'hint']) setTextIfChanged(els[k], ''); } },
+    clear() {
+      hasSuggestion = false;
+      if (root) {
+        setStyleIfChanged(root, 'display', idleDisplay());
+        applyCollapsed();
+        for (const k of ['text', 'note', 'move', 'hint']) setTextIfChanged(els[k], '');
+      }
+    },
     destroy() { if (root) { root.remove(); root = null; els = null; } },
   };
 }

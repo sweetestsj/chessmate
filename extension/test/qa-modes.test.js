@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { gimmickScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
-  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, MAX_MULTIPV } from '../src/modes.js';
+import { gimmickScore, aggressiveScore, defensiveScore, solidScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
+  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, MAX_MULTIPV } from '../src/modes.js';
+import { IDEAS } from '../src/explainer.js';
 import { createEngine } from '../src/engine.js';
 import { createTurnController } from '../src/turn.js';
 import { createPanel, createPanelFlow, requestRationale } from '../src/panel.js';
@@ -405,4 +406,115 @@ test('QA (issue #24): gimmicky prompt few-shot examples & real gimmickScore IDEA
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', mate: -2 }), /mated/);
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', evalCp: -350 }), /under pressure/);
 });
+
+test('QA (#35): aggressive, defensive, and solid prompt examples & real scored IDEAS produce concise <=25w copy', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const attackedQ = 'r1bqkbnr/pppp1ppp/2n5/8/3QP3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4';
+  const defendN = '4k3/8/8/4r3/4N3/8/3P4/4K3 w - - 0 20';
+
+  for (const [mode, fen, best, idea] of [
+    ['aggressive', italian, 'f3g5', 'king-attack'],
+    ['defensive', castlePos, 'e1g1', 'castle-safety'],
+    ['solid', italian, 'b1c3', 'safe-development'],
+  ]) {
+    const { system, user } = buildPrompt({ fen, best, mode, idea, evalCp: 20 });
+    assert.match(system, /ONE crisp, scannable sentence \(10-20 words, strictly <= 25 words\)/);
+    assert.match(system, /Do NOT mention, list or recommend any other move/);
+    assert.match(user, new RegExp(mode, 'i'));
+    const examples = system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean);
+    assert.equal(examples.length, 3);
+    for (const ex of examples) {
+      assert.equal(sanitize(ex), ex);
+      assert.ok(words(ex) >= 10 && words(ex) <= 20 && words(ex) <= MAX_WORDS && ex.length <= MAX_CHARS, `${mode}: ${ex}`);
+    }
+  }
+
+  const scoredMoves = [
+    ['aggressive', aggressiveScore(italian, 'c4f7'), italian, 'c4f7'],
+    ['aggressive', aggressiveScore(italian, 'f3g5'), italian, 'f3g5'],
+    ['defensive', defensiveScore(castlePos, 'e1g1'), castlePos, 'e1g1'],
+    ['defensive', defensiveScore(attackedQ, 'd4d1'), attackedQ, 'd4d1'],
+    ['defensive', defensiveScore(defendN, 'd2d3'), defendN, 'd2d3'],
+    ['defensive', defensiveScore(castlePos, 'a2a3'), castlePos, 'a2a3'],
+    ['solid', solidScore(italian, 'b1c3'), italian, 'b1c3'],
+    ['solid', solidScore(castlePos, 'e1g1'), castlePos, 'e1g1'],
+    ['solid', solidScore(italian, 'd2d3'), italian, 'd2d3'],
+  ];
+  for (const [mode, sc, fen, u] of scoredMoves) {
+    assert.ok(sc && sc.idea, `${mode} ${u} missing idea`);
+    assert.ok(IDEAS[sc.idea], `${sc.idea} missing in IDEAS`);
+    const t = fallbackText({ fen, best: u, mode, idea: sc.idea, evalCp: 15 });
+    const w = words(t);
+    assert.ok(w >= 6 && w <= MAX_WORDS && t.length <= MAX_CHARS, `${mode}/${sc.idea} (${w}w): ${t}`);
+    assert.equal(t.split(/[.!?]+/).filter(Boolean).length, 1, t);
+  }
+});
+
+test('QA real Stockfish (#35): all 5 vibes respect soundness guardrails across fixtures and differentiate selections', { timeout: 240000 }, async () => {
+  const VIBE_FIXTURES = {
+    italian: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+    sicilian_open: 'rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2',
+    ruy_lopez: 'r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4',
+    attack_kside: 'r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 2 7',
+    castle_or_dev: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5',
+    under_pressure: '3qr1k1/5ppp/2p5/3p4/4Q3/8/5PPP/5RK1 w - - 0 1',
+    mate_in_2: '6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1',
+    single_legal_move: '8/8/8/8/8/Pk6/3n4/K7 w - - 0 1',
+  };
+  const cfgMap = { gimmicky: GIMMICKY, aggressive: AGGRESSIVE, defensive: DEFENSIVE, solid: SOLID };
+  const e = createEngine({ workerFactory: realFactory() });
+  const distinctModes = new Set();
+  const report = [];
+
+  try {
+    for (const [name, fen] of Object.entries(VIBE_FIXTURES)) {
+      const r = await e.analyze(fen, { depth: 10, multipv: MAX_MULTIPV });
+      assert.ok(r.best, name);
+      const top = r.lines[0];
+      const bestUci = uci({ move: r.best });
+      const row = [`${name} (top=${bestUci} ${top.mate != null ? `M${top.mate}` : `${top.evalCp}cp`})`];
+
+      for (const mode of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid']) {
+        const s = applyMode(mode, r, fen);
+        assert.ok(s && s.move, `${name}/${mode}`);
+        const chosen = uci(s);
+        const inPv = r.lines.some((l) => uci({ move: l.best }) === chosen);
+        assert.ok(inPv || chosen === bestUci, `${name}/${mode}: ${chosen} not in MultiPV`);
+
+        if (mode !== 'orthodox') {
+          const cfg = cfgMap[mode];
+          if (name === 'mate_in_2') {
+            assert.equal(s.fallback, true);
+            assert.equal(s.fallbackReason, 'forced-mate');
+          } else if (name === 'single_legal_move') {
+            assert.equal(s.fallback, true);
+            assert.equal(s.fallbackReason, 'single-move');
+          } else if (!s.fallback) {
+            assert.equal(typeof top.evalCp, 'number');
+            assert.equal(s.mate, null);
+            assert.ok(s.lossCp <= cfg.maxLossCp, `${name}/${mode}: lossCp ${s.lossCp} > ${cfg.maxLossCp}`);
+            if (top.evalCp >= cfg.decisiveCp) assert.ok(s.evalCp >= cfg.decisiveCp, `${name}/${mode}: crossed +decisive`);
+            if (top.evalCp > -cfg.decisiveCp) assert.ok(s.evalCp > -cfg.decisiveCp, `${name}/${mode}: crossed -decisive`);
+            if (chosen !== bestUci) distinctModes.add(mode);
+          }
+        }
+
+        const why = fallbackText({
+          fen, best: s.move, evalCp: s.evalCp, mate: s.mate, pv: s.pv,
+          mode: s.effectiveMode, idea: s.idea,
+        });
+        assert.ok(words(why) <= MAX_WORDS && why.length <= MAX_CHARS, `${name}/${mode} why too long: ${why}`);
+        assert.equal(why.split(/[.!?]+/).filter(Boolean).length, 1, `${name}/${mode}: ${why}`);
+        row.push(`  ${mode}: ${chosen}${s.fallback ? ` [fb:${s.fallbackReason}]` : ` [loss=${s.lossCp}cp idea=${s.idea}]`} — ${why}`);
+      }
+      report.push(row.join('\n'));
+    }
+  } finally {
+    e.dispose();
+  }
+  assert.ok(distinctModes.size >= 2, `expected multiple non-orthodox vibes to make distinct sound picks, got: ${[...distinctModes]}`);
+  console.log('QA real Stockfish 5-vibe report:\n' + report.join('\n'));
+});
+
 

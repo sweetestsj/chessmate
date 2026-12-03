@@ -401,10 +401,14 @@ test('isLiveGameVsPerson URL matrix (casing, trailing slash, subpaths, odd input
   for (const bad of [null, undefined, 0, 'x', {}, { pathname: null }, { pathname: 42 }, { pathname: { toString: () => '/game/1' } }, []]) assert.doesNotThrow(() => isLiveGameVsPerson(bad));
 });
 
-test('start() with a location whose pathname getter throws: boots fail-closed (no panel/warning/engine) on static board, activates without warning when active signals appear', async () => {
+test('start() with a location whose pathname getter throws: boots fail-closed (no suggestion/warning/engine) on static board, activates without warning when active signals appear', async () => {
   const loc = { get pathname() { throw new Error('nope'); } };
   const { dom, clock, page } = await boot({ loc });
-  assert.ok(!panelOf(dom) || panelOf(dom).style.display === 'none', 'fail-closed: panel hidden/omitted without active signals');
+  const p = panelOf(dom);
+  assert.ok(p && p.style.display !== 'none', 'compact control bar stays visible with a board');
+  assert.equal(p.getAttribute('data-chessmate-state'), 'bar');
+  assert.equal(p.children.find((c) => c.getAttribute('data-chessmate-move') !== null)?.style.display, 'none');
+  assert.equal(p.children.find((c) => c.getAttribute('data-chessmate-body') !== null)?.style.display, 'none');
   assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
   assert.equal(workersCreated, 0, 'no Stockfish loaded when inactive');
   assert.equal(dom.runaway, false);

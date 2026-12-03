@@ -168,6 +168,28 @@ function makeSpaWin(loc) {
 
 const panelOf = (dom) => dom.doc.querySelector('[data-chessmate-panel]');
 const warnOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
+const bannerOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-banner'));
+const moveOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-move') !== null);
+const bodyOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-body') !== null);
+const statusOf = (dom) => panelOf(dom)?.querySelector?.('[data-chessmate-status]') || null;
+const vibesOf = (dom) => panelOf(dom)?.querySelector?.('[role="radiogroup"]') || null;
+
+function assertBarOnly(dom, expectedStatus = 'Ready', { allowWarning = false } = {}) {
+  const p = panelOf(dom);
+  assert.ok(p && p.style.display !== 'none', 'compact control bar stays visible when a board is present');
+  assert.equal(p.getAttribute('data-chessmate-state'), 'bar');
+  assert.ok(vibesOf(dom) && vibesOf(dom).style.display === 'flex', 'vibe selector reachable');
+  assert.equal(statusOf(dom)?.textContent, expectedStatus);
+  assert.equal(moveOf(dom)?.style.display, 'none', 'move heading hidden when bar-only');
+  assert.equal(moveOf(dom)?.textContent, '', 'move heading empty when bar-only');
+  assert.equal(bodyOf(dom)?.style.display, 'none', 'Why body hidden when bar-only');
+  assert.equal(bodyOf(dom)?.children?.[1]?.textContent, '', 'Why text empty');
+  assert.equal(bodyOf(dom)?.children?.[3]?.textContent, '', 'Source hint empty');
+  if (!allowWarning) {
+    assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'no live warning');
+    assert.ok(!bannerOf(dom) || bannerOf(dom).style.display === 'none', 'no blunder banner');
+  }
+}
 
 function resetHarness(mode = 'ok', lm = 'ok') {
   content.__resetEngine();
@@ -199,7 +221,7 @@ test('safePathname strips query/hash secrets and handles hostile/missing locatio
 });
 
 // ---- 2. Lobby screenshot fixture & fail-closed boot ---------------------------------------------------------------
-test('screenshot-like /play/online lobby: gate returns false, zero Stockfish/LLM/panel/overlay/banner', async () => {
+test('screenshot-like /play/online lobby: gate returns false, compact control bar shown with zero Stockfish/LLM/overlay/banner/suggestion', async () => {
   resetHarness();
   const dom = createDom();
   const clock = createClock();
@@ -223,9 +245,7 @@ test('screenshot-like /play/online lobby: gate returns false, zero Stockfish/LLM
   assert.equal(llmCalls, 0, 'LLM MUST NOT be called on lobby');
   assert.equal(findOverlay(page.board), null, 'no arrow/overlay on lobby board');
   assert.equal(findBanner(dom.doc), null, 'no M4 fair-play banner on lobby');
-  const p = panelOf(dom);
-  assert.ok(!p || p.style.display === 'none', 'panel stays hidden/omitted on lobby');
-  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'no live warning on lobby');
+  assertBarOnly(dom, 'Ready');
   watcher.stop();
 });
 
@@ -335,7 +355,7 @@ test('/play/computer bot-selection start screen is inactive; active bot game is 
   await settle(clockStart, 1000);
   assert.equal(isGameActive(domStart.doc, { pathname: '/play/computer' }, { silent: true }), false);
   assert.equal(workersCreated, 0, 'no Stockfish on /play/computer start screen');
-  assert.ok(!panelOf(domStart) || panelOf(domStart).style.display === 'none');
+  assertBarOnly(domStart, 'Ready');
   wStart.stop();
 
   // Bare /play/computer without active controls/moves/clock also fails closed
@@ -471,11 +491,11 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage: aiStorage });
   await settle(clock, 1000);
 
-  // Lobby state: completely off
+  // Lobby state: compact control bar visible, zero Stockfish/overlay/banner/suggestions
   assert.equal(workersCreated, 0);
   assert.equal(findOverlay(page.board), null);
   assert.equal(findBanner(dom.doc), null);
-  assert.ok(!panelOf(dom) || panelOf(dom).style.display === 'none');
+  assertBarOnly(dom, 'Ready');
   assert.equal(win.listenerCount('popstate'), 1);
   assert.equal(win.listenerCount('hashchange'), 1);
 
@@ -505,7 +525,7 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   await tick();
   await settle(clock, 450); // debounce fires -> analyze() in flight (workerMode='hold')
 
-  // 2) Game over modal appears (without mutating board!) -> relevantRecords catches modal -> full cleanup
+  // 2) Game over modal appears (without mutating board!) -> relevantRecords catches modal -> full cleanup to bar-only
   const stopsBefore = workerStops;
   const modal = el(dom, 'div', 'game-over-modal-component', 'Checkmate');
   modal.appendChild(el(dom, 'button', '', 'Rematch'));
@@ -514,15 +534,15 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   await settle(clock, 500);
 
   assert.ok(workerStops > stopsBefore, 'loaded engine.stop() called on transition to inactive');
-  assert.equal(panelOf(dom).style.display, 'none', 'panel hidden on game over');
-  assert.equal(warnOf(dom).style.display, 'none', 'live warning hidden on game over');
+  assertBarOnly(dom, 'Ready');
   assert.equal(findOverlay(page.board), null, 'arrow and blunder marks cleared on game over');
   assert.equal(findBanner(dom.doc), null, 'un-dismissed M4 banner removed when inactive');
 
-  // If late LLM or held worker settles after deactivation, panel must remain hidden
+  // If late LLM or held worker settles after deactivation, suggestion/body must remain empty & hidden
   if (heldLlmResolve) heldLlmResolve({ text: 'Late stale answer', source: 'llm' });
   await tick(); await settle(clock, 500);
-  assert.equal(panelOf(dom).style.display, 'none', 'late rationale does not resurrect panel');
+  assertBarOnly(dom, 'Ready');
+  assert.ok(!panelOf(dom).textContent.includes('Late stale answer'), 'late rationale does not resurrect suggestion');
   assert.equal(findOverlay(page.board), null);
 
   // 3) popstate to another live game -> reactivates cleanly
@@ -535,10 +555,10 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   assert.ok(findOverlay(page.board), 're-activates on popstate to live game');
   assert.equal(panelOf(dom).style.display, 'flex');
 
-  // 4) replaceState back to lobby -> deactivates cleanly
+  // 4) replaceState back to lobby -> deactivates cleanly to compact bar
   win.history.replaceState({}, '', '/play/online');
   await tick(); await settle(clock, 500);
-  assert.equal(panelOf(dom).style.display, 'none', 'deactivates on replaceState to lobby');
+  assertBarOnly(dom, 'Ready');
   assert.equal(findOverlay(page.board), null);
 
   // 5) watcher.stop() restores history methods & removes listeners
@@ -778,5 +798,183 @@ test('<wc-simple-move-list class="move-list-wrapper-component"> prunes 1500 move
   assert.equal(ev.active, false);
   assert.equal(ev.signals.gameOver, true);
 });
+
+test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applies automatically when game starts; cached re-render switches on user turn', async () => {
+  resetHarness();
+  const store = {};
+  const storage = {
+    get: async (keys) => {
+      if (typeof keys === 'string') return keys in store ? { [keys]: store[keys] } : {};
+      const out = {};
+      for (const k of Array.isArray(keys) ? keys : Object.keys(keys || {})) if (k in store) out[k] = store[k];
+      return out;
+    },
+    set: async (obj) => { Object.assign(store, obj); },
+  };
+  let goCalls = 0;
+  const OrigWorker = globalThis.Worker;
+  globalThis.Worker = class {
+    constructor() { workersCreated++; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s === 'stop') { workerStops++; say('bestmove b1c3'); }
+      else if (s.startsWith('go')) {
+        goCalls++;
+        say('info depth 12 multipv 1 score cp 35 pv b1c3 d7d6');
+        say('info depth 12 multipv 2 score cp 28 pv f3g5 g8h6');
+        say('info depth 12 multipv 3 score cp 24 pv e1g1 g8f6');
+        say('info depth 12 multipv 4 score cp 22 pv d2d3 g8f6');
+        say('info depth 12 multipv 5 score cp 10 pv a2a3 g8f6');
+        say('bestmove b1c3');
+      }
+    }
+    terminate() {}
+  };
+
+  try {
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const loc = { pathname: '/play/online' };
+    const win = makeSpaWin(loc);
+    dom.doc.defaultView = win;
+    const page = makeLobbyPage(dom);
+
+    const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage });
+    await settle(clock, 1000);
+
+    // Pre-game lobby: 5 Vibe pills visible, default Orthodox checked, zero Stockfish/LLM/arrows
+    assertBarOnly(dom, 'Ready');
+    const radios = [...vibesOf(dom).children];
+    assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
+    assert.equal(radios[0].getAttribute('aria-checked'), 'true');
+    assert.equal(workersCreated, 0);
+    assert.equal(llmCalls, 0);
+    assert.equal(findOverlay(page.board), null);
+
+    // Pick Aggressive while still in lobby -> persists to storage, keeps zero-engine invariant
+    radios[2].click();
+    await tick();
+    await settle(clock, 400);
+    assert.equal(radios[2].getAttribute('aria-checked'), 'true');
+    assert.equal(radios[0].getAttribute('aria-checked'), 'false');
+    assert.equal(store['chessmate.mode'], 'aggressive');
+    assert.equal(workersCreated, 0, 'choosing Vibe pre-game MUST NOT load Stockfish');
+    assert.equal(goCalls, 0, 'choosing Vibe pre-game MUST NOT run engine search');
+    assert.equal(llmCalls, 0, 'choosing Vibe pre-game MUST NOT call LLM');
+    assert.equal(findOverlay(page.board), null);
+    assertBarOnly(dom, 'Ready');
+
+    // Game starts (Italian Opening, White to move): pre-selected Aggressive Vibe is applied immediately
+    page.side.remove();
+    dom.movePiece('e2', 'e4'); dom.movePiece('e7', 'e5');
+    dom.movePiece('g1', 'f3'); dom.movePiece('b8', 'c6');
+    dom.movePiece('f1', 'c4'); dom.movePiece('f8', 'c5');
+    const ml = el(dom, 'wc-simple-move-list', 'move-list-wrapper-component');
+    for (const san of ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']) {
+      const row = el(dom, 'div', 'move');
+      row.appendChild(el(dom, 'div', 'node node-highlight-content', san));
+      ml.appendChild(row);
+    }
+    dom.body.append(ml, el(dom, 'button', 'abort-button', 'Abort'));
+    win.history.pushState({}, '', '/game/live/1001');
+    await tick();
+    await settle(clock, 1200);
+
+    assert.equal(workersCreated, 1);
+    assert.equal(goCalls, 1);
+    assert.match(moveOf(dom).textContent, /Ng5/, 'pre-selected Aggressive vibe recommends Ng5');
+
+    // Switching to Defensive during user turn re-renders immediately from cached MultiPV (no new engine search)
+    radios[3].click();
+    await tick();
+    assert.equal(goCalls, 1, 'vibe switch during user turn re-uses cached MultiPV');
+    assert.equal(store['chessmate.mode'], 'defensive');
+    assert.equal(radios[3].getAttribute('aria-checked'), 'true');
+    assert.match(moveOf(dom).textContent, /O-O/, 'Defensive vibe re-renders O-O from cache');
+
+    watcher.stop();
+  } finally {
+    globalThis.Worker = OrigWorker;
+  }
+});
+
+test('opponent turn keeps control bar + Vibe selector + active user blunder banner visible, hides suggestion/arrow, persists Vibe switch without engine call', async () => {
+  resetHarness();
+  const store = {};
+  const storage = {
+    get: async (keys) => (typeof keys === 'string' && keys in store ? { [keys]: store[keys] } : {}),
+    set: async (obj) => { Object.assign(store, obj); },
+  };
+  let goCalls = 0;
+  const OrigWorker = globalThis.Worker;
+  globalThis.Worker = class {
+    constructor() { workersCreated++; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s === 'stop') { workerStops++; say('bestmove e2e4'); }
+      else if (s.startsWith('go')) {
+        goCalls++;
+        say('info depth 10 multipv 1 score cp 35 pv e2e4 e7e5');
+        say('info depth 10 multipv 2 score cp -280 pv g2g4 d7d5');
+        say('bestmove e2e4');
+      }
+    }
+    terminate() {}
+  };
+
+  try {
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const loc = { pathname: '/game/live/1002' };
+    const win = makeSpaWin(loc);
+    dom.doc.defaultView = win;
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage });
+    await settle(clock, 1200);
+    assert.equal(goCalls, 1);
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), 'arrow shown on user turn');
+
+    // User plays blunder g2g4 -> opponent's turn
+    dom.movePiece('g2', 'g4');
+    page.addMove('g4');
+    await tick();
+    await settle(clock, 800);
+
+    assertBarOnly(dom, 'Waiting for opponent…', { allowWarning: true });
+    assert.equal(warnOf(dom)?.style.display, 'block', 'live warning remains visible on opponent turn');
+    assert.equal(bannerOf(dom)?.getAttribute('data-chessmate-banner'), 'user', 'user blunder banner remains visible on opponent turn');
+    assert.equal(bannerOf(dom)?.style.display, 'block');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), null, 'best-move arrow hidden on opponent turn');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks'), 'user', 'user blunder mark kept on opponent turn');
+
+    // Switch Vibe to Solid while waiting for opponent -> persists without running engine or LLM
+    const goBeforeSwitch = goCalls;
+    const llmBeforeSwitch = llmCalls;
+    const solidBtn = [...vibesOf(dom).children].find((r) => r.getAttribute('data-chessmate-vibe') === 'solid');
+    solidBtn.click();
+    await tick();
+    await settle(clock, 300);
+
+    assert.equal(solidBtn.getAttribute('aria-checked'), 'true');
+    assert.equal(store['chessmate.mode'], 'solid');
+    assert.equal(goCalls, goBeforeSwitch, 'switching Vibe on opponent turn does not run Stockfish');
+    assert.equal(llmCalls, llmBeforeSwitch, 'switching Vibe on opponent turn does not call LLM');
+    assertBarOnly(dom, 'Waiting for opponent…', { allowWarning: true });
+    assert.equal(bannerOf(dom)?.style.display, 'block', 'user blunder banner remains visible after Vibe click');
+
+    watcher.stop();
+  } finally {
+    globalThis.Worker = OrigWorker;
+  }
+});
+
 
 

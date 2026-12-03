@@ -121,7 +121,7 @@ export function start(doc = document, opts = {}) {
   let suggestions = null;
   let useAi = false;
   const panel = createPanel({ doc, getBoard: () => board, modes: modeList(), getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { suggestions.setMode(id); saveMode(id, storage); }, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
+    onModeChange: (id) => { if (disabled) return; suggestions.setMode(id); saveMode(id, storage); }, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
   const flow = createPanelFlow({
     panel,
     instantExplain: explainMove,
@@ -210,7 +210,7 @@ export function start(doc = document, opts = {}) {
     setTimer, clearTimer, now,
   });
 
-  function deactivate() {
+  function deactivate({ keepBar = false } = {}) {
     const myEpoch = ++activeEpoch;
     active = false;
     lastState = null;
@@ -221,6 +221,11 @@ export function start(doc = document, opts = {}) {
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
     try { panel.setWarning(null); panel.setBanner(null); panel.clear(); } catch { /* ignore */ }
+    if (keepBar && !disabled && board) {
+      try { panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
+    } else {
+      try { panel.setBarVisible(false); } catch { /* ignore */ }
+    }
     if (board) {
       try { removeArrow(board); } catch { /* ignore */ }
       try { clearBlunderMarks(board); } catch { /* ignore */ }
@@ -256,7 +261,7 @@ export function start(doc = document, opts = {}) {
     disabled = true;
     console.warn('[ChessMate] disabled for this tab:', why);
     try { watcher && watcher.stop(); } catch { /* ignore */ } // stop() detaches: clears arrow, marks, panel flow
-    try { deactivate(); } catch { /* ignore */ }
+    try { deactivate({ keepBar: false }); } catch { /* ignore */ }
     try { panel.destroy(); } catch { /* ignore */ }
     showNotice(why);
   } });
@@ -267,7 +272,7 @@ export function start(doc = document, opts = {}) {
     onError: (e) => console.debug('[ChessMate] tick', e),
     attach: (b) => { board = b; tracker.reset(); controller.reset(); },
     detach: (b) => {
-      deactivate();
+      deactivate({ keepBar: false });
       try { clearBlunderMarks(b); removeArrow(b); } catch { /* ignore */ }
       board = null;
     },
@@ -275,7 +280,7 @@ export function start(doc = document, opts = {}) {
       if (disabled) return;
       const ev = evaluateGameState(doc, loc, { board: null, win, now });
       logGameState(doc, ev);
-      deactivate();
+      deactivate({ keepBar: false });
     },
     notify: () => {
       if (disabled) return;
@@ -284,7 +289,7 @@ export function start(doc = document, opts = {}) {
         const ev = evaluateGameState(doc, loc, { board, win, now });
         logGameState(doc, ev);
         if (!ev.active) {
-          deactivate();
+          deactivate({ keepBar: !!board });
           return;
         }
         if (!active) activeEpoch++;
@@ -293,6 +298,8 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        const status = lastState && !lastState.userTurn ? 'Waiting for opponent…' : (suggestions.hasResult ? '' : 'Ready');
+        panel.setBarVisible(true, status);
         panel.reposition();
       });
     },
