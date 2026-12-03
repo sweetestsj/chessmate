@@ -373,7 +373,7 @@ function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverV
               const score = (first === 'k' ? 100 : VALUES[first]) + VALUES[second];
               if (!bestSkewer || score > bestSkewer.score) bestSkewer = { kind: 'skewer', first, second, score };
             } else if (first !== 'k' && first !== 'p' && (second === 'k' || VALUES[second] > VALUES[first]) &&
-              (second === 'k' || VALUES[second] >= moverVal || !canLegallyDefend(afterBoard, x, y, enemy, attackerSq))) {
+              (second === 'k' || VALUES[second] > moverVal || !canLegallyDefend(afterBoard, x, y, enemy, attackerSq))) {
               const score = (second === 'k' ? 100 : VALUES[second]) + VALUES[first];
               if (!bestPin || score > bestPin.score) bestPin = { kind: 'pin', first, second, score };
             }
@@ -482,7 +482,7 @@ export function explainMove(input) {
       }
     }
     const canRecapture = afterMoves ? recaptures.length > 0 : squareAttackers(afterBoard, f.toFile, f.toRank, enemy).length > 0;
-    const moverSafeForTactic = !hangingFree && (!lostToEqual || (cp != null && cp >= 300));
+    const moverNoEqualLoss = !hangingFree && !lostToEqual;
     const moverSafeNotHung = !hangingFree && (!lostToLower || (cp != null && cp >= 300));
     const moverStrictlySafe = !hangingFree && !lostToLower;
     const attackerSq = [f.toFile, f.toRank];
@@ -490,14 +490,27 @@ export function explainMove(input) {
     // e. Discovered check / double check
     const disc = detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy);
     if (disc) {
-      if (disc.doubleCheck) t = 'Deliver a double check so the enemy king is forced to move.';
-      else if (f.captured) t = `Capture the ${f.captured} while unleashing a discovered check on the enemy king.`;
-      else if (f.threatens) t = `Unleash a discovered check while your ${f.piece} attacks the enemy ${f.threatens}.`;
-      else t = `Move your ${f.piece} to unleash a discovered check against the enemy king.`;
+      if (disc.doubleCheck) {
+        t = f.promotion
+          ? `Deliver a double check by promoting to a ${f.promotion} so the enemy king is forced to move.`
+          : 'Deliver a double check so the enemy king is forced to move.';
+      } else if (f.promotion && f.captured) {
+        t = `Capture the ${f.captured} and promote to a ${f.promotion} to unleash a discovered check on the enemy king.`;
+      } else if (f.promotion && f.threatens) {
+        t = `Promote to a ${f.promotion} to unleash a discovered check while attacking the enemy ${f.threatens}.`;
+      } else if (f.promotion) {
+        t = `Promote the pawn to a ${f.promotion} and unleash a discovered check on the enemy king.`;
+      } else if (f.captured) {
+        t = `Capture the ${f.captured} while unleashing a discovered check on the enemy king.`;
+      } else if (f.threatens) {
+        t = `Unleash a discovered check while your ${f.piece} attacks the enemy ${f.threatens}.`;
+      } else {
+        t = `Move your ${f.piece} to unleash a discovered check against the enemy king.`;
+      }
     }
 
     // f. Fork (>=2 qualifying enemy targets; avoid false-positive hangs)
-    if (!t && !f.castle && moverSafeForTactic && !(f.promotion && lostToLower)) {
+    if (!t && !f.castle && moverNoEqualLoss) {
       const kingCanTakeMover = recaptures.some((u) => pieceAt(afterBoard, u.slice(0, 2))?.toLowerCase() === 'k') ||
         (!afterMoves && squareAttackers(afterBoard, f.toFile, f.toRank, enemy).some((a) => a.type === 'k') && !squareAttackers(afterBoard, f.toFile, f.toRank, color).length);
       const targets = [];
@@ -558,7 +571,7 @@ export function explainMove(input) {
     }
 
     // h. Pin / Skewer
-    if (!t && moverSafeNotHung && !(f.promotion && lostToLower)) {
+    if (!t && moverNoEqualLoss) {
       const ps = detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal);
       if (ps?.kind === 'skewer') t = `Skewer the enemy ${NAMES[ps.first]} to win the ${NAMES[ps.second]} behind it.`;
       else if (ps?.kind === 'pin') t = `Pin the ${NAMES[ps.first]} to the ${NAMES[ps.second]} to restrict its movement.`;

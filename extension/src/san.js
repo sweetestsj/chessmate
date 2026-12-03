@@ -138,7 +138,7 @@ export function moveFacts(fen, best) {
   let threatens = null;
   if (!castle) for (const [x, y] of attacks(after, f2, r2, after[r2][f2])) {
     const t = after[y][x];
-    if (t && colorOf(t) === enemy && t.toLowerCase() !== 'k' && VALUES[t.toLowerCase()] > Math.max(VALUES[type], 1) && (!threatens || VALUES[t.toLowerCase()] > VALUES[threatens])) threatens = t.toLowerCase();
+    if (t && colorOf(t) === enemy && t.toLowerCase() !== 'k' && VALUES[t.toLowerCase()] > Math.max(VALUES[promotion || type], 1) && (!threatens || VALUES[t.toLowerCase()] > VALUES[threatens])) threatens = t.toLowerCase();
   }
   const pieces = board.flat().filter(Boolean).length;
   return { san, uci, piece: NAMES[type], type, color, captured: captured && NAMES[captured], capturedValue: captured ? VALUES[captured] : 0,
