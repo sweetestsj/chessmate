@@ -37,6 +37,7 @@
         "src/hints.js",
         "src/recap.js",
         "src/feedback.js",
+        "src/i18n.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],

@@ -5,6 +5,7 @@
 //  - effectiveMode is the style of the move actually shown ('orthodox' when a mode fell back to the best move);
 //    the rationale prompt/fallback is keyed on it.
 import { parseFen, moveFacts, legalMoves } from './san.js';
+import { normalizeLang, t } from './i18n.js';
 
 export const MODE_KEY = 'chessmate.mode';
 export const DEFAULT_MODE = 'orthodox';
@@ -383,10 +384,11 @@ function orthodoxFrom(res, mode = 'orthodox', extra = {}) {
   };
 }
 
-function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, singleLineNote, noAltNote }) {
+function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, singleLineNote, noAltNote, lang = 'en' }) {
   if (!res || !res.best) return null;
+  const l = normalizeLang(lang);
   const raw = (Array.isArray(res.lines) ? res.lines : [])
-    .filter((l) => l && l.best)
+    .filter((ln) => ln && ln.best)
     .sort((a, b) => (a.multipv ?? 99) - (b.multipv ?? 99));
   const rawTop = raw[0] || null;
   const lines = raw.filter(hasEval);
@@ -395,32 +397,32 @@ function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, single
   const bestUci = uciOf(res.best);
   // reference = rank-1 line of the (complete) MultiPV iteration; `bestmove` can come from a deeper, partial iteration
   // when the search is cut by time, so every candidate is compared with the same-depth rank-1 eval.
-  if (!rawTop || !top || rawTop !== top) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
-  if (top.mate != null || res.mate != null) return fb('forced-mate', 'Forced mate in the position — showing the best move.');
-  if (!Number.isFinite(top.evalCp)) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
+  if (!rawTop || !top || rawTop !== top) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l));
+  if (top.mate != null || res.mate != null) return fb('forced-mate', t('mode.fb.forcedMate', {}, l));
+  if (!Number.isFinite(top.evalCp)) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l));
 
   const legal = checkLegal ? legalMoves(fen) : null;
-  if (legal && legal.length === 1) return fb('single-move', 'Only one legal move here — showing the best move.');
+  if (legal && legal.length === 1) return fb('single-move', t('mode.fb.singleMove', {}, l));
   const legalSet = legal && legal.length > 0 ? new Set(legal) : null;
 
   const scoreOpts = { topEvalCp: top.evalCp };
   const bestScore = scoreFn(fen, bestUci, scoreOpts);
   const cands = [];
-  for (const l of lines) {
-    const uci = uciOf(l.best);
-    if (uci === bestUci || l.mate != null || !Number.isFinite(l.evalCp)) continue;
+  for (const ln of lines) {
+    const uci = uciOf(ln.best);
+    if (uci === bestUci || ln.mate != null || !Number.isFinite(ln.evalCp)) continue;
     if (legalSet && !legalSet.has(uci)) continue;
-    const loss = lossOf(top, l);
+    const loss = lossOf(top, ln);
     if (!Number.isFinite(loss) || loss > cfg.maxLossCp) continue;
-    if (top.evalCp >= cfg.decisiveCp && l.evalCp < cfg.decisiveCp) continue;
-    if (top.evalCp > -cfg.decisiveCp && l.evalCp <= -cfg.decisiveCp) continue;
-    const s = scoreFn(fen, uci, { ...scoreOpts, evalCp: l.evalCp });
+    if (top.evalCp >= cfg.decisiveCp && ln.evalCp < cfg.decisiveCp) continue;
+    if (top.evalCp > -cfg.decisiveCp && ln.evalCp <= -cfg.decisiveCp) continue;
+    const s = scoreFn(fen, uci, { ...scoreOpts, evalCp: ln.evalCp });
     if (!s) continue;
     if (s.score < cfg.minScore || s.score < (bestScore ? bestScore.score : 0) + cfg.minAdvantage) continue;
-    cands.push({ l, uci, loss, s });
+    cands.push({ l: ln, uci, loss, s });
   }
   if (!cands.length) {
-    const anyAlt = lines.some((l) => uciOf(l.best) !== bestUci);
+    const anyAlt = lines.some((ln) => uciOf(ln.best) !== bestUci);
     if (!anyAlt) return fb('single-move', singleLineNote);
     return fb('no-sound-alternative', noAltNote);
   }
@@ -449,49 +451,57 @@ function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, single
  * Falls back to the best move (fallback:true + note) when nothing sound and stranger exists.
  */
 export function selectGimmicky(res, fen, opts = {}) {
+  const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
     mode: 'gimmicky',
     cfg: { ...GIMMICKY, ...opts },
     scoreFn: gimmickScore,
     checkLegal: false,
-    singleLineNote: 'Only one reasonable move here — showing the best move.',
-    noAltNote: 'No sound offbeat alternative here — showing the best move.',
+    singleLineNote: t('mode.fb.singleReasonable', {}, l),
+    noAltNote: t('mode.fb.gimmicky', {}, l),
+    lang: l,
   });
 }
 
 /** Aggressive: among MultiPV lines within soundness bounds, pick the strongest attacking/forcing alternative. */
 export function selectAggressive(res, fen, opts = {}) {
+  const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
     mode: 'aggressive',
     cfg: { ...AGGRESSIVE, ...opts },
     scoreFn: aggressiveScore,
     checkLegal: true,
-    singleLineNote: 'Only one reasonable move here — showing the best move.',
-    noAltNote: 'No sound aggressive alternative here — showing the best move.',
+    singleLineNote: t('mode.fb.singleReasonable', {}, l),
+    noAltNote: t('mode.fb.aggressive', {}, l),
+    lang: l,
   });
 }
 
 /** Defensive: among MultiPV lines within soundness bounds, pick the strongest king-safety/prophylaxis alternative. */
 export function selectDefensive(res, fen, opts = {}) {
+  const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
     mode: 'defensive',
     cfg: { ...DEFENSIVE, ...opts },
     scoreFn: defensiveScore,
     checkLegal: true,
-    singleLineNote: 'Only one reasonable move here — showing the best move.',
-    noAltNote: 'No sound defensive alternative here — showing the best move.',
+    singleLineNote: t('mode.fb.singleReasonable', {}, l),
+    noAltNote: t('mode.fb.defensive', {}, l),
+    lang: l,
   });
 }
 
 /** Solid: among MultiPV lines within tighter soundness bounds, pick the calmest low-risk positional alternative. */
 export function selectSolid(res, fen, opts = {}) {
+  const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
     mode: 'solid',
     cfg: { ...SOLID, ...opts },
     scoreFn: solidScore,
     checkLegal: true,
-    singleLineNote: 'Only one reasonable move here — showing the best move.',
-    noAltNote: 'No sound solid alternative here — showing the best move.',
+    singleLineNote: t('mode.fb.singleReasonable', {}, l),
+    noAltNote: t('mode.fb.solid', {}, l),
+    lang: l,
   });
 }
 
@@ -504,38 +514,46 @@ export const MODES = {
   gimmicky: {
     id: 'gimmicky', label: 'Gimmicky', multipv: 5,
     title: 'Unusual but still sound: an offbeat move close to the best',
-    select: (res, fen) => selectGimmicky(res, fen),
+    select: (res, fen, opts) => selectGimmicky(res, fen, opts),
   },
   aggressive: {
     id: 'aggressive', label: 'Aggressive', multipv: 5,
     title: 'Attacking and forcing: checks, captures, threats, and forward pressure',
-    select: (res, fen) => selectAggressive(res, fen),
+    select: (res, fen, opts) => selectAggressive(res, fen, opts),
   },
   defensive: {
     id: 'defensive', label: 'Defensive', multipv: 5,
     title: 'King safety and prophylaxis: castling, saving pieces, and defending threats',
-    select: (res, fen) => selectDefensive(res, fen),
+    select: (res, fen, opts) => selectDefensive(res, fen, opts),
   },
   solid: {
     id: 'solid', label: 'Solid', multipv: 5,
     title: 'Calm positional play: safe development, centre control, and sound simplification',
-    select: (res, fen) => selectSolid(res, fen),
+    select: (res, fen, opts) => selectSolid(res, fen, opts),
   },
 };
 
 /** MultiPV the engine must run so every mode can be served from one cached analysis. */
 export const MAX_MULTIPV = Math.max(...Object.values(MODES).map((m) => m.multipv));
-export const modeList = () => Object.values(MODES).map(({ id, label, title }) => ({ id, label, title }));
+export const modeList = (lang = 'en') => {
+  const l = normalizeLang(lang);
+  return Object.values(MODES).map(({ id, label, title }) => ({
+    id,
+    label: l === 'en' ? label : t(`mode.${id}.label`, {}, l),
+    title: l === 'en' ? title : t(`mode.${id}.title`, {}, l),
+  }));
+};
 export const normalizeMode = (id) => (typeof id === 'string' && Object.hasOwn(MODES, id) ? id : DEFAULT_MODE);
 
 /** Selection for `modeId` (unknown ids -> default). Never throws; falls back to the plain best move. */
-export function applyMode(modeId, res, fen) {
+export function applyMode(modeId, res, fen, opts = {}) {
   const id = normalizeMode(modeId);
-  try { const s = MODES[id].select(res, fen); if (s) return s; } catch { /* fall through */ }
+  const l = normalizeLang(opts?.lang);
+  try { const s = MODES[id].select(res, fen, { lang: l }); if (s) return s; } catch { /* fall through */ }
   return res && res.best ? orthodoxFrom(res, id, {
     fallback: id !== DEFAULT_MODE,
     fallbackReason: id !== DEFAULT_MODE ? 'unavailable' : null,
-    note: id !== DEFAULT_MODE ? 'Mode unavailable — showing the best move.' : '',
+    note: id !== DEFAULT_MODE ? t('mode.fb.unavailable', {}, l) : '',
   }) : null;
 }
 
@@ -560,13 +578,16 @@ export async function saveMode(mode, storage = defaultStorage()) {
  *  - clear(): drop cache (position changed / not our turn)
  * render(selection, res, fen) / onClear() are injected.
  */
-export function createSuggestionController({ mode = DEFAULT_MODE, render, onClear = () => {}, onMode = () => {} } = {}) {
+export function createSuggestionController({ mode = DEFAULT_MODE, lang = 'en', render, onClear = () => {}, onMode = () => {} } = {}) {
   let current = normalizeMode(mode);
+  let currentLang = normalizeLang(lang);
   let cached = null;
-  const draw = () => { if (cached) { const s = applyMode(current, cached.res, cached.fen); if (s) render(s, cached.res, cached.fen); else onClear(); } };
+  const draw = () => { if (cached) { const s = applyMode(current, cached.res, cached.fen, { lang: currentLang }); if (s) render(s, cached.res, cached.fen); else onClear(); } };
   return {
     setResult(res, fen) { cached = { res, fen }; draw(); },
     setMode(id) { const m = normalizeMode(id); if (m === current) return current; current = m; onMode(m); draw(); return m; },
+    setLang(l, opts = {}) { currentLang = normalizeLang(l); if (opts.redraw !== false) draw(); return currentLang; },
+    getLang: () => currentLang,
     redraw() { draw(); },
     clear() { cached = null; onClear(); },
     getMode: () => current,

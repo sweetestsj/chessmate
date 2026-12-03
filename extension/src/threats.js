@@ -1,5 +1,6 @@
 // Deterministic, 0ms opponent threat & planted-threat detector (issues #39, #27). Pure logic (no DOM, no engine).
 import { parseFen, legalMoves, applyMove, sanOf } from './san.js';
+import { normalizeLang, pieceName, josa } from './i18n.js';
 
 export const THREAT_ALERTS_KEY = 'chessmate.threatAlerts';
 export const DEFAULT_THREAT_ALERTS = true;
@@ -212,7 +213,9 @@ export function detectOpponentThreats(fen, opts = {}) {
     const pos = parseFen(fen);
     if (!pos) return [];
 
-    const { max = 2, lastOppMove } = opts && typeof opts === 'object' ? opts : {};
+    const { max = 2, lastOppMove, lang = 'en' } = opts && typeof opts === 'object' ? opts : {};
+    const ko = normalizeLang(lang) === 'ko';
+    const kp = (p) => pieceName(p, 'ko');
     const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 2;
     if (limit === 0) return [];
 
@@ -241,12 +244,15 @@ export function detectOpponentThreats(fen, opts = {}) {
         if (seen.has(key)) continue;
         seen.add(key);
         const piece = NAMES[c.type];
+        const pieceKo = kp(piece);
         out.push({
           kind: 'check',
           from: c.sq,
           to: kingSq,
           piece,
-          text: `In check: your king is attacked by the ${piece} on ${c.sq}.`,
+          text: ko
+            ? `체크: ${c.sq}의 ${pieceKo}${josa(pieceKo, '이/가')} 킹을 공격 중입니다.`
+            : `In check: your king is attacked by the ${piece} on ${c.sq}.`,
         });
         if (out.length >= limit) break;
       }
@@ -290,7 +296,9 @@ export function detectOpponentThreats(fen, opts = {}) {
           from,
           to,
           san,
-          text: `Threat: mate on ${to} with ${san}.`,
+          text: ko
+            ? `위협: ${san}(${to}) 메이트가 있습니다.`
+            : `Threat: mate on ${to} with ${san}.`,
         },
       });
     }
@@ -359,6 +367,7 @@ export function detectOpponentThreats(fen, opts = {}) {
       const attackerName = NAMES[top.attackerType];
       const p1 = NAMES[top.targetType];
       const p2 = NAMES[second.targetType];
+      const atkKo = kp(attackerName), kp1 = kp(p1), kp2 = kp(p2);
       forkThreats.push({
         kind: 'fork',
         from,
@@ -368,7 +377,11 @@ export function detectOpponentThreats(fen, opts = {}) {
         _score: top.targetVal + second.targetVal,
         _topVal: top.targetVal,
         _attackerVal: top.attackerVal,
-        text: `Threat: ${attackerName} on ${from} forks your ${p1} and ${p2}.`,
+        text: ko
+          ? (kp1 === kp2
+            ? `위협: ${from}의 ${atkKo}${josa(atkKo, '이/가')} ${kp1} 둘을 포크합니다.`
+            : `위협: ${from}의 ${atkKo}${josa(atkKo, '이/가')} ${kp1}${josa(kp1, '과/와')} ${kp2}${josa(kp2, '을/를')} 포크합니다.`)
+          : `Threat: ${attackerName} on ${from} forks your ${p1} and ${p2}.`,
       });
     }
     forkThreats.sort((a, b) => {
@@ -389,6 +402,7 @@ export function detectOpponentThreats(fen, opts = {}) {
       if (defended && !higherValue) continue;
       const attackerName = NAMES[c.attackerType];
       const targetName = NAMES[c.targetType];
+      const atkKo = kp(attackerName), tgtKo = kp(targetName);
       const san = sanOf(flippedFen, c.uci) || c.uci;
       captureThreats.push({
         kind: defended ? 'capture' : 'hanging',
@@ -400,9 +414,13 @@ export function detectOpponentThreats(fen, opts = {}) {
         defended,
         _targetVal: c.targetVal,
         _attackerVal: c.attackerVal,
-        text: defended
-          ? `Threat: ${attackerName} on ${c.from} threatens your ${targetName} on ${c.to}.`
-          : `Threat: ${attackerName} on ${c.from} attacks your undefended ${targetName} on ${c.to}.`,
+        text: ko
+          ? (defended
+            ? `위협: ${c.from}의 ${atkKo}${josa(atkKo, '이/가')} ${c.to}의 ${tgtKo}${josa(tgtKo, '을/를')} 노립니다.`
+            : `위협: ${c.from}의 ${atkKo}${josa(atkKo, '이/가')} ${c.to}의 무방비 ${tgtKo}${josa(tgtKo, '을/를')} 공격합니다.`)
+          : (defended
+            ? `Threat: ${attackerName} on ${c.from} threatens your ${targetName} on ${c.to}.`
+            : `Threat: ${attackerName} on ${c.from} attacks your undefended ${targetName} on ${c.to}.`),
       });
     }
     captureThreats.sort((a, b) => {
@@ -600,7 +618,9 @@ export function detectPlantedThreats(fen, move, opts = {}) {
     const pos = parseFen(fen);
     if (!pos) return [];
 
-    const { max = 2, pv } = opts && typeof opts === 'object' ? opts : {};
+    const { max = 2, pv, lang = 'en' } = opts && typeof opts === 'object' ? opts : {};
+    const ko = normalizeLang(lang) === 'ko';
+    const kp = (p) => pieceName(p, 'ko');
     const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 2;
     if (limit === 0) return [];
 
@@ -721,7 +741,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
             san,
             _fromMoved: movedTos.has(from) ? 1 : 0,
             _pvMatch: pvFollow === pair ? 1 : 0,
-            text: `Plants mate on ${to} with ${san}.`,
+            text: ko ? `노림수: ${san}(${to}) 메이트 위협.` : `Plants mate on ${to} with ${san}.`,
           },
         });
       }
@@ -933,6 +953,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
       const attackerName = NAMES[top.attackerType];
       const p1 = NAMES[top.targetType];
       const p2 = NAMES[second.targetType];
+      const kp1 = kp(p1), kp2 = kp(p2);
       forkThreats.push({
         kind: 'fork',
         from,
@@ -943,7 +964,9 @@ export function detectPlantedThreats(fen, move, opts = {}) {
         _attackerVal: top.attackerVal,
         _fromMoved: fromMoved ? 1 : 0,
         _pvMatch: qualifying.some((q) => pvFollow === `${from}->${q.to}`) ? 1 : 0,
-        text: `Plants a fork on ${p1} and ${p2}.`,
+        text: ko
+          ? (kp1 === kp2 ? `노림수: ${kp1} 둘에 대한 포크 위협.` : `노림수: ${kp1}${josa(kp1, '과/와')} ${kp2} 포크 위협.`)
+          : `Plants a fork on ${p1} and ${p2}.`,
       });
     }
     forkThreats.sort((a, b) => {
@@ -966,6 +989,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
       if (!isNewThreat(c)) continue;
       const attackerName = NAMES[c.attackerType];
       const targetName = NAMES[c.targetType];
+      const tgtKo = kp(targetName);
       const san = sanOf(nullFen, c.uci) || c.uci;
       captureThreats.push({
         kind: defended ? 'capture' : 'hanging',
@@ -979,9 +1003,9 @@ export function detectPlantedThreats(fen, move, opts = {}) {
         _attackerVal: c.attackerVal,
         _fromMoved: movedTos.has(c.from) ? 1 : 0,
         _pvMatch: pvFollow === `${c.from}->${c.to}` ? 1 : 0,
-        text: defended
-          ? `Targets the ${targetName} on ${c.to}.`
-          : `Threatens the undefended ${targetName} on ${c.to}.`,
+        text: ko
+          ? (defended ? `노림수: ${c.to}의 ${tgtKo} 압박.` : `노림수: ${c.to}의 무방비 ${tgtKo} 공격.`)
+          : (defended ? `Targets the ${targetName} on ${c.to}.` : `Threatens the undefended ${targetName} on ${c.to}.`),
       });
     }
     captureThreats.sort((a, b) => {

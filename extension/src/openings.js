@@ -1,6 +1,7 @@
 // Curated opening book (issue #37). Pure logic (no DOM, no engine): compiles verified UCI lines from START_FEN
 // into Map<positionKey, { uci, san, note, openingId, openingLabel }> so transpositions match automatically.
 import { parseFen, legalMoves, applyMove, positionKey, sanOf } from './san.js';
+import { normalizeLang, t, translateOpeningNote } from './i18n.js';
 
 export const OPENING_KEY = 'chessmate.opening';
 export const DEFAULT_OPENING = 'any';
@@ -1169,13 +1170,18 @@ for (const def of Object.values(OPENINGS)) {
 
 export const normalizeOpening = (id) => (typeof id === 'string' && Object.hasOwn(OPENINGS, id) ? id : DEFAULT_OPENING);
 
-export const openingList = () => Object.values(OPENINGS).map(({ id, label, side, group, title }) => ({
-  id,
-  label,
-  side,
-  group,
-  title,
-}));
+export const openingList = (lang = 'en') => {
+  const l = normalizeLang(lang);
+  return Object.values(OPENINGS).map(({ id, label, side, group, title }) => ({
+    id,
+    label: l === 'en' ? label : t(`opening.${id}.label`, {}, l),
+    side,
+    group: group === 'White'
+      ? t('controls.openingGroupWhite', {}, l)
+      : (group === 'Black' ? t('controls.openingGroupBlack', {}, l) : group),
+    title: l === 'en' ? title : t(`opening.${id}.title`, {}, l),
+  }));
+};
 
 /**
  * Look up a book move for `openingId` in `fen`.
@@ -1185,9 +1191,10 @@ export const openingList = () => Object.values(OPENINGS).map(({ id, label, side,
  *    move and the tail line already has `mate <= 0` or drops `> 150 cp` below rank-1, returns `{ outOfBook: true, reason: 'tactical-override' }`.
  *  - Otherwise returns `{ uci, san, note, openingId, openingLabel, side, move: { from, to, promotion }, outOfBook: false }`.
  */
-export function lookupOpeningMove(openingId, fen, analysisLines = null) {
+export function lookupOpeningMove(openingId, fen, analysisLines = null, opts = {}) {
   const id = normalizeOpening(openingId);
   if (id === DEFAULT_OPENING) return null;
+  const l = normalizeLang(opts?.lang);
   const def = OPENINGS[id];
   const pos = parseFen(fen);
   const key = positionKey(fen);
@@ -1199,15 +1206,15 @@ export function lookupOpeningMove(openingId, fen, analysisLines = null) {
 
   if (Array.isArray(analysisLines) && analysisLines.length > 0) {
     const raw = analysisLines
-      .filter((l) => l && l.best)
+      .filter((ln) => ln && ln.best)
       .sort((a, b) => (a.multipv ?? 99) - (b.multipv ?? 99));
-    const scored = raw.filter((l) => Number.isFinite(l.evalCp) || Number.isFinite(l.mate));
+    const scored = raw.filter((ln) => Number.isFinite(ln.evalCp) || Number.isFinite(ln.mate));
     const rawTop = raw[0] || null;
     const top = scored[0] || null;
     if (top && Number.isFinite(top.mate) && top.mate > 0) {
       return { outOfBook: true, reason: 'tactical-override' };
     }
-    const bookLine = scored.find((l) => uciOf(l.best) === entry.uci);
+    const bookLine = scored.find((ln) => uciOf(ln.best) === entry.uci);
     if (bookLine) {
       if (Number.isFinite(bookLine.mate) && bookLine.mate <= 0) {
         return { outOfBook: true, reason: 'tactical-override' };
@@ -1230,6 +1237,8 @@ export function lookupOpeningMove(openingId, fen, analysisLines = null) {
 
   return {
     ...entry,
+    openingLabel: l === 'en' ? entry.openingLabel : t(`opening.${id}.label`, {}, l),
+    note: translateOpeningNote(entry.note, l),
     side: def.side,
     move: {
       from: entry.uci.slice(0, 2),

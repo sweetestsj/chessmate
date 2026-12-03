@@ -2,10 +2,11 @@ import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThre
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
-import { maybeShowBanner, findBanner } from './fairplay.js';
+import { maybeShowBanner, findBanner, updateBannerLang } from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
+import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import { createGameRecorder, buildRecap } from './recap.js';
@@ -20,7 +21,7 @@ import {
 import { buildMateSequence } from './mate.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
-import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
+import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
 import { parseFen, positionKey } from './san.js';
 
@@ -131,6 +132,10 @@ export function start(doc = document, opts = {}) {
   let bannerGen = 0;
   let activeEpoch = 0;
 
+  let currentLang = normalizeLang(opts.lang ?? DEFAULT_LANG);
+  let langTouched = false;
+  let barActive = false;
+
   let feedbackMode = DEFAULT_FEEDBACK_MODE;
   let feedbackModeReady = typeof storage?.get !== 'function';
   let feedbackModeTouched = false;
@@ -138,6 +143,7 @@ export function start(doc = document, opts = {}) {
   let recordedOrient = 'w';
   let postGameEpoch = 0;
   let postGameActive = false;
+  let lastFeedbackData = null;
 
   const isLiveAssistAllowed = () => !disabled && active && feedbackModeReady && !feedbackMode;
 
@@ -152,9 +158,12 @@ export function start(doc = document, opts = {}) {
     if (bannerAttempted || findBanner(doc)) return;
     bannerAttempted = true;
     const my = ++bannerGen;
-    Promise.resolve(maybeShowBanner({ doc, storage })).then((b) => {
-      if (b && (!isLiveAssistAllowed() || my !== bannerGen)) {
+    Promise.resolve(maybeShowBanner({ doc, storage, lang: currentLang })).then((b) => {
+      if (!b) return;
+      if (!isLiveAssistAllowed() || my !== bannerGen) {
         try { b.remove(); } catch { /* ignore */ }
+      } else {
+        try { updateBannerLang(doc, currentLang); } catch { /* ignore */ }
       }
     }).catch(() => {});
   };
@@ -182,6 +191,19 @@ export function start(doc = document, opts = {}) {
     aiCache.set(k, { status: 'done', result });
   };
 
+  const computeBarStatus = () => {
+    if (!feedbackModeReady) return t('panel.ready', {}, currentLang);
+    if (feedbackMode) {
+      return active ? t('panel.selfPlayRecording', {}, currentLang) : t('panel.selfPlayReady', {}, currentLang);
+    }
+    if (active && lastState && !lastState.userTurn) return t('panel.waiting', {}, currentLang);
+    return (active && suggestions?.hasResult && hintLevelReady) ? '' : t('panel.ready', {}, currentLang);
+  };
+  const updateBar = (visible, status = '') => {
+    barActive = !!visible;
+    panel.setBarVisible(visible, status);
+  };
+
   const setOpening = (id) => {
     const o = normalizeOpening(id);
     if (o === currentOpening) return o;
@@ -204,23 +226,94 @@ export function start(doc = document, opts = {}) {
     const wasRunning = postGameActive;
     postGameActive = false;
     if (clearUi) {
+      lastFeedbackData = null;
       try { panel.setRecap(null); } catch { /* ignore */ }
     }
     if (wasRunning) {
       stopLoadedEngine(() => disabled || (!active && !postGameActive));
     }
   };
+
+  function refreshPostGameOnLangChange() {
+    if (disabled || !board) return;
+    if (postGameActive && lastFeedbackData?.loading) {
+      const { completed = 0, total = 0 } = lastFeedbackData;
+      try {
+        panel.setRecap({
+          loading: true,
+          title: t('recap.feedbackTitle', {}, currentLang),
+          progressText: total > 0
+            ? t('recap.analyzingProgress', { completed, total }, currentLang)
+            : t('recap.analyzing', {}, currentLang),
+        });
+      } catch { /* ignore */ }
+      return;
+    }
+    if (!panel.getRecap?.()) return;
+    if (!feedbackMode) {
+      const nextRecap = buildRecap(recorder.snapshot(), { lang: currentLang });
+      if (nextRecap) {
+        try { panel.setRecap(nextRecap); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (lastFeedbackData?.history) {
+      const recap = buildRecap(lastFeedbackData.history, { lang: currentLang });
+      if (recap) {
+        const aiHit = lastFeedbackData.llmByLang?.[currentLang];
+        const takeaway = aiHit || buildEngineTakeaway(recap, { lang: currentLang });
+        try {
+          panel.setRecap({
+            ...recap,
+            title: t('recap.feedbackTitle', {}, currentLang),
+            takeaway,
+            ...(aiHit ? { takeawaySource: 'llm' } : {}),
+          });
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  function setLang(nextLang, { redraw = true } = {}) {
+    const l = normalizeLang(nextLang);
+    const changed = l !== currentLang;
+    currentLang = l;
+    try { panel.setLang(l); } catch { /* ignore */ }
+    try { suggestions?.setLang(l, { redraw: false }); } catch { /* ignore */ }
+    if (disabled || !changed) return l;
+    try { updateBannerLang(doc, l); } catch { /* ignore */ }
+    if (liveShown) {
+      try { panel.setWarning(t('panel.liveWarning', {}, l)); } catch { /* ignore */ }
+    }
+    refreshBlunderBanner();
+    if (redraw) {
+      if (board && isLiveAssistAllowed()) {
+        lastThreatSig = null;
+        syncThreats(lastState);
+        if (!lastState || lastState.userTurn) suggestions?.redraw();
+      }
+      if (board && barActive) {
+        try { updateBar(true, computeBarStatus()); } catch { /* ignore */ }
+      }
+      refreshPostGameOnLangChange();
+    }
+    return l;
+  }
+
   const recorder = createGameRecorder();
   const panel = createPanel({
     doc,
     getBoard: () => board,
-    modes: modeList(),
+    modes: modeList(currentLang),
+    getModes: (l) => modeList(l),
     getMode: () => suggestions?.getMode(),
     onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); },
-    openings: openingList(),
+    openings: openingList(currentLang),
+    getOpenings: (l) => openingList(l),
     getOpening: () => currentOpening,
     onOpeningChange: (id) => { if (disabled) return; openingTouched = true; setOpening(id); saveOpening(id, storage); },
-    hintLevels: hintLevelList(),
+    hintLevels: hintLevelList(currentLang),
+    getHintLevels: (l) => hintLevelList(l),
     getHintLevel: () => hintLevel,
     onHintLevelChange: (id) => {
       if (disabled) return;
@@ -244,11 +337,20 @@ export function start(doc = document, opts = {}) {
       applyFeedbackSetting(next);
       saveFeedbackMode(next, storage);
     },
-    onRecapDismiss: () => { recorder.reset(); cancelPostGame({ clearUi: false }); },
+    lang: currentLang,
+    getLang: () => currentLang,
+    onLangChange: (l) => {
+      if (disabled) return;
+      langTouched = true;
+      setLang(l, { redraw: true });
+      saveLang(l, storage);
+    },
+    onRecapDismiss: () => { lastFeedbackData = null; recorder.reset(); cancelPostGame({ clearUi: false }); },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
   });
   const flow = createPanelFlow({
     panel,
+    getLang: () => currentLang,
     instantExplain: explainMove,
     shouldUseAi: () => useAi && !feedbackMode && feedbackModeReady,
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
@@ -263,7 +365,7 @@ export function start(doc = document, opts = {}) {
     }
     if (live === liveShown) return;
     liveShown = live;
-    panel.setWarning(live ? LIVE_WARNING_TEXT : null);
+    panel.setWarning(live ? t('panel.liveWarning', {}, currentLang) : null);
   };
 
   // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
@@ -275,9 +377,9 @@ export function start(doc = document, opts = {}) {
     if (!v) return null;
     if (v.kind === 'opp') {
       const revealMove = hintLevelReady && hintLevel === 'full';
-      return { kind: 'opp', text: bannerText(v, { revealMove }) };
+      return { kind: 'opp', text: bannerText(v, { revealMove, lang: currentLang }) };
     }
-    return { kind: v.kind, text: v.text };
+    return { kind: v.kind, text: v.classification ? bannerText(v, { lang: currentLang }) : v.text };
   };
   const refreshBlunderBanner = () => {
     if (disabled) return;
@@ -333,7 +435,7 @@ export function start(doc = document, opts = {}) {
       return;
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
-    const fromSq = formatPieceHint(displayedSuggestion.fen, displayedSuggestion.move).from;
+    const fromSq = formatPieceHint(displayedSuggestion.fen, displayedSuggestion.move, { lang: currentLang }).from;
     const sig = `${displayedSuggestion.fen}|${fromSq || ''}|${flipped ? 'b' : 'w'}`;
     if (sig === lastPieceHintSig) return;
     lastPieceHintSig = sig;
@@ -358,13 +460,13 @@ export function start(doc = document, opts = {}) {
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
     const pvSig = Array.isArray(pv) ? pv.join(',') : '';
-    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}|${hintLevel}`;
+    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}|${hintLevel}|${currentLang}`;
     if (sig === lastMateSig) return;
     lastMateSig = sig;
-    const seq = buildMateSequence(fen, { mate, pv, best: move });
+    const seq = buildMateSequence(fen, { mate, pv, best: move }, { lang: currentLang });
     if (hintLevel === 'principle') {
       clearMateSequence(board);
-      const badgeOnly = seq || { mateIn: Math.floor(mate), summary: `Mate in ${Math.floor(mate)}`, steps: [], lineText: '' };
+      const badgeOnly = seq || { mateIn: Math.floor(mate), summary: t('mate.summary', { n: Math.floor(mate) }, currentLang), steps: [], lineText: '' };
       mateActive = true;
       panel.setMateSequence(badgeOnly, { hideLine: true });
       return;
@@ -388,10 +490,10 @@ export function start(doc = document, opts = {}) {
     }
     const { fen, move, pv } = displayedSuggestion;
     const flipped = orientation(state?.className || board.className || '') === 'b';
-    const sig = `${fen}|${moveUciStr(move)}|${flipped ? 'b' : 'w'}`;
+    const sig = `${fen}|${moveUciStr(move)}|${flipped ? 'b' : 'w'}|${currentLang}`;
     if (sig === lastPlannedSig) return;
     lastPlannedSig = sig;
-    const planned = detectPlantedThreats(fen, move, { max: 2, pv });
+    const planned = detectPlantedThreats(fen, move, { max: 2, pv, lang: currentLang });
     if (planned.length) {
       plannedActive = true;
       panel.setPlannedThreats(planned);
@@ -404,13 +506,14 @@ export function start(doc = document, opts = {}) {
   };
 
   suggestions = createSuggestionController({
+    lang: currentLang,
     render: (sel, res, fen) => {
       if (!board || !isLiveAssistAllowed() || !hintLevelReady) return;
       // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
       const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
-        ? applyMode('orthodox', res, fen) : null;
+        ? applyMode('orthodox', res, fen, { lang: currentLang }) : null;
       const cachedAnalysis = suggestions.getCached()?.res || res;
-      const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines) : null;
+      const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
       const isBook = !!(book && !book.outOfBook);
       if (take) sel = take;
       const move = isBook ? book.move : sel.move;
@@ -428,12 +531,13 @@ export function start(doc = document, opts = {}) {
         clearMateUi();
         clearPlannedUi();
         syncPieceHint();
-        const pieceHint = formatPieceHint(fen, move);
+        const pieceHint = formatPieceHint(fen, move, { lang: currentLang });
         flow.show(move, res, fen, {
           heading: pieceHint.heading,
           hideBody: true,
           hideBadge: true,
           skipAi: true,
+          lang: currentLang,
         });
         return;
       }
@@ -446,13 +550,14 @@ export function start(doc = document, opts = {}) {
           flow.show(book.move, res, fen, {
             source: 'book',
             san: book.san,
-            badge: `Book · ${book.openingLabel}`,
+            badge: t('book.badge', { name: book.openingLabel }, currentLang),
             text: book.note,
-            heading: 'Hint · Idea',
-            formatText: (t) => formatPrincipleHint(t, { fen, move: book.move }),
+            heading: t('hint.ideaHeading', {}, currentLang),
+            lang: currentLang,
+            formatText: (txt) => formatPrincipleHint(txt, { fen, move: book.move, lang: currentLang }),
           });
         } else {
-          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}`;
+          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
           const cachedAi = getCachedAi(moveKey);
           flow.show(
             sel.move,
@@ -462,8 +567,9 @@ export function start(doc = document, opts = {}) {
               mode: sel.effectiveMode,
               idea: sel.idea,
               note: sel.note,
-              heading: 'Hint · Idea',
-              formatText: (t) => formatPrincipleHint(t, { fen, move: sel.move }),
+              heading: t('hint.ideaHeading', {}, currentLang),
+              lang: currentLang,
+              formatText: (txt) => formatPrincipleHint(txt, { fen, move: sel.move, lang: currentLang }),
               cachedResult: cachedAi?.status === 'done' ? cachedAi.result : undefined,
               explainOverride: cachedAi?.status === 'pending' ? (() => cachedAi.promise) : undefined,
               onExplainStart: (p) => cachePendingAi(moveKey, p),
@@ -481,8 +587,9 @@ export function start(doc = document, opts = {}) {
         flow.show(book.move, res, fen, {
           source: 'book',
           san: book.san,
-          badge: `Book · ${book.openingLabel}`,
+          badge: t('book.badge', { name: book.openingLabel }, currentLang),
           text: book.note,
+          lang: currentLang,
         });
         syncMateSequence();
         syncPlannedThreats();
@@ -490,7 +597,7 @@ export function start(doc = document, opts = {}) {
       }
 
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
-      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}`;
+      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
       const cachedAi = getCachedAi(moveKey);
       flow.show(
         sel.move,
@@ -500,6 +607,7 @@ export function start(doc = document, opts = {}) {
           mode: sel.effectiveMode,
           idea: sel.idea,
           note: sel.note,
+          lang: currentLang,
           cachedResult: cachedAi?.status === 'done' ? cachedAi.result : undefined,
           explainOverride: cachedAi?.status === 'pending' ? (() => cachedAi.promise) : undefined,
           onExplainStart: (p) => cachePendingAi(moveKey, p),
@@ -535,10 +643,10 @@ export function start(doc = document, opts = {}) {
     }
     const flipped = orientation(state.className || '') === 'b';
     const lastOppMove = inferLastOppTo(state.fen, state.moves);
-    const sig = `${state.fen}|${flipped ? 'b' : 'w'}|${lastOppMove?.to || ''}`;
+    const sig = `${state.fen}|${flipped ? 'b' : 'w'}|${lastOppMove?.to || ''}|${currentLang}`;
     if (sig === lastThreatSig) return;
     lastThreatSig = sig;
-    const threats = detectOpponentThreats(state.fen, { max: 2, lastOppMove });
+    const threats = detectOpponentThreats(state.fen, { max: 2, lastOppMove, lang: currentLang });
     if (threats.length) {
       threatsActive = true;
       panel.setThreats(threats);
@@ -554,6 +662,7 @@ export function start(doc = document, opts = {}) {
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
+  try { loadLang(storage).then((l) => { if (l && !disabled && !langTouched) setLang(l, { redraw: true }); }).catch(() => {}); } catch { /* storage unavailable */ }
   Promise.resolve(safe(() => loadHintLevel(storage))).then((lvl) => {
     const wasReady = hintLevelReady;
     const prev = hintLevel;
@@ -563,7 +672,7 @@ export function start(doc = document, opts = {}) {
     if (!wasReady || hintLevel !== prev) refreshBlunderBanner();
     if (isLiveAssistAllowed() && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
       suggestions?.redraw();
-      if (suggestions.hasResult) panel.setBarVisible(true, '');
+      if (suggestions.hasResult) updateBar(true, computeBarStatus());
     }
   }).catch(() => {
     const wasReady = hintLevelReady;
@@ -571,13 +680,14 @@ export function start(doc = document, opts = {}) {
     if (!disabled && !wasReady) refreshBlunderBanner();
     if (!disabled && isLiveAssistAllowed() && (!lastState || lastState.userTurn) && !wasReady) {
       suggestions?.redraw();
-      if (suggestions.hasResult) panel.setBarVisible(true, '');
+      if (suggestions.hasResult) updateBar(true, computeBarStatus());
     }
   });
   try { getSettings(storage).then((s) => { if (s && !disabled) useAi = Boolean(s.useAi); }).catch(() => {}); } catch { /* storage unavailable */ }
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
+    if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
     if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
     if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
     if (ch?.[HINT_LEVEL_KEY]) safe(() => {
@@ -747,7 +857,7 @@ export function start(doc = document, opts = {}) {
       clearLiveAssistForSelfPlay();
       if (board) {
         try {
-          panel.setBarVisible(true, active ? 'Self-play · Recording' : 'Self-play · Ready');
+          updateBar(true, computeBarStatus());
           panel.reposition();
         } catch { /* ignore */ }
       }
@@ -772,14 +882,11 @@ export function start(doc = document, opts = {}) {
       syncPieceHint(lastState);
       syncMateSequence(lastState);
       syncPlannedThreats(lastState);
-      const status = lastState && !lastState.userTurn
-        ? 'Waiting for opponent…'
-        : (suggestions.hasResult && hintLevelReady ? '' : 'Ready');
-      try { panel.setBarVisible(true, status); panel.reposition(); } catch { /* ignore */ }
+      try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (changed && board) {
       try {
         panel.setOpeningVisible(true);
-        panel.setBarVisible(true, 'Ready');
+        updateBar(true, computeBarStatus());
         panel.reposition();
       } catch { /* ignore */ }
     }
@@ -805,18 +912,25 @@ export function start(doc = document, opts = {}) {
     }
     const myPost = ++postGameEpoch;
     postGameActive = true;
+    lastFeedbackData = { loading: true, completed: 0, total: 0, history: null, llmByLang: {} };
     deactivate({ keepBar: !!board, keepRecap: true });
     if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) {
       if (myPost === postGameEpoch) postGameActive = false;
       return;
     }
     try {
-      panel.setRecap({ loading: true, title: 'POST-GAME FEEDBACK', progressText: 'Analyzing game…' });
+      panel.setRecap({
+        loading: true,
+        title: t('recap.feedbackTitle', {}, currentLang),
+        progressText: t('recap.analyzing', {}, currentLang),
+      });
     } catch { /* ignore */ }
 
     Promise.resolve().then(async () => {
       try {
+        const startLang = currentLang;
         const recap = await analyzeCompletedGame(moves, orient, {
+          lang: startLang,
           analyze: (fen, o) => {
             if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) {
               return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
@@ -825,35 +939,58 @@ export function start(doc = document, opts = {}) {
           },
           onProgress: ({ completed, total }) => {
             if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) return;
+            if (lastFeedbackData) {
+              lastFeedbackData.completed = completed;
+              lastFeedbackData.total = total;
+            }
             try {
               panel.setRecap({
                 loading: true,
-                title: 'POST-GAME FEEDBACK',
-                progressText: total > 0 ? `Analyzing game… (${completed}/${total})` : 'Analyzing game…',
+                title: t('recap.feedbackTitle', {}, currentLang),
+                progressText: total > 0
+                  ? t('recap.analyzingProgress', { completed, total }, currentLang)
+                  : t('recap.analyzing', {}, currentLang),
               });
             } catch { /* ignore */ }
+          },
+          onHistory: (history) => {
+            if (lastFeedbackData) lastFeedbackData.history = history;
           },
           isCancelled: () => disabled || !feedbackMode || !board || myPost !== postGameEpoch,
         });
         if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) return;
         if (!recap) {
+          lastFeedbackData = null;
           panel.setRecap(null);
           return;
         }
-        const card = { ...recap, title: 'POST-GAME FEEDBACK' };
+        if (lastFeedbackData) lastFeedbackData.loading = false;
+        const renderedRecap = currentLang !== startLang && lastFeedbackData?.history
+          ? (buildRecap(lastFeedbackData.history, { lang: currentLang }) || recap)
+          : recap;
+        const renderedTakeaway = currentLang !== startLang
+          ? buildEngineTakeaway(renderedRecap, { lang: currentLang })
+          : renderedRecap.takeaway;
+        const card = { ...renderedRecap, takeaway: renderedTakeaway, title: t('recap.feedbackTitle', {}, currentLang) };
         panel.setRecap(card);
         if (useAi && feedbackMode && myPost === postGameEpoch) {
-          const aiRes = await requestPostGameCoaching(recap, {
+          const reqLang = currentLang;
+          const aiRes = await requestPostGameCoaching(renderedRecap, {
             sendMessage: send,
             fallback: buildEngineTakeaway,
+            lang: reqLang,
           });
           if (disabled || !feedbackMode || !board || myPost !== postGameEpoch || !panel.getRecap?.()) return;
           if (aiRes && aiRes.source === 'llm' && aiRes.text) {
-            panel.setRecap({ ...card, takeaway: aiRes.text, takeawaySource: 'llm' });
+            if (lastFeedbackData) lastFeedbackData.llmByLang[reqLang] = aiRes.text;
+            if (currentLang === reqLang) {
+              panel.setRecap({ ...card, takeaway: aiRes.text, takeawaySource: 'llm' });
+            }
           }
         }
       } catch {
         if (!disabled && myPost === postGameEpoch) {
+          lastFeedbackData = null;
           try { panel.setRecap(null); } catch { /* ignore */ }
         }
       } finally {
@@ -878,7 +1015,10 @@ export function start(doc = document, opts = {}) {
     clearPieceHintUi();
     clearMateUi();
     clearPlannedUi();
-    if (!keepRecap) recorder.reset();
+    if (!keepRecap) {
+      lastFeedbackData = null;
+      recorder.reset();
+    }
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
@@ -895,11 +1035,11 @@ export function start(doc = document, opts = {}) {
     if (keepBar && !disabled && board) {
       try {
         panel.setOpeningVisible(!feedbackMode);
-        panel.setBarVisible(true, feedbackMode ? 'Self-play · Ready' : 'Ready');
+        updateBar(true, computeBarStatus());
         panel.reposition();
       } catch { /* ignore */ }
     } else {
-      try { panel.setBarVisible(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
+      try { updateBar(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
     }
     if (board) {
       try { removeArrow(board); } catch { /* ignore */ }
@@ -932,7 +1072,7 @@ export function start(doc = document, opts = {}) {
       n.setAttribute('role', 'status');
       Object.assign(n.style, { position: 'fixed', bottom: '12px', right: '12px', zIndex: '2147483002', maxWidth: '320px', padding: '8px 12px', borderRadius: '6px',
         background: 'rgba(30,29,27,0.96)', color: '#f4f4f4', font: '12px/1.4 system-ui, sans-serif', border: '1px solid #ffd479', pointerEvents: 'none' });
-      n.textContent = `ChessMate paused on this tab: it was slowing the page down (${why}). Reload the page to try again.`;
+      n.textContent = t('notice.paused', { why }, currentLang);
       (doc.body || doc.documentElement).appendChild(n);
     } catch { /* notice is best-effort */ }
   }
@@ -961,6 +1101,7 @@ export function start(doc = document, opts = {}) {
       mateActive = false;
       lastPieceHintSig = null;
       pieceHintActive = false;
+      lastFeedbackData = null;
       aiCache.clear();
       recorder.reset();
       recordedMoves = [];
@@ -1014,7 +1155,7 @@ export function start(doc = document, opts = {}) {
           let nextRecap = null;
           let keepRecap = false;
           if (active && isGameOver && !disabled && board) {
-            nextRecap = buildRecap(recorder.snapshot());
+            nextRecap = buildRecap(recorder.snapshot(), { lang: currentLang });
             keepRecap = !!nextRecap;
           } else if (!active && isGameOver && !disabled && board && panel.getRecap?.()) {
             keepRecap = true;
@@ -1040,7 +1181,7 @@ export function start(doc = document, opts = {}) {
             recordedOrient = orientation(lastState.className || '');
           }
           clearLiveAssistForSelfPlay();
-          panel.setBarVisible(true, feedbackMode ? 'Self-play · Recording' : 'Ready');
+          updateBar(true, computeBarStatus());
           panel.reposition();
           return;
         }
@@ -1055,10 +1196,7 @@ export function start(doc = document, opts = {}) {
         syncPieceHint(lastState);
         syncMateSequence(lastState);
         syncPlannedThreats(lastState);
-        const status = lastState && !lastState.userTurn
-          ? 'Waiting for opponent…'
-          : (suggestions.hasResult && hintLevelReady ? '' : 'Ready');
-        panel.setBarVisible(true, status);
+        updateBar(true, computeBarStatus());
         panel.reposition();
       });
     },

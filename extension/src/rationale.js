@@ -4,6 +4,7 @@
 import { moveFacts } from './san.js';
 import { MAX_CHARS, MAX_WORDS, IDEAS, sanitize, explainMove, getIdea, normEval, moveStr, splitSentences, LIST_ITEM_GLOBAL_RE, LIST_ITEM_START_RE } from './explainer.js';
 import { buildEngineTakeaway } from './feedback.js';
+import { normalizeLang } from './i18n.js';
 
 export { MAX_CHARS, MAX_WORDS, sanitize };
 export const fallbackText = explainMove;
@@ -121,6 +122,7 @@ const VIBE_PROMPTS = {
 
 export function buildPrompt(input) {
   const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
+  const lang = normalizeLang(input?.lang);
   const bestMove = moveStr(best);
   const e = normEval({ eval: ev, evalCp, mate });
   const f = moveFacts(fen, best);
@@ -135,16 +137,20 @@ export function buildPrompt(input) {
     'Do not just restate the move or evaluation number. ' +
     'Do NOT mention, list or recommend any other move or candidate, and do not write move sequences. ' +
     'Plain text only: no markdown, no lists, no headings, no preamble.';
+  const langInstruction = lang === 'ko'
+    ? '\nLanguage: Reply in concise, natural Korean (한국어로 간결하게 한 문장으로 답하세요). Keep chess notation (SAN, e.g., Nf3, O-O, e5) intact.'
+    : '';
   const system =
     'You are a concise chess coach teaching a beginner. ' + vp.intro +
     guardrails + '\n' +
     'Examples (match this direct tone):\n' +
-    vp.examples.join('\n');
+    vp.examples.join('\n') + langInstruction;
   const user = `Position (FEN): ${fen}\nRecommended move: ${label}${f ? ` (UCI ${f.uci})` : ''}\n` +
     (f ? `Facts: ${factsText(f)}\n` : '') +
     `Engine evaluation: ${evalText(e)}\n` + (line ? `Engine's expected continuation (UCI, for your understanding only, do not quote): ${line}\n` : '') +
     vp.styleLine(idea) +
-    vp.ask(label);
+    vp.ask(label) +
+    (lang === 'ko' ? '\n한국어로 간결하게 한 문장으로 답하세요. 체스 기보(SAN)는 원문 그대로 유지하세요.' : '');
   return { system, user };
 }
 
@@ -246,8 +252,9 @@ export function sanitizePostGame(text, maxWords = MAX_POSTGAME_WORDS, maxChars =
 /**
  * Compact prompt for post-game feedback. Sends ONLY Stockfish's numeric summary and top <=3 moments (never raw PGNs).
  */
-export function buildPostGamePrompt(recap = {}) {
+export function buildPostGamePrompt(recap = {}, opts = {}) {
   const r = recap && typeof recap === 'object' ? recap : {};
+  const lang = normalizeLang(opts?.lang ?? r.lang);
   const accuracy = Number.isFinite(r.accuracy) ? `${Math.round(r.accuracy * 10) / 10}%` : 'unknown';
   const est = Number.isFinite(r.estimatedRating) ? `~${Math.round(r.estimatedRating)}` : 'unknown';
   const moveCount = Number.isFinite(r.moveCount) ? Math.max(0, Math.floor(r.moveCount)) : 0;
@@ -264,11 +271,16 @@ export function buildPostGamePrompt(recap = {}) {
         })
     : [];
 
+  const langInstruction = lang === 'ko'
+    ? '\nLanguage: Reply in concise, natural Korean (한국어로 간결하게 한 문장으로 답하세요, 최대 2문장). Keep chess notation (SAN) intact.'
+    : '';
+
   const system =
     'You are a concise chess coach giving post-game feedback. ' +
     'Write 1-2 concise, actionable coaching sentences (strictly <= ' + MAX_POSTGAME_WORDS + ' words total) grounded ONLY in the Stockfish summary below. ' +
     'Focus on the highest-leverage practical habit or lesson for the player\'s next game. ' +
-    'Plain text only: no markdown, no bullet lists, no headings, no preamble, no invented stats or extra moves.';
+    'Plain text only: no markdown, no bullet lists, no headings, no preamble, no invented stats or extra moves.' +
+    langInstruction;
 
   const user =
     `Stockfish summary:\n` +
@@ -277,7 +289,8 @@ export function buildPostGamePrompt(recap = {}) {
     `User moves analyzed: ${moveCount}\n` +
     `Blunders: ${blunders}, Mistakes: ${mistakes}\n` +
     (moments.length ? `Top moments:\n${moments.join('\n')}\n` : 'Top moments: Clean game with no major errors.\n') +
-    `In 1-2 concise actionable coaching sentences (<= ${MAX_POSTGAME_WORDS} words, plain text), what should the player focus on next game?`;
+    `In 1-2 concise actionable coaching sentences (<= ${MAX_POSTGAME_WORDS} words, plain text), what should the player focus on next game?` +
+    (lang === 'ko' ? '\n한국어로 간결하게 한 문장으로 답하세요(최대 2문장). 체스 기보(SAN)는 원문 그대로 유지하세요.' : '');
 
   return { system, user };
 }
@@ -330,8 +343,9 @@ async function callProviderPrompt(settings, promptFn, fetchImpl, sanitizeFn) {
  * Optional hybrid post-game coaching takeaway. Falls back cleanly to buildEngineTakeaway(recap)
  * when useAi is false, no key is configured, or on HTTP/network/timeout error. Never leaks API keys.
  */
-export async function explainPostGame(recap, settings, fetchImpl = globalThis.fetch?.bind(globalThis)) {
-  const engineText = buildEngineTakeaway(recap);
+export async function explainPostGame(recap, settings, fetchImpl = globalThis.fetch?.bind(globalThis), opts = {}) {
+  const lang = normalizeLang(opts?.lang ?? recap?.lang);
+  const engineText = buildEngineTakeaway(recap, { lang });
   let resolved = settings;
   if (!resolved) {
     try { resolved = await getSettings(); } catch { return { text: engineText, source: 'fallback', reason: 'settings unavailable' }; }
@@ -347,7 +361,7 @@ export async function explainPostGame(recap, settings, fetchImpl = globalThis.fe
   if (!resolved.apiKey || !String(resolved.apiKey).trim()) return { text: engineText, source: 'fallback', reason: 'no key' };
   if (!fetchImpl) return { text: engineText, source: 'fallback', reason: 'fetch unavailable' };
 
-  const res = await callProviderPrompt(resolved, () => buildPostGamePrompt(recap), fetchImpl, sanitizePostGame);
+  const res = await callProviderPrompt(resolved, () => buildPostGamePrompt(recap, { lang }), fetchImpl, sanitizePostGame);
   if (res.ok) return { text: res.text, source: 'llm' };
   return { text: engineText, source: 'fallback', reason: res.reason };
 }
@@ -367,10 +381,11 @@ export function createRationaleService({ getSettings: gs = getSettings, fetchImp
     return fb(res.reason);
   }
 
-  async function explainPostGameWithService(recap) {
+  async function explainPostGameWithService(recap, opts = {}) {
+    const lang = normalizeLang(opts?.lang ?? recap?.lang);
     let settings;
-    try { settings = await gs(); } catch { return { text: buildEngineTakeaway(recap), source: 'fallback', reason: 'settings unavailable' }; }
-    return explainPostGame(recap, settings, fetchImpl);
+    try { settings = await gs(); } catch { return { text: buildEngineTakeaway(recap, { lang }), source: 'fallback', reason: 'settings unavailable' }; }
+    return explainPostGame(recap, settings, fetchImpl, { lang });
   }
 
   return { explain, explainPostGame: explainPostGameWithService };

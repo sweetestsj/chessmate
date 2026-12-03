@@ -2,6 +2,7 @@
 import { moveFacts } from './san.js';
 import { prefersReducedMotion } from './overlay.js';
 import { explainMove } from './explainer.js';
+import { normalizeLang, DEFAULT_LANG, t } from './i18n.js';
 
 const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
@@ -182,12 +183,13 @@ function findAvoidRects(doc) {
   return out;
 }
 
-export function reasonLine(source, reason) {
-  if (source === 'book') return { text: 'Source: Opening Book', link: null };
-  if (source === 'llm') return { text: 'Source: AI', link: null };
-  if (source === 'engine' && !reason) return { text: 'Source: Engine', link: null };
-  if (!reason || reason === 'no key') return { text: 'Source: Engine · no API key · ', link: 'add an API key in options' };
-  return { text: `Source: Engine · AI error: ${String(reason).slice(0, 80)} · `, link: 'check options' };
+export function reasonLine(source, reason, lang = DEFAULT_LANG) {
+  const l = normalizeLang(lang);
+  if (source === 'book') return { text: t('source.book', {}, l), link: null };
+  if (source === 'llm') return { text: t('source.llm', {}, l), link: null };
+  if (source === 'engine' && !reason) return { text: t('source.engine', {}, l), link: null };
+  if (!reason || reason === 'no key') return { text: t('source.noKeyPrefix', {}, l), link: t('source.noKeyLink', {}, l) };
+  return { text: t('source.aiErrorPrefix', { reason: String(reason).slice(0, 80) }, l), link: t('source.checkOptionsLink', {}, l) };
 }
 
 // Idempotent DOM writes (issue #20): setAttribute()/textContent= always queue a MutationRecord, even with an identical
@@ -204,20 +206,28 @@ export function createPanel({
   modes = [],
   getMode = () => null,
   onModeChange = () => {},
+  getModes = undefined,
   openings = [],
   getOpening = () => 'any',
   onOpeningChange = () => {},
+  getOpenings = undefined,
   hintLevels = [],
   getHintLevel = () => 'full',
   onHintLevelChange = () => {},
+  getHintLevels = undefined,
   getFeedbackMode = undefined,
   onFeedbackModeChange = undefined,
   feedbackToggle = undefined,
+  lang = DEFAULT_LANG,
+  getLang = undefined,
+  onLangChange = undefined,
   onRecapDismiss = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true;
+  let openingGroups = [], openingOpts = [];
+  let activeLang = normalizeLang(typeof getLang === 'function' ? getLang() : lang);
   let feedbackControlShown = typeof feedbackToggle === 'boolean'
     ? feedbackToggle
     : Boolean(typeof onFeedbackModeChange === 'function' || typeof getFeedbackMode === 'function');
@@ -225,9 +235,33 @@ export function createPanel({
   const sticky = () => !!(bannerSpec || warningText || threatList.length || recapSpec);
   const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
   const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
-  const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
-  const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
-  const hintLabelById = (id) => hintLevels.find((h) => h.id === id)?.label || '';
+  const modeLabelById = (id) => {
+    const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
+    const hit = dyn?.find((m) => m.id === id) || modes.find((m) => m.id === id);
+    if (!hit) return '';
+    if (dyn) return hit.label;
+    if (activeLang === 'en') return hit.label;
+    const tr = t(`mode.${id}.label`, {}, activeLang);
+    return tr !== `mode.${id}.label` ? tr : hit.label;
+  };
+  const openingLabelById = (id) => {
+    const dyn = typeof getOpenings === 'function' ? getOpenings(activeLang) : null;
+    const hit = dyn?.find((o) => o.id === id) || openings.find((o) => o.id === id);
+    if (!hit) return '';
+    if (dyn) return hit.label;
+    if (activeLang === 'en') return hit.label;
+    const tr = t(`opening.${id}.label`, {}, activeLang);
+    return tr !== `opening.${id}.label` ? tr : hit.label;
+  };
+  const hintLabelById = (id) => {
+    const dyn = typeof getHintLevels === 'function' ? getHintLevels(activeLang) : null;
+    const hit = dyn?.find((h) => h.id === id) || hintLevels.find((h) => h.id === id);
+    if (!hit) return '';
+    if (dyn) return hit.label;
+    if (activeLang === 'en') return hit.label;
+    const tr = t(`hint.${id}.label`, {}, activeLang);
+    return tr !== `hint.${id}.label` ? tr : hit.label;
+  };
 
   function build() {
     root = doc.createElement('div');
@@ -241,16 +275,41 @@ export function createPanel({
     const add = (parent, tag, css) => { const e = doc.createElement(tag); Object.assign(e.style, css || {}); parent.appendChild(e); return e; };
     const head = add(root, 'div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' });
     els = { head };
-    const titleWrap = add(head, 'div', { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0' });
+    const titleWrap = add(head, 'div', { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1', order: '0' });
     els.titleWrap = titleWrap;
     els.title = add(titleWrap, 'div', { fontWeight: '700', fontSize: '12px', letterSpacing: '0.04em', textTransform: 'uppercase', color: '#81b64c', whiteSpace: 'nowrap' });
     els.status = add(titleWrap, 'span', { fontSize: '11px', fontWeight: '500', color: 'rgba(244,244,244,0.65)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'none' });
     els.status.setAttribute('data-chessmate-status', '');
     els.toggle = add(head, 'div', { pointerEvents: 'auto', cursor: 'pointer', width: '22px', height: '22px', flexShrink: '0', lineHeight: '20px', textAlign: 'center',
-      borderRadius: '4px', background: 'rgba(255,255,255,0.1)', userSelect: 'none', fontSize: '16px' });
+      borderRadius: '4px', background: 'rgba(255,255,255,0.1)', userSelect: 'none', fontSize: '16px', order: '2' });
     els.title.textContent = 'ChessMate';
     els.toggle.setAttribute('role', 'button');
     els.toggle.addEventListener('click', (e) => { e.preventDefault?.(); e.stopPropagation?.(); setCollapsed(!collapsed); });
+
+    // Compact EN | 한국어 pill toggle placed next to collapse button via CSS order (head.children[2], 0px vertical overhead)
+    els.langBtn = add(head, 'button', {
+      order: '1', pointerEvents: 'auto', cursor: 'pointer', flexShrink: '0', height: '22px',
+      display: 'inline-flex', alignItems: 'center', gap: '2px', padding: '0 6px',
+      borderRadius: '4px', background: 'rgba(255,255,255,0.08)', color: '#f4f4f4',
+      border: '1px solid rgba(255,255,255,0.16)', fontSize: '10px', fontWeight: '700',
+      lineHeight: '20px', whiteSpace: 'nowrap', userSelect: 'none', boxSizing: 'border-box',
+    });
+    els.langBtn.setAttribute('type', 'button');
+    els.langBtn.setAttribute('data-chessmate-lang-toggle', '');
+    els.langEnSpan = add(els.langBtn, 'span', {});
+    els.langEnSpan.textContent = 'EN';
+    els.langSepSpan = add(els.langBtn, 'span', { opacity: '0.45' });
+    els.langSepSpan.textContent = ' | ';
+    els.langKoSpan = add(els.langBtn, 'span', {});
+    els.langKoSpan.textContent = '한국어';
+    const toggleLang = (e) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      const next = activeLang === 'ko' ? 'en' : 'ko';
+      setLang(next);
+      try { onLangChange?.(next); } catch { /* ignore */ }
+    };
+    els.langBtn.addEventListener('click', toggleLang);
 
     els.move = add(root, 'div', { display: 'none', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: '4px 0 2px' });
     els.move.setAttribute('data-chessmate-move', '');
@@ -265,7 +324,7 @@ export function createPanel({
     els.body = add(root, 'div', {});
     els.body.setAttribute('data-chessmate-body', '');
     els.whyLabel = add(els.body, 'div', { fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7' });
-    els.whyLabel.textContent = 'Why';
+    els.whyLabel.textContent = t('panel.why', {}, activeLang);
     els.text = add(els.body, 'div', { color: '#ffffff' });
     els.note = add(els.body, 'div', { marginTop: '4px', fontSize: '11px', fontStyle: 'italic', color: '#ffd479' });
     els.hint = add(els.body, 'div', { marginTop: '6px', fontSize: '11px', opacity: '0.75' });
@@ -277,7 +336,7 @@ export function createPanel({
     // compact segmented Vibe selector: outside the collapsible body (index 3)
     els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto', margin: '6px 0 0' });
     els.modes.setAttribute('role', 'radiogroup');
-    els.modes.setAttribute('aria-label', 'Suggestion vibe');
+    els.modes.setAttribute('aria-label', t('controls.vibeAria', {}, activeLang));
     els.modeBtns = {};
     for (const m of modes) {
       const b = add(els.modes, 'div', {
@@ -305,27 +364,31 @@ export function createPanel({
     els.openingLabel = add(els.openingRow, 'span', {
       fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
     });
-    els.openingLabel.textContent = 'Opening';
+    els.openingLabel.textContent = t('controls.openingLabel', {}, activeLang);
     els.openingSelect = add(els.openingRow, 'select', {
       flex: '1', minWidth: '0', pointerEvents: 'auto', cursor: 'pointer',
       background: '#2a2926', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.18)',
       borderRadius: '4px', padding: '3px 6px', fontSize: '11px', fontWeight: '600',
     });
     els.openingSelect.setAttribute('data-chessmate-opening', '');
-    els.openingSelect.setAttribute('aria-label', 'Opening pattern');
+    els.openingSelect.setAttribute('aria-label', t('controls.openingAria', {}, activeLang));
     const groups = new Map();
+    openingGroups = [];
+    openingOpts = [];
     for (const o of openings) {
       const opt = doc.createElement('option');
       opt.value = o.id;
       opt.setAttribute('value', o.id);
       opt.textContent = o.label;
       if (o.title) opt.setAttribute('title', o.title);
+      openingOpts.push({ opt, orig: o });
       if (o.group) {
         let grp = groups.get(o.group);
         if (!grp) {
           grp = doc.createElement('optgroup');
           grp.setAttribute('label', o.group);
           groups.set(o.group, grp);
+          openingGroups.push({ grp, side: o.side, origGroup: o.group });
           els.openingSelect.appendChild(grp);
         }
         grp.appendChild(opt);
@@ -347,13 +410,13 @@ export function createPanel({
     els.hintRowLabel = add(els.hintRow, 'span', {
       fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
     });
-    els.hintRowLabel.textContent = 'Hint';
+    els.hintRowLabel.textContent = t('controls.hintLabel', {}, activeLang);
     els.hintGroup = add(els.hintRow, 'div', {
       flex: '1', minWidth: '0', display: 'flex', gap: '4px', pointerEvents: 'auto',
     });
     if (hintLevels.length) {
       els.hintGroup.setAttribute('role', 'radiogroup');
-      els.hintGroup.setAttribute('aria-label', 'Hint level');
+      els.hintGroup.setAttribute('aria-label', t('controls.hintAria', {}, activeLang));
     }
     els.hintGroup.setAttribute('data-chessmate-hint-levels', '');
     els.hintBtns = {};
@@ -390,13 +453,13 @@ export function createPanel({
     els.feedbackBtn.setAttribute('tabindex', '0');
     els.feedbackBtn.setAttribute('aria-checked', 'false');
     els.feedbackBtn.setAttribute('data-chessmate-feedback-toggle', '');
-    els.feedbackBtn.setAttribute('title', 'I\'ll play myself (Feedback Mode): zero live help during the game, post-game review & perceived rating after');
+    els.feedbackBtn.setAttribute('title', t('controls.selfPlayTitle', {}, activeLang));
     els.feedbackBtnLabel = add(els.feedbackBtn, 'span', { whiteSpace: 'nowrap' });
-    els.feedbackBtnLabel.textContent = 'I\'ll play myself';
+    els.feedbackBtnLabel.textContent = t('controls.selfPlayLabel', {}, activeLang);
     els.feedbackBtnState = add(els.feedbackBtn, 'span', {
       fontSize: '10px', fontWeight: '700', opacity: '0.85', whiteSpace: 'nowrap',
     });
-    els.feedbackBtnState.textContent = 'Off';
+    els.feedbackBtnState.textContent = t('controls.selfPlayOff', {}, activeLang);
     const toggleFeedback = (e) => {
       e?.preventDefault?.();
       e?.stopPropagation?.();
@@ -421,7 +484,7 @@ export function createPanel({
     applyMate();
     applyPlanned();
     applyRecap();
-    applyCollapsed();
+    applyLang();
     (doc.body || doc.documentElement).appendChild(root);
   }
 
@@ -472,7 +535,9 @@ export function createPanel({
     setStyleIfChanged(els.feedbackBtn, 'background', on ? 'rgba(129,182,76,0.22)' : 'rgba(255,255,255,0.06)');
     setStyleIfChanged(els.feedbackBtn, 'color', on ? '#dcfce7' : '#f4f4f4');
     setStyleIfChanged(els.feedbackBtn, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
-    if (els.feedbackBtnState) setTextIfChanged(els.feedbackBtnState, on ? 'Self-play ON' : 'Off');
+    if (els.feedbackBtnState) {
+      setTextIfChanged(els.feedbackBtnState, on ? t('controls.selfPlayOn', {}, activeLang) : t('controls.selfPlayOff', {}, activeLang));
+    }
   }
 
   function applyCollapsed() {
@@ -496,7 +561,8 @@ export function createPanel({
       let statusTxt = barStatus;
       if (collapsed) {
         if (activeFeedbackMode) {
-          statusTxt = barStatus && /self-play/i.test(barStatus) ? barStatus : [barStatus, 'Self-play'].filter(Boolean).join(' · ');
+          const spTag = t('panel.selfPlayTag', {}, activeLang);
+          statusTxt = barStatus && /self-play|혼자 두기/i.test(barStatus) ? barStatus : [barStatus, spTag].filter(Boolean).join(' · ');
         } else {
           const modeLbl = modes.length ? modeLabelById(activeMode ?? getMode()) : '';
           const curOp = activeOpening ?? getOpening();
@@ -518,12 +584,12 @@ export function createPanel({
     }
     setTextIfChanged(els.toggle, collapsed ? '+' : '–');
     setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
-    setAttrIfChanged(els.toggle, 'aria-label', collapsed ? 'Expand ChessMate panel' : 'Collapse ChessMate panel');
+    setAttrIfChanged(els.toggle, 'aria-label', collapsed ? t('panel.expandAria', {}, activeLang) : t('panel.collapseAria', {}, activeLang));
   }
   // Blunder banner. User blunder: red/orange + warning icon (shakes); opponent blunder: green/gold + target icon (glows).
   const BANNERS = {
-    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', role: 'alert', label: 'Your blunder' },
-    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
+    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', role: 'alert', labelKey: 'banner.userLabel' },
+    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', labelKey: 'banner.oppLabel' },
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
   // while the banner, warning, threat, mate, planned, or recap callout is shown the panel is a flex column and CSS `order` orders them cleanly.
@@ -559,7 +625,7 @@ export function createPanel({
     setStyleIfChanged(els.banner, 'background', b.bg);
     setStyleIfChanged(els.banner, 'border', `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`);
     setAttrIfChanged(els.banner, 'role', b.role);
-    setAttrIfChanged(els.banner, 'aria-label', b.label);
+    setAttrIfChanged(els.banner, 'aria-label', t(b.labelKey, {}, activeLang));
     setAttrIfChanged(els.banner, 'data-chessmate-banner', bannerSpec.kind);
     const key = `${bannerSpec.kind}|${bannerSpec.text}`;
     if (key === animKey) return; // same banner re-applied: do not restart the animation
@@ -647,19 +713,19 @@ export function createPanel({
       return;
     }
     const primary = threatList[0];
-    const extra = threatList.length > 1 ? ` (+${threatList.length - 1} more)` : '';
-    setTextIfChanged(els.threatBadge, 'THREAT');
+    const extra = threatList.length > 1 ? t('threat.more', { n: threatList.length - 1 }, activeLang) : '';
+    setTextIfChanged(els.threatBadge, t('threat.badge', {}, activeLang));
     setTextIfChanged(els.threatText, ` ${primary.text}${extra}`);
     setStyleIfChanged(els.threat, 'display', 'flex');
     setAttrIfChanged(els.threat, 'role', 'status');
-    setAttrIfChanged(els.threat, 'aria-label', 'Opponent threat');
+    setAttrIfChanged(els.threat, 'aria-label', t('threat.aria', {}, activeLang));
     setAttrIfChanged(els.threat, 'data-chessmate-threat', primary.kind || 'threat');
   }
 
   function setThreats(threats) {
     const next = normalizeThreatsInput(threats);
-    const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
-    const curSig = threatList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
+    const nextSig = next.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
+    const curSig = threatList.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
     if (nextSig === curSig && (!next.length ? (!root || root.style.display === (hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay())) : (root && root.style.display !== 'none'))) return;
     threatList = next;
     if (threatList.length && !root) build();
@@ -705,12 +771,12 @@ export function createPanel({
       return;
     }
     const primary = plannedList[0];
-    const extra = plannedList.length > 1 ? ` (+${plannedList.length - 1} more)` : '';
-    setTextIfChanged(els.plannedBadge, 'PLANTS');
+    const extra = plannedList.length > 1 ? t('threat.more', { n: plannedList.length - 1 }, activeLang) : '';
+    setTextIfChanged(els.plannedBadge, t('planted.badge', {}, activeLang));
     setTextIfChanged(els.plannedText, ` ${primary.text}${extra}`);
     setStyleIfChanged(els.planned, 'display', collapsed ? 'none' : 'flex');
     setAttrIfChanged(els.planned, 'role', 'status');
-    setAttrIfChanged(els.planned, 'aria-label', 'Planted threat');
+    setAttrIfChanged(els.planned, 'aria-label', t('planted.aria', {}, activeLang));
     setAttrIfChanged(els.planned, 'data-chessmate-planned', primary.kind || 'threat');
   }
 
@@ -755,7 +821,7 @@ export function createPanel({
       : [];
     const summary = typeof seq.summary === 'string' && seq.summary.trim()
       ? seq.summary.trim()
-      : `Mate in ${mateIn}`;
+      : t('mate.summary', { n: mateIn }, activeLang);
     const lineText = typeof seq.lineText === 'string' && seq.lineText.trim()
       ? seq.lineText.trim()
       : steps.map((s) => s.san).filter(Boolean).join(' ');
@@ -803,13 +869,14 @@ export function createPanel({
       setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
       return;
     }
-    setTextIfChanged(els.mateBadge, `MATE IN ${mateSeq.mateIn}`);
+    setTextIfChanged(els.mateBadge, t('mate.badge', { n: mateSeq.mateIn }, activeLang));
     const showLine = mateSeq.showLine && !!mateSeq.lineText;
     setTextIfChanged(els.mateText, showLine ? ` ${mateSeq.lineText}` : '');
     setStyleIfChanged(els.mateText, 'display', showLine ? 'inline' : 'none');
     setStyleIfChanged(els.mate, 'display', collapsed ? 'none' : 'flex');
     setAttrIfChanged(els.mate, 'role', 'status');
-    setAttrIfChanged(els.mate, 'aria-label', mateSeq.summary);
+    const isDefaultSummary = mateSeq.summary === `Mate in ${mateSeq.mateIn}` || mateSeq.summary === `${mateSeq.mateIn}수 메이트`;
+    setAttrIfChanged(els.mate, 'aria-label', isDefaultSummary ? t('mate.summary', { n: mateSeq.mateIn }, activeLang) : mateSeq.summary);
     setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
   }
 
@@ -985,7 +1052,7 @@ export function createPanel({
     if (!has) {
       setStyleIfChanged(els.recap, 'display', 'none');
       setAttrIfChanged(els.recap, 'data-chessmate-recap-loading', '');
-      setTextIfChanged(els.recapTitle, 'POST-GAME RECAP');
+      setTextIfChanged(els.recapTitle, t('recap.title', {}, activeLang));
       setTextIfChanged(els.recapStats, '');
       setStyleIfChanged(els.recapStats, 'display', 'none');
       setTextIfChanged(els.recapTakeaway, '');
@@ -1000,7 +1067,16 @@ export function createPanel({
       }
       return;
     }
-    setTextIfChanged(els.recapTitle, recapSpec.title || 'POST-GAME RECAP');
+    setAttrIfChanged(els.recap, 'aria-label', t('recap.aria', {}, activeLang));
+    if (els.recapDismiss) {
+      setAttrIfChanged(els.recapDismiss, 'aria-label', t('recap.dismissAria', {}, activeLang));
+      setAttrIfChanged(els.recapDismiss, 'title', t('recap.dismissTitle', {}, activeLang));
+    }
+    const defaultRecapTitle = recapSpec.loading ? t('recap.feedbackTitle', {}, activeLang) : t('recap.title', {}, activeLang);
+    const resolvedTitle = (recapSpec.loading && (recapSpec.title === 'POST-GAME FEEDBACK' || recapSpec.title === '경기 피드백'))
+      ? t('recap.feedbackTitle', {}, activeLang)
+      : (recapSpec.title || defaultRecapTitle);
+    setTextIfChanged(els.recapTitle, resolvedTitle);
     if (recapSpec.loading) {
       setAttrIfChanged(els.recap, 'data-chessmate-recap-loading', 'true');
       setTextIfChanged(els.recapStats, '');
@@ -1013,7 +1089,10 @@ export function createPanel({
         setTextIfChanged(r.text, '');
         setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
       }
-      setTextIfChanged(els.recapEmpty, recapSpec.progressText || 'Analyzing game…');
+      const progTxt = (!recapSpec.progressText || recapSpec.progressText === 'Analyzing game…')
+        ? t('recap.analyzing', {}, activeLang)
+        : recapSpec.progressText;
+      setTextIfChanged(els.recapEmpty, progTxt);
       setStyleIfChanged(els.recapEmpty, 'display', 'block');
       setStyleIfChanged(els.recap, 'display', collapsed ? 'none' : 'flex');
       return;
@@ -1042,7 +1121,7 @@ export function createPanel({
         continue;
       }
       const st = RECAP_BADGES[m.kind] || RECAP_BADGES.best;
-      setTextIfChanged(r.badge, st.label);
+      setTextIfChanged(r.badge, t(`recap.badge.${m.kind === 'blunder' || m.kind === 'missed' ? m.kind : 'best'}`, {}, activeLang));
       setStyleIfChanged(r.badge, 'background', st.bg);
       setStyleIfChanged(r.badge, 'color', st.color);
       setStyleIfChanged(r.badge, 'border', `1px solid ${st.border}`);
@@ -1051,7 +1130,7 @@ export function createPanel({
       setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', m.kind);
     }
     if (recapSpec.moments.length === 0 && !recapSpec.takeaway) {
-      setTextIfChanged(els.recapEmpty, 'Clean game — no major turning points.');
+      setTextIfChanged(els.recapEmpty, t('recap.cleanEmpty', {}, activeLang));
       setStyleIfChanged(els.recapEmpty, 'display', 'block');
     } else {
       setStyleIfChanged(els.recapEmpty, 'display', 'none');
@@ -1097,6 +1176,104 @@ export function createPanel({
     if (!root) return;
     applyCollapsed();
     if (root.style.display !== 'none') place();
+  }
+
+  function applyLang() {
+    if (!els) return;
+    const l = activeLang;
+    const ko = l === 'ko';
+    setTextIfChanged(els.title, t('panel.title', {}, l));
+    if (els.langBtn) {
+      setAttrIfChanged(els.langBtn, 'aria-label', t('panel.langAria', {}, l));
+      setAttrIfChanged(els.langBtn, 'title', t('panel.langTitle', {}, l));
+      setAttrIfChanged(els.langBtn, 'data-chessmate-lang', l);
+      if (els.langEnSpan) {
+        setStyleIfChanged(els.langEnSpan, 'color', ko ? '#f4f4f4' : '#a9df75');
+        setStyleIfChanged(els.langEnSpan, 'opacity', ko ? '0.55' : '1');
+      }
+      if (els.langKoSpan) {
+        setStyleIfChanged(els.langKoSpan, 'color', ko ? '#a9df75' : '#f4f4f4');
+        setStyleIfChanged(els.langKoSpan, 'opacity', ko ? '1' : '0.55');
+      }
+    }
+    setTextIfChanged(els.whyLabel, t('panel.why', {}, l));
+
+    if (els.modes && els.modeBtns) {
+      setAttrIfChanged(els.modes, 'aria-label', t('controls.vibeAria', {}, l));
+      const dynModes = typeof getModes === 'function' ? getModes(l) : null;
+      for (const m of modes) {
+        const b = els.modeBtns[m.id];
+        if (!b) continue;
+        const d = dynModes?.find((x) => x.id === m.id);
+        const lbl = d?.label ?? (ko ? t(`mode.${m.id}.label`, {}, l) : m.label);
+        const ttl = d?.title ?? (ko ? t(`mode.${m.id}.title`, {}, l) : m.title);
+        setTextIfChanged(b, lbl && lbl !== `mode.${m.id}.label` ? lbl : m.label);
+        if (ttl && ttl !== `mode.${m.id}.title`) setAttrIfChanged(b, 'title', ttl);
+      }
+    }
+
+    if (els.openingRow && els.openingSelect) {
+      setTextIfChanged(els.openingLabel, t('controls.openingLabel', {}, l));
+      setAttrIfChanged(els.openingSelect, 'aria-label', t('controls.openingAria', {}, l));
+      const dynOpenings = typeof getOpenings === 'function' ? getOpenings(l) : null;
+      for (const item of openingGroups) {
+        const grpLbl = item.side === 'w'
+          ? t('controls.openingGroupWhite', {}, l)
+          : (item.side === 'b' ? t('controls.openingGroupBlack', {}, l) : item.origGroup);
+        setAttrIfChanged(item.grp, 'label', grpLbl);
+      }
+      for (const item of openingOpts) {
+        const o = item.orig;
+        const d = dynOpenings?.find((x) => x.id === o.id);
+        const lbl = d?.label ?? (ko ? t(`opening.${o.id}.label`, {}, l) : o.label);
+        const ttl = d?.title ?? (ko ? t(`opening.${o.id}.title`, {}, l) : o.title);
+        setTextIfChanged(item.opt, lbl && lbl !== `opening.${o.id}.label` ? lbl : o.label);
+        if (ttl && ttl !== `opening.${o.id}.title`) setAttrIfChanged(item.opt, 'title', ttl);
+      }
+    }
+
+    if (els.hintRow && els.hintGroup && els.hintBtns) {
+      setTextIfChanged(els.hintRowLabel, t('controls.hintLabel', {}, l));
+      if (hintLevels.length) setAttrIfChanged(els.hintGroup, 'aria-label', t('controls.hintAria', {}, l));
+      const dynHints = typeof getHintLevels === 'function' ? getHintLevels(l) : null;
+      for (const h of hintLevels) {
+        const b = els.hintBtns[h.id];
+        if (!b) continue;
+        const d = dynHints?.find((x) => x.id === h.id);
+        const lbl = d?.label ?? (ko ? t(`hint.${h.id}.label`, {}, l) : h.label);
+        const ttl = d?.title ?? (ko ? t(`hint.${h.id}.title`, {}, l) : h.title);
+        setTextIfChanged(b, lbl && lbl !== `hint.${h.id}.label` ? lbl : h.label);
+        if (ttl && ttl !== `hint.${h.id}.title`) setAttrIfChanged(b, 'title', ttl);
+      }
+    }
+
+    if (els.feedbackBtn) {
+      setAttrIfChanged(els.feedbackBtn, 'title', t('controls.selfPlayTitle', {}, l));
+      if (els.feedbackBtnLabel) setTextIfChanged(els.feedbackBtnLabel, t('controls.selfPlayLabel', {}, l));
+      applyFeedbackMode(activeFeedbackMode);
+    }
+
+    if (hasSuggestion && !bodyHidden) {
+      if (isThinking) setTextIfChanged(els.text, t('panel.thinking', {}, l));
+      else if (lastSource !== null) setHint(lastSource, lastReason);
+    }
+
+    applyBanner();
+    applyThreat();
+    applyMate();
+    applyPlanned();
+    applyRecap();
+    applyCollapsed();
+  }
+
+  function setLang(l) {
+    const next = normalizeLang(l);
+    const changed = next !== activeLang;
+    activeLang = next;
+    if (!changed || !root || !els) return next;
+    applyLang();
+    if (root.style.display !== 'none') place();
+    return next;
   }
 
   function setBarVisible(visible, status = '') {
@@ -1157,8 +1334,13 @@ export function createPanel({
   function show() { if (!root) build(); place(); setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block'); }
 
   function setHint(source, reason) {
+    lastSource = source;
+    lastReason = reason;
+    const { text, link } = reasonLine(source, reason, activeLang);
+    const nextKey = `${text}|${link || ''}`;
+    if (els._hintKey === nextKey) return;
+    els._hintKey = nextKey;
     els.hint.textContent = '';
-    const { text, link } = reasonLine(source, reason);
     els.hint.append(doc.createTextNode(text));
     if (link) { els.link.textContent = link; els.hint.append(els.link); }
   }
@@ -1168,6 +1350,9 @@ export function createPanel({
     thinking(best, san, note) {
       hasSuggestion = true;
       bodyHidden = false;
+      isThinking = true;
+      lastSource = null;
+      lastReason = null;
       mateSeq = null;
       show();
       applyMate();
@@ -1176,13 +1361,15 @@ export function createPanel({
       setStyleIfChanged(els.moveText, 'fontSize', '22px');
       setTextIfChanged(els.bookBadge, '');
       setStyleIfChanged(els.bookBadge, 'display', 'none');
-      setTextIfChanged(els.text, 'Thinking…');
+      setTextIfChanged(els.text, t('panel.thinking', {}, activeLang));
       setTextIfChanged(els.note, note || '');
+      els._hintKey = '';
       setTextIfChanged(els.hint, '');
     },
     result(best, { text, source, reason, san, note, badge, heading: customHeading, hideBody = false, hideBadge = false } = {}) {
       hasSuggestion = true;
       bodyHidden = !!hideBody;
+      isThinking = false;
       show();
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san, customHeading));
@@ -1192,8 +1379,14 @@ export function createPanel({
       setStyleIfChanged(els.bookBadge, 'display', badgeText ? 'inline-block' : 'none');
       setTextIfChanged(els.note, bodyHidden ? '' : (note || ''));
       setTextIfChanged(els.text, bodyHidden ? '' : (text || ''));
-      if (bodyHidden) setTextIfChanged(els.hint, '');
-      else setHint(source, reason);
+      if (bodyHidden) {
+        lastSource = null;
+        lastReason = null;
+        els._hintKey = '';
+        setTextIfChanged(els.hint, '');
+      } else {
+        setHint(source, reason);
+      }
     },
     setMode(id) { applyMode(id); },
     setOpening(id) { applyOpening(id); },
@@ -1203,6 +1396,8 @@ export function createPanel({
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setFeedbackMode,
     getFeedbackMode: () => activeFeedbackMode,
+    setLang,
+    getLang: () => activeLang,
     setBarVisible,
     setBanner,
     setWarning,
@@ -1212,8 +1407,8 @@ export function createPanel({
     setRecap,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
-    getThreats: () => threatList.map((t) => ({ ...t })),
-    getPlannedThreats: () => plannedList.map((t) => ({ ...t })),
+    getThreats: () => threatList.map((item) => ({ ...item })),
+    getPlannedThreats: () => plannedList.map((item) => ({ ...item })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
@@ -1222,6 +1417,9 @@ export function createPanel({
     clear() {
       hasSuggestion = false;
       bodyHidden = false;
+      isThinking = false;
+      lastSource = null;
+      lastReason = null;
       plannedList = [];
       mateSeq = null;
       if (root) {
@@ -1234,6 +1432,7 @@ export function createPanel({
         setStyleIfChanged(els.moveText, 'fontSize', '22px');
         setTextIfChanged(els.bookBadge, '');
         setStyleIfChanged(els.bookBadge, 'display', 'none');
+        els._hintKey = '';
         for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
         if (root.style.display !== 'none') place();
       }
@@ -1247,9 +1446,12 @@ export function createPanel({
  * `fallback` is rationale.js fallbackText / explainer.js explainMove. Never rejects.
  */
 export async function requestRationale(input, { sendMessage, fallback = explainMove }) {
+  const hasLang = input?.lang != null;
+  const lang = normalizeLang(input?.lang);
   const msg = { type: 'chessmate:explain', input: {
     fen: input.fen, best: input.best, pv: input.pv, eval: input.eval, evalCp: input.evalCp, mate: input.mate,
-    lines: input.lines, mode: input.mode, idea: input.idea } };
+    lines: input.lines, mode: input.mode, idea: input.idea,
+    ...(hasLang ? { lang } : {}) } };
   try {
     const r = await sendMessage(msg);
     if (r && typeof r.text === 'string' && r.text) {
@@ -1266,8 +1468,10 @@ export async function requestRationale(input, { sendMessage, fallback = explainM
  * Ask the background service worker for an optional hybrid post-game coaching takeaway.
  * Sends ONLY the compact Stockfish summary (never raw PGNs). Falls back cleanly, never rejects.
  */
-export async function requestPostGameCoaching(recap, { sendMessage, fallback } = {}) {
+export async function requestPostGameCoaching(recap, { sendMessage, fallback, lang } = {}) {
   const r = recap && typeof recap === 'object' ? recap : {};
+  const hasLang = lang != null || r.lang != null;
+  const resolvedLang = hasLang ? normalizeLang(lang ?? r.lang) : null;
   const compact = {
     accuracy: Number.isFinite(r.accuracy) ? r.accuracy : null,
     estimatedRating: Number.isFinite(r.estimatedRating) ? r.estimatedRating : null,
@@ -1282,8 +1486,9 @@ export async function requestPostGameCoaching(recap, { sendMessage, fallback } =
           summary: m?.summary,
         }))
       : [],
+    ...(resolvedLang ? { lang: resolvedLang } : {}),
   };
-  const msg = { type: 'chessmate:explainPostGame', recap: compact };
+  const msg = { type: 'chessmate:explainPostGame', recap: compact, ...(resolvedLang ? { lang: resolvedLang } : {}) };
   try {
     const res = await sendMessage(msg);
     if (res && typeof res.text === 'string' && res.text) {
@@ -1293,25 +1498,27 @@ export async function requestPostGameCoaching(recap, { sendMessage, fallback } =
       return { text: res.text, source: 'fallback', reason };
     }
   } catch { /* fall through */ }
-  const fbText = typeof fallback === 'function' ? fallback(recap) : (r.takeaway || '');
+  const fbText = typeof fallback === 'function' ? fallback(recap, resolvedLang ? { lang: resolvedLang } : undefined) : (r.takeaway || '');
   return { text: fbText, source: 'fallback', reason: 'extension messaging failed' };
 }
 
 /** Panel state driver with instant engine explanation and stale-result protection. */
-export function createPanelFlow({ panel, explain, instantExplain = explainMove, shouldUseAi = () => Boolean(explain) }) {
+export function createPanelFlow({ panel, explain, instantExplain = explainMove, shouldUseAi = () => Boolean(explain), getLang = () => panel?.getLang?.() ?? DEFAULT_LANG }) {
   let gen = 0;
   return {
     show(best, res, fen, {
       mode, idea, note, badge, source, text, san: givenSan,
       heading, hideBody = false, hideBadge = false, skipAi = false,
       formatText, cachedResult, explainOverride, onExplainStart, onResult,
+      lang: explicitLang,
     } = {}) {
       const my = ++gen;
+      const lang = normalizeLang(explicitLang ?? getLang?.());
       let san = givenSan || null;
       if (!san) {
         try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
       }
-      const fmt = typeof formatText === 'function' ? formatText : (t) => String(t ?? '');
+      const fmt = typeof formatText === 'function' ? formatText : (txt) => String(txt ?? '');
       if (hideBody) {
         panel.result(best, { text: '', source: source || 'engine', san, note: '', badge: '', heading, hideBody: true, hideBadge: true });
         return Promise.resolve({ text: '', source: source || 'engine' });
@@ -1321,7 +1528,7 @@ export function createPanelFlow({ panel, explain, instantExplain = explainMove, 
         panel.result(best, { text: bookText, source: 'book', san, note, badge, heading, hideBadge });
         return Promise.resolve({ text: bookText, source: 'book' });
       }
-      const input = { ...res, best, fen, mode, idea };
+      const input = { ...res, best, fen, mode, idea, lang };
       let instantText = '';
       try { instantText = instantExplain(input); } catch { instantText = explainMove(input); }
       if (cachedResult && typeof cachedResult.text === 'string' && cachedResult.text) {

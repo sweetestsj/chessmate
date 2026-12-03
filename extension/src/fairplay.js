@@ -1,5 +1,7 @@
 // Fair-play warning (M4). Warning only: ChessMate never disables itself.
 // Pure helpers + a DOM banner; all text via textContent, never innerHTML.
+import { normalizeLang, t } from './i18n.js';
+
 export const FAIRPLAY_KEY = 'chessmate.fairplayDismissed';
 export const BANNER_ATTR = 'data-chessmate-fairplay';
 export const FAIRPLAY_TITLE = 'Fair-play reminder';
@@ -9,6 +11,17 @@ export const FAIRPLAY_TEXT =
 export const LEARNING_TEXT =
   'Learning mode: use the engine and AI explanations to understand why a move is good, then try to find the ideas yourself. ' +
   "They're a study aid, not a way to win games you didn't earn.";
+
+export function fairplayCopy(lang = 'en') {
+  const l = normalizeLang(lang);
+  if (l === 'en') return { title: FAIRPLAY_TITLE, text: FAIRPLAY_TEXT, learning: LEARNING_TEXT, dismiss: 'I understand' };
+  return {
+    title: t('fairplay.title', {}, l),
+    text: t('fairplay.text', {}, l),
+    learning: t('fairplay.learning', {}, l),
+    dismiss: t('fairplay.dismiss', {}, l),
+  };
+}
 
 function defaultStorage() { return globalThis.chrome?.storage?.local; }
 
@@ -23,8 +36,28 @@ export async function dismiss(storage = defaultStorage()) {
 
 export function findBanner(doc) { return doc.querySelector(`[${BANNER_ATTR}]`); }
 
+export function updateBannerLang(doc = document, lang = 'en') {
+  const root = findBanner(doc);
+  if (!root) return null;
+  const copy = fairplayCopy(lang);
+  const msg = root.children?.[0] || root.firstChild;
+  const btn = root.children?.[1] || root.lastChild;
+  if (msg) {
+    const strong = msg.children?.[0] || msg.firstChild;
+    const textNode = msg.childNodes?.[1] || msg.lastChild;
+    if (strong) strong.textContent = `${copy.title}: `;
+    if (textNode && textNode !== strong) {
+      if (textNode.nodeType === 3) textNode.data = copy.text;
+      else textNode.textContent = copy.text;
+    }
+  }
+  if (btn) btn.textContent = copy.dismiss;
+  return root;
+}
+
 /** Build + attach the banner. Dismiss click removes it and calls onDismiss (persist). Returns the root. */
-export function createBanner({ doc = document, onDismiss = () => {} } = {}) {
+export function createBanner({ doc = document, lang = 'en', onDismiss = () => {} } = {}) {
+  const copy = fairplayCopy(lang);
   const root = doc.createElement('div');
   root.setAttribute(BANNER_ATTR, '');
   root.setAttribute('role', 'alert');
@@ -36,12 +69,12 @@ export function createBanner({ doc = document, onDismiss = () => {} } = {}) {
   const msg = doc.createElement('div');
   msg.style.flex = '1';
   const strong = doc.createElement('strong');
-  strong.textContent = `${FAIRPLAY_TITLE}: `;
+  strong.textContent = `${copy.title}: `;
   msg.appendChild(strong);
-  msg.appendChild(doc.createTextNode(FAIRPLAY_TEXT));
+  msg.appendChild(doc.createTextNode(copy.text));
   const btn = doc.createElement('button');
   btn.setAttribute('type', 'button');
-  btn.textContent = 'I understand';
+  btn.textContent = copy.dismiss;
   Object.assign(btn.style, { cursor: 'pointer', padding: '6px 12px', border: '0', borderRadius: '4px', fontWeight: '700' });
   btn.addEventListener('click', () => { root.remove(); onDismiss(); });
   root.appendChild(msg);
@@ -51,7 +84,7 @@ export function createBanner({ doc = document, onDismiss = () => {} } = {}) {
 }
 
 /** Show the banner unless previously dismissed or already present. Returns the banner or null. */
-export async function maybeShowBanner({ doc = document, storage = defaultStorage() } = {}) {
+export async function maybeShowBanner({ doc = document, storage = defaultStorage(), lang = 'en' } = {}) {
   if (findBanner(doc) || (await isDismissed(storage))) return null;
-  return createBanner({ doc, onDismiss: () => { dismiss(storage); } });
+  return createBanner({ doc, lang, onDismiss: () => { dismiss(storage); } });
 }

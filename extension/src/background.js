@@ -2,17 +2,20 @@
 // The API key never leaves this context except in the provider request headers.
 import { createRationaleService } from './rationale.js';
 import { buildEngineTakeaway } from './feedback.js';
+import { normalizeLang } from './i18n.js';
 
 /** Pure handler; deps injectable. Returns a Promise for async messages, or undefined to ignore. */
 export function handleMessage(msg, { service, openOptions } = {}) {
   if (msg?.type === 'chessmate:explain') {
-    return Promise.resolve(service.explain(msg.input || {})).catch(() => ({ text: '', source: 'fallback' }));
+    const input = msg.lang != null ? { ...(msg.input || {}), lang: normalizeLang(msg.lang) } : (msg.input || {});
+    return Promise.resolve(service.explain(input)).catch(() => ({ text: '', source: 'fallback' }));
   }
   if (msg?.type === 'chessmate:explainPostGame' || msg?.type === 'chessmate.explainPostGame') {
     const recap = msg.recap || msg.input || {};
-    const fb = () => ({ text: buildEngineTakeaway(recap), source: 'fallback' });
+    const lang = normalizeLang(msg.lang ?? recap.lang);
+    const fb = () => ({ text: buildEngineTakeaway(recap, { lang }), source: 'fallback' });
     if (typeof service?.explainPostGame !== 'function') return Promise.resolve(fb());
-    return Promise.resolve(service.explainPostGame(recap)).catch(fb);
+    return Promise.resolve(msg.lang != null ? service.explainPostGame(recap, { lang }) : service.explainPostGame(recap)).catch(fb);
   }
   if (msg?.type === 'chessmate:openOptions') {
     try { openOptions?.(); } catch { /* ignore */ }

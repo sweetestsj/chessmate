@@ -1,6 +1,7 @@
 // Forced mate sequence builder (issue #28). Pure logic (no DOM, no engine):
 // walks legal PV plies via san.js when Stockfish confirms mate > 0.
 import { parseFen, applyMove, moveFacts, sanOf, legalMoves } from './san.js';
+import { normalizeLang, t } from './i18n.js';
 
 export const MATE_MAX_PLIES = 7;
 export const MATE_FOLLOW_OPACITIES = Object.freeze([1, 0.55, 0.42, 0.32, 0.24, 0.2, 0.17]);
@@ -149,11 +150,12 @@ export function buildMateSequence(fen, analysis = {}, opts = {}) {
     }
 
     if (!steps.length) return null;
+    const lang = normalizeLang(opts?.lang);
     const truncated = !endedInMate && steps.length < mateIn * 2 - 1;
     return {
       mateIn,
       steps,
-      summary: `Mate in ${mateIn}`,
+      summary: lang === 'en' ? `Mate in ${mateIn}` : t('mate.summary', { n: mateIn }, lang),
       lineText: formatLineText(fen, steps, truncated),
     };
   } catch {

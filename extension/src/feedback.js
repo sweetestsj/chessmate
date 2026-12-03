@@ -5,6 +5,7 @@ import { legalMoves, applyMove, moveFacts, sanOf, positionKey } from './san.js';
 import { scoreOf, negate, classifyMove } from './blunder.js';
 import { buildRecap } from './recap.js';
 import { sanitize } from './explainer.js';
+import { normalizeLang } from './i18n.js';
 
 export const FEEDBACK_MODE_KEY = 'chessmate.feedbackMode';
 export const DEFAULT_FEEDBACK_MODE = false;
@@ -158,9 +159,12 @@ function clampTakeaway(text) {
 /**
  * Deterministic 1-sentence (<= 25 words) actionable coaching takeaway from `recap`.
  */
-export function buildEngineTakeaway(recap) {
+export function buildEngineTakeaway(recap, opts = {}) {
+  const ko = normalizeLang(opts?.lang ?? recap?.lang) === 'ko';
   if (!recap || typeof recap !== 'object') {
-    return 'Review your critical moments and double-check piece safety before committing to sharp moves.';
+    return ko
+      ? '중요한 승부처에서 기물 안전을 다시 확인하고 다음 대국 복기에 활용해 보세요.'
+      : 'Review your critical moments and double-check piece safety before committing to sharp moves.';
   }
   const blunders = Number.isFinite(recap.blunders) ? Math.max(0, Math.floor(recap.blunders)) : 0;
   const mistakes = Number.isFinite(recap.mistakes) ? Math.max(0, Math.floor(recap.mistakes)) : 0;
@@ -171,55 +175,61 @@ export function buildEngineTakeaway(recap) {
   const hasMissed = moments.some((m) => m?.kind === 'missed');
 
   if (blunders >= 2) {
-    return clampTakeaway(
-      `You had ${blunders} major blunders; pause before forcing moves to double-check undefended pieces and opponent replies.`,
-    );
+    return clampTakeaway(ko
+      ? `큰 실수가 ${blunders}번 있었습니다. 강제 수 전에 방어 없는 기물과 상대 반격을 먼저 확인하세요.`
+      : `You had ${blunders} major blunders; pause before forcing moves to double-check undefended pieces and opponent replies.`);
   }
   if (blunders === 1 && hasMissed) {
-    return clampTakeaway(
-      'Tighten blunder checks on critical turns and scan for opponent tactical errors before choosing quiet moves.',
-    );
+    return clampTakeaway(ko
+      ? '중요 국면에서 블런더 점검을 철저히 하고 상대 전술 실수도 놓치지 마세요.'
+      : 'Tighten blunder checks on critical turns and scan for opponent tactical errors before choosing quiet moves.');
   }
   if (blunders === 1) {
     const s = String(blunderMoment?.summary || '');
-    if (/allowed forced mate/i.test(s)) {
-      return clampTakeaway(
-        'Check king safety and opponent forcing checks first to prevent tactical mate threats before committing forward.',
-      );
+    if (/allowed forced mate|메이트를 허용/i.test(s)) {
+      return clampTakeaway(ko
+        ? '전진하기 전에 킹 안전과 상대의 강제 체크 위협을 먼저 점검하세요.'
+        : 'Check king safety and opponent forcing checks first to prevent tactical mate threats before committing forward.');
     }
-    if (/missed a forced mate/i.test(s)) {
-      return clampTakeaway(
-        'Calculate forcing checks and captures to the end when attacking so winning chances do not slip.',
-      );
+    if (/missed a forced mate|메이트.*놓쳤/i.test(s)) {
+      return clampTakeaway(ko
+        ? '공격 찬스에서는 끝까지 강제 체크와 잡는 수를 계산해 승리 기회를 지키세요.'
+        : 'Calculate forcing checks and captures to the end when attacking so winning chances do not slip.');
     }
-    return clampTakeaway(
-      'Slow down in sharp moments to verify piece safety before moving, avoiding costly single-move material drops.',
-    );
+    return clampTakeaway(ko
+      ? '날카로운 국면에서 잠시 멈춰 기물 안전을 확인하면 값비싼 한 수 실수를 줄일 수 있습니다.'
+      : 'Slow down in sharp moments to verify piece safety before moving, avoiding costly single-move material drops.');
   }
   if (hasMissed) {
-    return clampTakeaway(
-      'Solid tactical discipline overall; scan forcing captures and checks after opponent mistakes to convert winning chances.',
-    );
+    return clampTakeaway(ko
+      ? '전반적으로 안정적이었으나 상대 실수 후 체크·잡기 기회를 더 꼼꼼히 찾아보세요.'
+      : 'Solid tactical discipline overall; scan forcing captures and checks after opponent mistakes to convert winning chances.');
   }
   if (mistakes >= 2) {
+    if (ko) {
+      const countPhrase = moveCount > 0 ? `${moveCount}수 동안 ` : '';
+      return clampTakeaway(
+        `${countPhrase}큰 블런더는 피했습니다. 후보 수를 비교해 ${mistakes}개의 실수를 줄여 보세요.`,
+      );
+    }
     const countPhrase = moveCount > 0 ? ` across ${moveCount} moves` : '';
     return clampTakeaway(
       `You avoided big blunders${countPhrase}; compare candidate moves carefully to trim ${mistakes} positional mistakes.`,
     );
   }
   if (mistakes === 1) {
-    return clampTakeaway(
-      'Steady play with zero blunders; review your single mistake to sharpen piece coordination in complex positions.',
-    );
+    return clampTakeaway(ko
+      ? '블런더 없이 꾸준히 두었습니다. 한 번의 실수를 복기해 기물 조화를 다듬어 보세요.'
+      : 'Steady play with zero blunders; review your single mistake to sharpen piece coordination in complex positions.');
   }
   if (accuracy != null && accuracy >= 90) {
-    return clampTakeaway(
-      'Very sharp, disciplined play with zero major errors; keep calculating opponent counterplay on every forcing turn.',
-    );
+    return clampTakeaway(ko
+      ? '큰 실수 없이 매우 날카롭고 정교했습니다. 승부처마다 상대 반격 계산을 이어가세요.'
+      : 'Very sharp, disciplined play with zero major errors; keep calculating opponent counterplay on every forcing turn.');
   }
-  return clampTakeaway(
-    'Clean game with no major blunders; keep checking opponent threats and candidate moves on critical turns.',
-  );
+  return clampTakeaway(ko
+    ? '큰 블런더 없는 깔끔한 경기였습니다. 중요한 순간마다 상대 위협과 후보 수를 계속 점검하세요.'
+    : 'Clean game with no major blunders; keep checking opponent threats and candidate moves on critical turns.');
 }
 
 function terminalScoreForPly(ply) {
@@ -241,7 +251,7 @@ function terminalScoreForPly(ply) {
 export async function analyzeCompletedGame(
   moves,
   orient = 'w',
-  { analyze, onProgress, isCancelled, maxPlies = 80, movetime = 150 } = {},
+  { analyze, onProgress, onHistory, isCancelled, maxPlies = 80, movetime = 150, lang = 'en' } = {},
 ) {
   if (typeof analyze !== 'function') return null;
   if (isCancelled?.()) return null;
@@ -326,10 +336,12 @@ export async function analyzeCompletedGame(
     });
   }
 
-  const recap = buildRecap(history);
+  onHistory?.(history);
+  const resolvedLang = normalizeLang(lang);
+  const recap = buildRecap(history, { lang: resolvedLang });
   if (!recap) return null;
   return {
     ...recap,
-    takeaway: buildEngineTakeaway(recap),
+    takeaway: buildEngineTakeaway(recap, { lang: resolvedLang }),
   };
 }
