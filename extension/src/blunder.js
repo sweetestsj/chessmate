@@ -1,6 +1,7 @@
 // Blunder detector. Pure logic (win-probability, classification, loss text) plus a tracker that attributes the move
 // played between two observed positions and judges it with engine evals (injected, cached). No DOM here.
 import { findMovePath, applyMove, positionKey, sanOf, parseFen } from './san.js';
+import { normalizeLang } from './i18n.js';
 
 export const BLUNDER_KEY = 'chessmate.blunderAlerts';
 export const DEFAULT_BLUNDER_ENABLED = true;
@@ -68,8 +69,14 @@ export function classify(before, after, { thresholds = THRESHOLDS, blunderCp = B
 export const classifyMove = classify;
 
 /** "~2.8 pawns" / "a forced mate" / "a win" style amount for the banner. */
-export function lossText(c) {
+export function lossText(c, lang = 'en') {
   if (!c) return '';
+  if (normalizeLang(lang) === 'ko') {
+    if (c.missedMate) return '강제 메이트 기회';
+    if (c.allowedMate) return '경기 (메이트 허용)';
+    const pawns = c.lossCp / 100;
+    return pawns >= 10 ? '~10+ 폰' : `~${pawns.toFixed(1)} 폰`;
+  }
   if (c.missedMate) return 'a forced mate';
   if (c.allowedMate) return 'the game (you allowed mate)';
   const pawns = c.lossCp / 100;
@@ -77,8 +84,14 @@ export function lossText(c) {
 }
 
 /** Banner text for a verdict. Pass `{ revealMove: false }` to withhold the `: <SAN>` reply hint (used in Piece/Idea hint modes). */
-export function bannerText(v, { revealMove = true } = {}) {
+export function bannerText(v, { revealMove = true, lang = 'en' } = {}) {
   if (!v) return '';
+  if (normalizeLang(lang) === 'ko') {
+    const better = v.best?.san ? ` (최선: ${v.best.san})` : '';
+    if (v.kind === 'user') return `블런더: ${lossText(v.classification, 'ko')} 손실${better}`;
+    if (!revealMove) return '상대 블런더! 이기는 수를 찾아보세요.';
+    return `상대 블런더! 이득을 취하세요${v.best?.san ? `: ${v.best.san}` : ''}`;
+  }
   const better = v.best?.san ? `, better was ${v.best.san}` : '';
   if (v.kind === 'user') return `Blunder: you lost ${lossText(v.classification)}${better}`;
   if (!revealMove) return 'Opponent blundered! Find the winning move.';

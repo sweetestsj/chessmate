@@ -3,7 +3,8 @@ import { validateSettings, permissionOrigin } from './settings-ui.js';
 import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
 import { loadThreatAlerts, saveThreatAlerts, loadThreatPlanner, saveThreatPlanner } from './threats.js';
 import { loadFeedbackMode, saveFeedbackMode } from './feedback.js';
-import { FAIRPLAY_TITLE, FAIRPLAY_TEXT, LEARNING_TEXT } from './fairplay.js';
+import { fairplayCopy } from './fairplay.js';
+import { LANG_KEY, DEFAULT_LANG, LANGUAGES, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
 const $ = (id) => document.getElementById(id);
@@ -17,44 +18,109 @@ async function requestHost(endpoint) {
 
 function setStatus(text, kind) {
   const s = $('status');
+  if (!s) return;
   s.textContent = text;
   s.className = kind || '';
 }
 
+function applyOptionsLang(lang) {
+  const l = normalizeLang(lang);
+  const copy = fairplayCopy(l);
+  const setTxt = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  setTxt('fairplayTitle', `${copy.title}: `);
+  setTxt('fairplayText', copy.text);
+  setTxt('learning', copy.learning);
+  setTxt('optionsHeading', t('options.heading', {}, l));
+  setTxt('langLabel', t('options.langLabel', {}, l));
+  setTxt('introText', t('options.intro', {}, l));
+  setTxt('useAiText', t('options.useAi', {}, l));
+  setTxt('providerLabel', t('options.provider', {}, l));
+  setTxt('endpointLabel', t('options.endpoint', {}, l));
+  setTxt('modelLabel', t('options.model', {}, l));
+  setTxt('apiKeyLabel', t('options.apiKey', {}, l));
+  setTxt('blunderAlertsText', t('options.blunderAlerts', {}, l));
+  setTxt('threatAlertsText', t('options.threatAlerts', {}, l));
+  setTxt('threatPlannerText', t('options.threatPlanner', {}, l));
+  setTxt('feedbackModeText', t('options.feedbackMode', {}, l));
+  setTxt('save', t('options.save', {}, l));
+  const ep = $('endpoint');
+  if (ep && 'placeholder' in ep) ep.placeholder = t('options.endpointPlaceholder', {}, l);
+  const prov = $('provider');
+  if (prov && prov.options) {
+    const keyMap = { openai: 'options.providerOpenai', anthropic: 'options.providerAnthropic', gemini: 'options.providerGemini' };
+    for (const opt of Array.from(prov.options)) {
+      if (Object.hasOwn(keyMap, opt.value)) opt.textContent = t(keyMap[opt.value], {}, l);
+    }
+  }
+  const langEl = $('lang');
+  if (langEl && langEl.value !== l) langEl.value = l;
+  return l;
+}
+
 async function init() {
-  $('fairplayTitle').textContent = `${FAIRPLAY_TITLE}: `;
-  $('fairplayText').textContent = FAIRPLAY_TEXT;
-  $('learning').textContent = LEARNING_TEXT;
+  let currentLang = DEFAULT_LANG;
+  applyOptionsLang(currentLang);
+  const langEl = $('lang');
+  const savedLang = await loadLang();
+  currentLang = applyOptionsLang(savedLang);
+  if (langEl) {
+    langEl.value = currentLang;
+    langEl.addEventListener('change', async () => {
+      const next = await saveLang(langEl.value);
+      currentLang = applyOptionsLang(next);
+      const name = LANGUAGES[currentLang]?.name || currentLang;
+      setStatus(t('options.langChanged', { name }, currentLang), 'ok');
+    });
+  }
+  try {
+    globalThis.chrome?.storage?.onChanged?.addListener?.((ch, area) => {
+      if (area !== 'local' || !ch?.[LANG_KEY]) return;
+      currentLang = applyOptionsLang(normalizeLang(ch[LANG_KEY].newValue));
+    });
+  } catch { /* ignore */ }
+
   const s = await getSettings();
   for (const f of FIELDS) $(f).value = s[f] || '';
   $('useAi').checked = Boolean(s.useAi);
   $('blunderAlerts').checked = await loadBlunderEnabled();
-  $('blunderAlerts').addEventListener('change', () => { saveBlunderEnabled($('blunderAlerts').checked); setStatus(`Blunder alerts ${$('blunderAlerts').checked ? 'on' : 'off'}.`, 'ok'); });
+  $('blunderAlerts').addEventListener('change', () => {
+    saveBlunderEnabled($('blunderAlerts').checked);
+    setStatus(t($('blunderAlerts').checked ? 'options.blunderOn' : 'options.blunderOff', {}, currentLang), 'ok');
+  });
   const threatEl = $('threatAlerts');
   if (threatEl) {
     threatEl.checked = await loadThreatAlerts();
-    threatEl.addEventListener('change', () => { saveThreatAlerts(threatEl.checked); setStatus(`Opponent threat alerts ${threatEl.checked ? 'on' : 'off'}.`, 'ok'); });
+    threatEl.addEventListener('change', () => {
+      saveThreatAlerts(threatEl.checked);
+      setStatus(t(threatEl.checked ? 'options.threatOn' : 'options.threatOff', {}, currentLang), 'ok');
+    });
   }
   const plannerEl = $('threatPlanner');
   if (plannerEl) {
     plannerEl.checked = await loadThreatPlanner();
-    plannerEl.addEventListener('change', () => { saveThreatPlanner(plannerEl.checked); setStatus(`Threat planner ${plannerEl.checked ? 'on' : 'off'}.`, 'ok'); });
+    plannerEl.addEventListener('change', () => {
+      saveThreatPlanner(plannerEl.checked);
+      setStatus(t(plannerEl.checked ? 'options.plannerOn' : 'options.plannerOff', {}, currentLang), 'ok');
+    });
   }
   const feedbackEl = $('feedbackMode');
   if (feedbackEl) {
     feedbackEl.checked = await loadFeedbackMode();
-    feedbackEl.addEventListener('change', () => { saveFeedbackMode(feedbackEl.checked); setStatus(`Self-play feedback mode ${feedbackEl.checked ? 'on' : 'off'}.`, 'ok'); });
+    feedbackEl.addEventListener('change', () => {
+      saveFeedbackMode(feedbackEl.checked);
+      setStatus(t(feedbackEl.checked ? 'options.feedbackOn' : 'options.feedbackOff', {}, currentLang), 'ok');
+    });
   }
   $('save').addEventListener('click', async () => {
     const v = { useAi: $('useAi').checked };
     for (const f of FIELDS) v[f] = $(f).value.trim();
     const r = validateSettings(v);
     for (const f of FIELDS) $(`err-${f}`).textContent = r.errors[f] || '';
-    if (!r.ok) { setStatus('Not saved: fix the highlighted fields.', 'error'); return; }
+    if (!r.ok) { setStatus(t('options.notSaved', {}, currentLang), 'error'); return; }
     const granted = await requestHost(v.endpoint);
-    try { await saveSettings(v); } catch { setStatus('Could not save settings (storage unavailable).', 'error'); return; }
-    if (!granted) setStatus('Saved, but permission for the custom endpoint was denied, so AI calls to it will fail. Save again to re-request.', 'warn');
-    else setStatus(['Saved.', ...r.warnings].join(' '), 'ok');
+    try { await saveSettings(v); } catch { setStatus(t('options.storageError', {}, currentLang), 'error'); return; }
+    if (!granted) setStatus(t('options.permDenied', {}, currentLang), 'warn');
+    else setStatus([t('options.saved', {}, currentLang), ...r.warnings].join(' '), 'ok');
   });
 }
 if (typeof document !== 'undefined') init();

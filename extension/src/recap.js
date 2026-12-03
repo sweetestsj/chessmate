@@ -2,6 +2,7 @@
 // Pure logic (no DOM, no engine): imports scoring helpers from blunder.js and move facts from san.js.
 import { winProb, scoreOf, scoreToCp, classify, DECIDED_CP } from './blunder.js';
 import { moveFacts, sanOf } from './san.js';
+import { normalizeLang } from './i18n.js';
 
 export const DEFAULT_MAX_PLIES = 300;
 export const MAX_MOMENT_WORDS = 20;
@@ -214,12 +215,31 @@ function moveDisplay(m) {
   return m.san || m.uci || 'move';
 }
 
-function formatBlunderMoment(m) {
+function formatBlunderMoment(m, lang = 'en') {
+  const ko = normalizeLang(lang) === 'ko';
   const mv = moveDisplay(m);
   const mark = m.classification === 'blunder' ? '??' : '?';
-  const moveLabel = `Move ${m.moveNumber}: ${mv}${mark}`;
   const missedMate = m.before?.mate != null && m.before.mate > 0 && !(m.after?.mate != null && m.after.mate > 0);
   const allowedMate = m.after?.mate != null && m.after.mate <= 0 && !(m.before?.mate != null && m.before.mate <= 0);
+  if (ko) {
+    const moveLabel = `${m.moveNumber}수: ${mv}${mark}`;
+    let lostText;
+    if (missedMate) lostText = '강제 메이트를 놓쳤습니다';
+    else if (allowedMate) lostText = '강제 메이트를 허용했습니다';
+    else {
+      const lossCp = Number.isFinite(m.lossCp) ? m.lossCp : 0;
+      const pawns = lossCp / 100;
+      lostText = pawns >= 10 ? '약 10+폰 손실' : `약 ${pawns.toFixed(1)}폰 손실`;
+    }
+    const better = m.bestSan && m.bestSan !== m.san ? ` (최선: ${m.bestSan})` : '';
+    return {
+      kind: 'blunder',
+      title: '최대 블런더',
+      moveLabel,
+      summary: clampWords(`${moveLabel}에서 ${lostText}${better}.`),
+    };
+  }
+  const moveLabel = `Move ${m.moveNumber}: ${mv}${mark}`;
   let lostText;
   if (missedMate) lostText = 'missed a forced mate';
   else if (allowedMate) lostText = 'allowed forced mate';
@@ -237,9 +257,33 @@ function formatBlunderMoment(m) {
   };
 }
 
-function formatMissedMoment(m) {
+function formatMissedMoment(m, lang = 'en') {
+  const ko = normalizeLang(lang) === 'ko';
   const best = m.bestSan || m.bestUci;
   const mv = moveDisplay(m);
+  if (ko) {
+    const moveLabel = best ? `${m.moveNumber}수: ${mv} (놓친 수: ${best})` : `${m.moveNumber}수: ${mv}`;
+    if (!best) {
+      return {
+        kind: 'missed',
+        title: '놓친 기회',
+        moveLabel,
+        summary: clampWords(`${m.moveNumber}수: 결정적 전술 기회를 놓쳤습니다.`),
+      };
+    }
+    const facts = safeMoveFacts(m.fenBefore, m.bestUci || m.bestSan);
+    const mateAvail = m.before?.mate != null && m.before.mate > 0;
+    let reason = '유리한 기회를';
+    if (mateAvail) reason = '강제 메이트 기회를';
+    else if (facts?.captured || best.includes('x')) reason = '기물 이득 기회를';
+    else if (facts?.check || best.includes('+')) reason = '공격 주도권을';
+    return {
+      kind: 'missed',
+      title: '놓친 기회',
+      moveLabel,
+      summary: clampWords(`${m.moveNumber}수: ${best} ${reason} 놓쳤습니다.`),
+    };
+  }
   const moveLabel = best ? `Move ${m.moveNumber}: ${mv} (missed ${best})` : `Move ${m.moveNumber}: ${mv}`;
   if (!best) {
     return {
@@ -298,14 +342,32 @@ function criticalityScore(m, prev) {
   return score;
 }
 
-function formatBestMoment(m, prev) {
+function formatBestMoment(m, prev, lang = 'en') {
+  const ko = normalizeLang(lang) === 'ko';
   const mv = moveDisplay(m);
-  const moveLabel = `Move ${m.moveNumber}: ${mv}`;
   const facts = safeMoveFacts(m.fenBefore, m.uci || m.san);
   const san = m.san || '';
   const prevCls = prev && prev.mover === 'opp' ? normClass(prev.classification, prev.before, prev.after) : null;
   const afterOppErr = prev && prev.mover === 'opp' && (prevCls === 'blunder' || prevCls === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.15));
 
+  if (ko) {
+    const moveLabel = `${m.moveNumber}수: ${mv}`;
+    let tail = '가장 날카롭고 정확한 최선의 수였습니다.';
+    if (facts?.mate || san.endsWith('#') || m.after?.mate === 1) tail = '깔끔하게 체크메이트를 마무리했습니다.';
+    else if (m.after?.mate != null && m.after.mate > 0) tail = '강제 메이트를 정확히 찾아냈습니다.';
+    else if (afterOppErr && (facts?.captured || san.includes('x'))) tail = '상대 실수를 정확히 응징했습니다.';
+    else if (facts?.check || san.includes('+')) tail = '정확한 체크로 주도권을 지켰습니다.';
+    else if (facts?.captured || san.includes('x')) tail = '핵심 기물을 정확히 회수했습니다.';
+    else if (facts?.castle) tail = '킹 안전을 정확히 확보했습니다.';
+    return {
+      kind: 'best',
+      title: '최선의 수',
+      moveLabel,
+      summary: clampWords(`${moveLabel} — ${tail}`),
+    };
+  }
+
+  const moveLabel = `Move ${m.moveNumber}: ${mv}`;
   let tail = 'was your sharpest accurate move.';
   if (facts?.mate || san.endsWith('#') || m.after?.mate === 1) tail = 'delivered checkmate cleanly.';
   else if (m.after?.mate != null && m.after.mate > 0) tail = 'found the forced mate.';
@@ -326,7 +388,8 @@ function formatBestMoment(m, prev) {
  * Build a post-game recap from recorded game plies.
  * Returns null if fewer than 2 scored user moves exist (e.g. 0-move aborts or lobby).
  */
-export function buildRecap(history) {
+export function buildRecap(history, opts = {}) {
+  const lang = normalizeLang(opts?.lang);
   if (!Array.isArray(history)) return null;
   const sorted = history
     .map((raw, idx) => {
@@ -378,7 +441,7 @@ export function buildRecap(history) {
     blunderCands.sort((a, b) => (b.drop - a.drop) || ((b.lossCp ?? 0) - (a.lossCp ?? 0)) || (a.ply - b.ply));
     const pick = blunderCands[0];
     usedPlies.add(pick.ply);
-    moments.push(formatBlunderMoment(pick));
+    moments.push(formatBlunderMoment(pick, lang));
   }
 
   // 2. Missed opportunity: user move right after an opponent blunder/mistake (or position where bestSan won >= 200 cp / forced mate)
@@ -407,7 +470,7 @@ export function buildRecap(history) {
     ));
     const pick = missedCands[0].m;
     usedPlies.add(pick.ply);
-    moments.push(formatMissedMoment(pick));
+    moments.push(formatMissedMoment(pick, lang));
   }
 
   // 3. Best move: user move with smallest loss (drop <= 0.03) in the sharpest/most critical position
@@ -422,7 +485,7 @@ export function buildRecap(history) {
     bestCands.sort((a, b) => (b.score - a.score) || (a.m.drop - b.m.drop) || (b.m.ply - a.m.ply));
     const pick = bestCands[0];
     usedPlies.add(pick.m.ply);
-    moments.push(formatBestMoment(pick.m, pick.prev));
+    moments.push(formatBestMoment(pick.m, pick.prev, lang));
   }
 
   return {

@@ -1,6 +1,7 @@
 // Progressive 3-step Hint Ladder (issue #43). Pure logic (no DOM, no engine).
 import { parseFen, moveFacts } from './san.js';
 import { MAX_WORDS, MAX_CHARS, sanitize, explainMove } from './explainer.js';
+import { normalizeLang, pieceName, josa, t } from './i18n.js';
 
 export const HINT_LEVEL_KEY = 'chessmate.hintLevel';
 export const DEFAULT_HINT_LEVEL = 'full';
@@ -25,7 +26,14 @@ export const HINT_LEVELS = Object.freeze({
 
 export const normalizeHintLevel = (v) => (typeof v === 'string' && Object.hasOwn(HINT_LEVELS, v) ? v : DEFAULT_HINT_LEVEL);
 
-export const hintLevelList = () => Object.values(HINT_LEVELS).map(({ id, label, title }) => ({ id, label, title }));
+export const hintLevelList = (lang = 'en') => {
+  const l = normalizeLang(lang);
+  return Object.values(HINT_LEVELS).map(({ id, label, title }) => ({
+    id,
+    label: l === 'en' ? label : t(`hint.${id}.label`, {}, l),
+    title: l === 'en' ? title : t(`hint.${id}.title`, {}, l),
+  }));
+};
 
 const defaultStorage = () => globalThis.chrome?.storage?.local;
 
@@ -75,15 +83,25 @@ function extractMoveSquares(move) {
  * Step 1 (Piece) heading & origin square without leaking destination square or SAN.
  * Returns `{ heading, from }`.
  */
-export function formatPieceHint(fen, move) {
+export function formatPieceHint(fen, move, opts = {}) {
+  const lang = normalizeLang(opts?.lang);
+  const ko = lang === 'ko';
+  const pieceHeading = (enName) => {
+    if (!ko) return `Move your ${enName}`;
+    const k = pieceName(enName, 'ko');
+    return `${k}${josa(k, '을/를')} 움직이세요`;
+  };
+  const castleHeading = () => (ko ? t('hint.castle', {}, 'ko') : 'Castle');
+  const genericHeading = () => (ko ? t('hint.moveGeneric', {}, 'ko') : 'Move this piece');
+
   const { from, to, uci } = extractMoveSquares(move);
-  if (!from) return { heading: 'Move this piece', from: null };
+  if (!from) return { heading: genericHeading(), from: null };
 
   try {
     const facts = uci.length >= 4 ? moveFacts(fen, uci) : null;
     if (facts) {
-      if (facts.castle) return { heading: 'Castle', from };
-      if (facts.piece) return { heading: `Move your ${facts.piece}`, from };
+      if (facts.castle) return { heading: castleHeading(), from };
+      if (facts.piece) return { heading: pieceHeading(facts.piece), from };
     }
 
     const pos = parseFen(fen);
@@ -92,17 +110,17 @@ export function formatPieceHint(fen, move) {
       const r = Number(from[1]) - 1;
       const piece = pos.board[r]?.[f];
       if (piece && (piece === piece.toUpperCase() ? 'w' : 'b') === pos.turn) {
-        const t = piece.toLowerCase();
-        if (t === 'k' && to && Number(to[1]) - 1 === r && Math.abs((to.charCodeAt(0) - 97) - f) === 2) {
-          return { heading: 'Castle', from };
+        const pt = piece.toLowerCase();
+        if (pt === 'k' && to && Number(to[1]) - 1 === r && Math.abs((to.charCodeAt(0) - 97) - f) === 2) {
+          return { heading: castleHeading(), from };
         }
-        const name = PIECE_NAMES[t];
-        if (name) return { heading: `Move your ${name}`, from };
+        const name = PIECE_NAMES[pt];
+        if (name) return { heading: pieceHeading(name), from };
       }
     }
   } catch { /* fall through to safe fallback */ }
 
-  return { heading: 'Move this piece', from };
+  return { heading: genericHeading(), from };
 }
 
 const PIECE_FIG = '[KQRBN♔♕♖♗♘♚♛♜♝♞]';
@@ -361,11 +379,97 @@ function redactOnce(text, { fen, move } = {}) {
   return isPlaceholderOnly(out) ? '' : out;
 }
 
+function redactOnceKo(text, { fen, move } = {}) {
+  if (typeof text !== 'string') return '';
+  let out = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/(^|\s)#{1,6}(?=\s|$)/g, '$1')
+    .replace(/[*_`>~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!out) return '';
+
+  out = out.replace(/^(?:이유|힌트|팁|아이디어|참고|Why|Hint|Tip|Idea)\s*:\s*/i, '');
+  out = out.replace(/[a-h][1-8]\s*[-–]\s*[a-h][1-8]\s*(?:폰\s*사슬|대각선)/gi, (m) => (m.includes('대각선') ? '대각선' : '중앙 폰 사슬'));
+  out = out.replace(/[a-h][1-8]\s*[-–]\s*[a-h][1-8]/gi, '핵심 칸');
+
+  const { uci } = extractMoveSquares(move);
+  let facts = null;
+  try { facts = fen && uci.length >= 4 ? moveFacts(fen, uci) : null; } catch { facts = null; }
+
+  out = out.replace(
+    new RegExp(`${BOUND_L}${CASTLE_CORE}[+#!?]*`, 'g'),
+    '캐슬링',
+  );
+  out = scrubExactAndSan(out, facts?.san || '');
+
+  // Clean natural Korean noun/particle combinations before generic square stripping
+  out = out
+    .replace(/([가-힣]+)\s+[a-h][1-8]\s*(?:과|와)\s*[a-h][1-8](?=\s|[.,]|$)/gi, '$1')
+    .replace(/[a-h][1-8](?:\s*(?:,|과|와|또는|\/)\s*[a-h][1-8])+/gi, '핵심 칸')
+    .replace(/\b[a-h][1-8]\s*에\s*있는\s*무방비\s+/gi, '무방비 ')
+    .replace(/\b[a-h][1-8]\s*에\s*있는\s+/gi, '')
+    .replace(/안전한\s+[a-h][1-8]\s*칸(으로|로)/gi, '안전한 칸$1')
+    .replace(/\b[a-h][1-8]\s*칸/gi, '핵심 칸')
+    .replace(/\b[a-h][1-8]\s*(폰|나이트|비숍|룩|퀸|킹|요충지|거점|약점|전진|돌파|반격|핀|포진)/gi, '$1')
+    .replace(/(?:약점|거점|요충지)\s+[a-h][1-8](?=을|를|의|에|로|으로|\s|[.,]|$)/gi, (m) => m.replace(/\s+[a-h][1-8]$/, ''))
+    .replace(/(?:백|흑)의\s+[a-h][1-8](?=을|를|\s|[.,]|$)/gi, '상대 칸')
+    .replace(/[a-h][1-8]의\s+(폰|나이트|비숍|룩|퀸|킹)/gi, '$1')
+    .replace(/[a-h][1-8](은|는|이|가|을|를|에|에서|의|으로|로|과|와)?/gi, (_, particle = '') => {
+      if (particle === '과' || particle === '와') return '핵심 칸과';
+      if (particle === '으로' || particle === '로') return '핵심 칸으로';
+      return particle ? `핵심 칸${particle}` : '핵심 칸';
+    });
+
+  // Polish any awkward artifacts left by scrubbing SAN/squares
+  out = out
+    .replace(/\(\s*[,;:\s/—–-]*\s*\)/g, ' ')
+    .replace(/\[\s*[,;:\s/—–-]*\s*\]/g, ' ')
+    .replace(/핵심 칸의\s*핵심 칸/g, '핵심 칸')
+    .replace(/핵심 칸\s+(폰|나이트|비숍|룩|퀸|킹)/g, '$1')
+    .replace(/([을를이가은는에의로])\s+\1/g, '$1')
+    .replace(/(?:^|\s)(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와)(?=\s|[.,!?]|$)/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/^[\s.,;:!?—–/-]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  out = firstSentenceOnly(sanitize(out));
+  out = scrubExactAndSan(out, facts?.san || '')
+    .replace(/[a-h][1-8]/gi, '')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!out || out.length < 6 || /^(?:핵심 칸|캐슬링|기물|폰)[.!?…]*$/.test(out)) return '';
+  if (!/[.!?。！？…]$/.test(out) && out.length < MAX_CHARS) out += '.';
+  if (wordCount(out) > MAX_WORDS || out.length > MAX_CHARS) out = firstSentenceOnly(sanitize(out));
+  return !out || out.length < 6 ? '' : out;
+}
+
 /**
  * Step 2 (Idea) spoiler-free formatter: redacts algebraic square names, UCI, and SAN tokens
  * while preserving 1 crisp sentence (<= 25 words, <= 180 chars).
  */
-export function formatPrincipleHint(text, { fen, move } = {}) {
+export function formatPrincipleHint(text, { fen, move, lang = 'en' } = {}) {
+  const l = normalizeLang(lang);
+  if (l === 'ko') {
+    const cleaned = redactOnceKo(text, { fen, move });
+    if (cleaned) return cleaned;
+
+    if (fen && move) {
+      try {
+        const fb = explainMove({ fen, best: move }, { lang: 'ko' });
+        const fbClean = redactOnceKo(fb, { fen, move });
+        if (fbClean) return fbClean;
+      } catch { /* fall through */ }
+    }
+
+    return t('hint.genericPrinciple', {}, 'ko');
+  }
+
   const cleaned = redactOnce(text, { fen, move });
   if (cleaned) return cleaned;
 

@@ -9,18 +9,19 @@ label{display:block;margin:.8em 0}input,select{width:100%;padding:4px;box-sizing
 .err{color:#b3261e;font-size:12px;min-height:1em}
 #status.ok{color:#2e7d32}#status.warn{color:#8a6100}#status.error{color:#b3261e}
 </style></head>
-<body><h1>ChessMate settings</h1>
+<body><h1 id="optionsHeading">ChessMate settings</h1>
 <div id="fairplay" class="notice" role="note"><strong id="fairplayTitle"></strong><span id="fairplayText"></span></div>
 <div id="learning" class="notice" role="note"></div>
-<p>Instant engine-backed explanations are used by default and shown immediately with every suggested move. Optionally enable AI (LLM) explanations below (slower, requires your own API key). Keys are stored locally in this browser only.</p>
-<label><input id="useAi" type="checkbox" style="width:auto"> Use AI (LLM) for explanations (optional — slower, requires API key). Instant engine explanations still appear immediately while AI loads.</label>
-<label>Provider <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select><span class="err" id="err-provider"></span></label>
-<label>Custom endpoint (optional; https only, or http://localhost) <input id="endpoint" placeholder="leave empty for the provider default"><span class="err" id="err-endpoint"></span></label>
-<label>Model (optional; blank = provider default, Gemini: gemini-flash-lite-latest. If you get "model no longer available", type e.g. gemini-3.8-flash) <input id="model"><span class="err" id="err-model"></span></label>
-<label>API key <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
-<label><input id="blunderAlerts" type="checkbox" style="width:auto"> Blunder alerts: flag your blunders (red <b>??</b>) and your opponent's blunders (green <b>!</b>) on the board and in the panel. Uses a little extra engine time. Applies immediately.</label>
-<label><input id="threatAlerts" type="checkbox" style="width:auto"> Opponent threat alerts: highlight mate-in-1 threats, forks, and hanging or attacked pieces with dashed red arrows and a panel callout. Instant (zero engine time). Applies immediately.</label>
-<label><input id="threatPlanner" type="checkbox" style="width:auto"> Threat planner (show planted future threats): visualize follow-up mate threats, forks, and attacked pieces of the suggested move with dashed violet arrows and a panel note. Instant (zero engine time). Applies immediately.</label>
-<label><input id="feedbackMode" type="checkbox" style="width:auto"> "I'll play myself" (Feedback Mode): zero live suggestions, arrows, threats, blunder marks, or live warnings during play; analyzes the completed game after game over with perceived rating &amp; takeaway. Applies immediately.</label>
+<label><span id="langLabel">Language</span> <select id="lang"><option value="en">English (EN)</option><option value="ko">한국어 (Korean)</option></select></label>
+<p id="introText">Instant engine-backed explanations are used by default and shown immediately with every suggested move. Optionally enable AI (LLM) explanations below (slower, requires your own API key). Keys are stored locally in this browser only.</p>
+<label><input id="useAi" type="checkbox" style="width:auto"> <span id="useAiText">Use AI (LLM) for explanations (optional — slower, requires API key). Instant engine explanations still appear immediately while AI loads.</span></label>
+<label><span id="providerLabel">Provider</span> <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select><span class="err" id="err-provider"></span></label>
+<label><span id="endpointLabel">Custom endpoint (optional; https only, or http://localhost)</span> <input id="endpoint" placeholder="leave empty for the provider default"><span class="err" id="err-endpoint"></span></label>
+<label><span id="modelLabel">Model (optional; blank = provider default, Gemini: gemini-flash-lite-latest. If you get "model no longer available", type e.g. gemini-3.8-flash)</span> <input id="model"><span class="err" id="err-model"></span></label>
+<label><span id="apiKeyLabel">API key</span> <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
+<label><input id="blunderAlerts" type="checkbox" style="width:auto"> <span id="blunderAlertsText">Blunder alerts: flag your blunders (red <b>??</b>) and your opponent's blunders (green <b>!</b>) on the board and in the panel. Uses a little extra engine time. Applies immediately.</span></label>
+<label><input id="threatAlerts" type="checkbox" style="width:auto"> <span id="threatAlertsText">Opponent threat alerts: highlight mate-in-1 threats, forks, and hanging or attacked pieces with dashed red arrows and a panel callout. Instant (zero engine time). Applies immediately.</span></label>
+<label><input id="threatPlanner" type="checkbox" style="width:auto"> <span id="threatPlannerText">Threat planner (show planted future threats): visualize follow-up mate threats, forks, and attacked pieces of the suggested move with dashed violet arrows and a panel note. Instant (zero engine time). Applies immediately.</span></label>
+<label><input id="feedbackMode" type="checkbox" style="width:auto"> <span id="feedbackModeText">"I'll play myself" (Feedback Mode): zero live suggestions, arrows, threats, blunder marks, or live warnings during play; analyzes the completed game after game over with perceived rating &amp; takeaway. Applies immediately.</span></label>
 <button id="save">Save</button> <span id="status" role="status"></span>
 <script type="module" src="options.js"></script></body></html>

@@ -7,11 +7,15 @@ import {
 import {
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
 } from './feedback.js';
+import {
+  LANG_KEY, DEFAULT_LANG, normalizeLang,
+} from './i18n.js';
 
 export {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, normalizeThreatPlanner,
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
+  LANG_KEY, DEFAULT_LANG, normalizeLang,
 };
 
 /** Origins already granted via manifest host_permissions (must match manifest.json). */

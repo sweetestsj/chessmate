@@ -3,6 +3,7 @@
 // Every returned explanation passes sanitize(): 1 punchy sentence, <= MAX_WORDS words, <= MAX_CHARS chars.
 
 import { parseFen, moveFacts, legalMoves, applyMove } from './san.js';
+import { normalizeLang, pieceName, josa } from './i18n.js';
 
 export const MAX_CHARS = 180;
 export const MAX_WORDS = 25; // hard cap: the 'why' is <= 25 words
@@ -151,7 +152,138 @@ export const IDEAS = {
   },
 };
 
-export const getIdea = (id) => (typeof id === 'string' && Object.hasOwn(IDEAS, id) ? IDEAS[id] : null);
+export const IDEAS_KO = {
+  'flank-pawn': {
+    aim: '측면 공간을 확보해 후속 돌파를 준비합니다',
+    tip: '중앙 주도권을 내주지 않으면서 측면 공간을 넓혀 상대 측면을 견제합니다.',
+  },
+  'pawn-lever': {
+    aim: '조용한 폰 레버로 상대 폰 구조를 흔듭니다',
+    tip: '무리 없이 폰 레버를 밀어 상대 폰 구조의 균형을 흔듭니다.',
+  },
+  'knight-rim': {
+    aim: '측면 경로를 거쳐 더 나은 요충지로 나이트를 보냅니다',
+    tip: '기물 손실 없이 가장자리를 돌아 유리한 전초기지로 나이트를 이동합니다.',
+  },
+  'knight-hop': {
+    aim: '의외의 경로로 나이트를 활발한 칸에 배치합니다',
+    tip: '예상 밖의 칸을 경유해 더 강력한 전초기지로 나이트를 보냅니다.',
+  },
+  fianchetto: {
+    aim: '긴 대각선에 비숍을 배치해 중앙을 겨냥합니다',
+    tip: '비숍을 긴 대각선에 피앙케토해 안전하게 중앙 압박을 높입니다.',
+  },
+  'rook-lift': {
+    aim: '열린 랭크나 파일로 룩을 끌어올려 공격에 가담시킵니다',
+    tip: '룩을 활발한 랭크로 끌어올려 안전하게 전투에 합류시킵니다.',
+  },
+  'queen-manoeuvre': {
+    aim: '퀸을 더 활발한 칸으로 재배치합니다',
+    tip: '의외의 칸으로 퀸을 옮겨 공격 조화를 매끄럽게 맞춥니다.',
+  },
+  'king-walk': {
+    aim: '킹을 더 안전하거나 활발한 칸으로 옮깁니다',
+    tip: '전황의 흐름을 놓치지 않으면서 킹을 더 안전한 칸으로 옮깁니다.',
+  },
+  retreat: {
+    aim: '기물을 뒤로 물려 전체 포지션의 조화를 지킵니다',
+    tip: '기물을 정돈해 전체 진영의 연결과 균형을 유지합니다.',
+  },
+  edge: {
+    aim: '가장자리 칸에서 상대 견제를 피하며 의외의 활약을 노립니다',
+    tip: '상대가 몰아내기 어려운 가장자리에서 꾸준히 영향력을 유지합니다.',
+  },
+  check: {
+    aim: '강제 체크로 공격 주도권을 쥡니다',
+    tip: '체크로 상대 응수를 강제하며 공격 흐름을 계속 이어갑니다.',
+  },
+  promotion: {
+    aim: '폰을 승진시켜 압도적인 공격력을 발휘합니다',
+    tip: '폰을 승진시켜 단숨에 결정적인 공격 공세를 펼칩니다.',
+  },
+  threat: {
+    aim: '상대 기물을 직접 노리는 공격 위협을 만듭니다',
+    tip: '직접 위협을 가해 주도권을 쥐고 상대의 양보를 이끌어냅니다.',
+  },
+  'king-attack': {
+    aim: '상대 킹 주변을 직접 겨냥해 화력을 집중합니다',
+    tip: '상대 킹 방향으로 화력을 모아 직접적인 공격을 전개합니다.',
+  },
+  capture: {
+    aim: '적극적인 교환으로 공격 라인을 엽니다',
+    tip: '적극적으로 기물을 잡아 공격 라인을 열고 주도권을 유지합니다.',
+  },
+  'pawn-storm': {
+    aim: '폰을 거세게 밀어 상대 킹의 수비벽을 엽니다',
+    tip: '폰을 전진시켜 상대 킹을 둘러싼 방어선 틈을 엽니다.',
+  },
+  'pawn-break': {
+    aim: '상대 폰 사슬을 강하게 타격해 라인을 엽니다',
+    tip: '상대 폰 사슬을 곧바로 흔들어 날카로운 공격 길을 엽니다.',
+  },
+  'forward-attack': {
+    aim: '상대 진영으로 적극 전진해 압박을 키웁니다',
+    tip: '상대 진영 깊숙이 밀고 들어가 공격 압박을 끌어올립니다.',
+  },
+  'castle-safety': {
+    aim: '폰 방패 뒤로 안전하게 캐슬링해 킹을 보호합니다',
+    tip: '지금 캐슬링해 상대의 위협으로부터 킹을 안전하게 대피시킵니다.',
+  },
+  'save-piece': {
+    aim: '위협받는 기물을 안전한 칸으로 피신시킵니다',
+    tip: '포지션 균형을 유지하면서 위협받는 기물을 안전하게 뒤로 뺍니다.',
+  },
+  'defend-piece': {
+    aim: '약점을 보강하거나 즉각적인 위협을 차단합니다',
+    tip: '취약한 지점을 보강해 상대의 즉각적인 위협을 깔끔히 막아냅니다.',
+  },
+  'king-shelter': {
+    aim: '킹 주변의 보호막을 한층 튼튼하게 보강합니다',
+    tip: '킹 주변 방어를 다져 핵심 칸들을 빈틈없이 보호합니다.',
+  },
+  prophylaxis: {
+    aim: '상대의 위협과 핀 노림수를 미리 차단합니다',
+    tip: '예방적 수로 상대의 공격 아이디어를 사전에 봉쇄합니다.',
+  },
+  'retreat-safety': {
+    aim: '노출된 기물을 든든한 칸으로 물려 진영을 정돈합니다',
+    tip: '노출된 기물을 안전한 칸으로 물려 수비를 굳건히 합니다.',
+  },
+  'eliminate-threat': {
+    aim: '진영 근처의 위험한 공격 기물을 제거합니다',
+    tip: '위협적인 공격 기물을 제거해 수비 부담을 덜어냅니다.',
+  },
+  'safe-development': {
+    aim: '무리 없이 안전한 칸으로 마이너 기물을 전개합니다',
+    tip: '위험을 감수하지 않고 안전한 칸으로 기물을 매끄럽게 전개합니다.',
+  },
+  'centre-control': {
+    aim: '낮은 리스크로 중앙 공간을 차분히 확보합니다',
+    tip: '중앙 공간을 차분히 장악해 탄탄한 기반을 다집니다.',
+  },
+  'solid-structure': {
+    aim: '튼튼한 폰 구조로 중앙을 안정적으로 뒷받침합니다',
+    tip: '폰 구조를 단단히 다져 중앙을 흔들림 없이 지킵니다.',
+  },
+  'castle-solid': {
+    aim: '안정적으로 캐슬링해 킹을 지키고 룩을 연결합니다',
+    tip: '부드럽게 캐슬링해 킹을 보호하고 양 룩을 연결합니다.',
+  },
+  simplify: {
+    aim: '부담 없는 교환으로 국면을 깔끔하게 단순화합니다',
+    tip: '깔끔한 교환으로 판을 단순화하고 변수를 최소화합니다.',
+  },
+  coordination: {
+    aim: '안전한 중앙 라인을 따라 기물 조화를 높입니다',
+    tip: '무리한 전진 없이 안전한 중앙 칸에서 기물 간 협력을 높입니다.',
+  },
+};
+
+export const getIdea = (id, lang = 'en') => {
+  if (typeof id !== 'string') return null;
+  if (normalizeLang(lang) === 'ko' && Object.hasOwn(IDEAS_KO, id)) return IDEAS_KO[id];
+  return Object.hasOwn(IDEAS, id) ? IDEAS[id] : null;
+};
 
 export function moveStr(m) {
   if (!m) return '';
@@ -499,27 +631,42 @@ function filePawnCounts(board, fileIdx, color) {
 }
 
 /** Concise, deterministic, engine-backed 1-sentence explanation (<= MAX_WORDS words, <= MAX_CHARS chars). */
-export function explainMove(input) {
+export function explainMove(input, opts = {}) {
   const { fen, best, pv, eval: ev, evalCp, mate, lines, mode, idea } = input || {};
+  const lang = normalizeLang(opts?.lang ?? input?.lang);
+  const ko = lang === 'ko';
+  const kp = (p) => pieceName(p, 'ko');
   const f = moveFacts(fen, best);
   const { cp, mate: mt } = normEval({ eval: ev, evalCp, mate });
   const lineList = Array.isArray(lines) ? lines : [];
-  const out = (s) => sanitize(s) || 'Keep your pieces active on key squares and shield your king.';
+  const out = (s) => sanitize(s) || (ko
+    ? '킹을 안전하게 지키면서 기물을 유리한 칸에 배치하세요.'
+    : 'Keep your pieces active on key squares and shield your king.');
 
   // a. Immediate checkmate
-  if (f?.mate) return out('Delivers checkmate immediately.');
+  if (f?.mate) return out(ko ? '즉시 체크메이트를 만듭니다.' : 'Delivers checkmate immediately.');
 
   // b. Mate in N
-  if (mt != null && mt > 0) return out(`Forces checkmate in ${mt} move${mt === 1 ? '' : 's'}.`);
+  if (mt != null && mt > 0) {
+    return out(ko
+      ? `${mt}수 안에 강제 체크메이트입니다.`
+      : `Forces checkmate in ${mt} move${mt === 1 ? '' : 's'}.`);
+  }
 
   // c. Getting mated
-  if (mt != null && mt < 0) return out('Defend your king immediately to avoid getting mated and look for counterplay.');
+  if (mt != null && mt < 0) {
+    return out(ko
+      ? '체크메이트를 피하려면 즉시 킹을 방어하고 역습을 노려야 합니다.'
+      : 'Defend your king immediately to avoid getting mated and look for counterplay.');
+  }
 
   // d. Prevents mate (rank-1 safe, rank-2 gets mated)
   const rank1Uci = moveStr(lineList[0]?.best);
   const isTopLine = !f || !rank1Uci || rank1Uci === f.uci;
   if (isTopLine && lineList.length >= 2 && (lineList[0]?.mate == null || lineList[0].mate > 0) && lineList[1]?.mate != null && lineList[1].mate < 0) {
-    return out('Only move—alternatives allow checkmate.');
+    return out(ko
+      ? '유일한 방어 수입니다—다른 수는 체크메이트를 허용합니다.'
+      : 'Only move—alternatives allow checkmate.');
   }
 
   let t = null;
@@ -533,6 +680,10 @@ export function explainMove(input) {
     const promoType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || null : null;
     const effectiveType = promoType || f.type;
     const moverVal = VALUES[effectiveType];
+    const movKo = kp(f.piece);
+    const capKo = f.captured ? kp(f.captured) : '';
+    const proKo = f.promotion ? kp(f.promotion) : '';
+    const thrKo = f.threatens ? kp(f.threatens) : '';
 
     // Lazy legal-reply / safety analysis on afterFen
     let afterMovesMemo;
@@ -578,21 +729,39 @@ export function explainMove(input) {
     const disc = detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy);
     if (disc) {
       if (disc.doubleCheck) {
-        t = f.promotion
-          ? `Deliver a double check by promoting to a ${f.promotion} so the enemy king is forced to move.`
-          : 'Deliver a double check so the enemy king is forced to move.';
+        if (ko) {
+          t = f.promotion
+            ? `${proKo}${josa(proKo, '으로/로')} 승진하며 더블 체크를 걸어 상대 킹을 강제로 움직이게 합니다.`
+            : '더블 체크를 걸어 상대 킹이 반드시 움직이게 합니다.';
+        } else {
+          t = f.promotion
+            ? `Deliver a double check by promoting to a ${f.promotion} so the enemy king is forced to move.`
+            : 'Deliver a double check so the enemy king is forced to move.';
+        }
       } else if (f.promotion && f.captured) {
-        t = `Capture the ${f.captured} and promote to a ${f.promotion} to unleash a discovered check on the enemy king.`;
+        t = ko
+          ? `${capKo}${josa(capKo, '을/를')} 잡고 ${proKo}${josa(proKo, '으로/로')} 승진하며 디스커버드 체크를 겁니다.`
+          : `Capture the ${f.captured} and promote to a ${f.promotion} to unleash a discovered check on the enemy king.`;
       } else if (f.promotion && f.threatens) {
-        t = `Promote to a ${f.promotion} to unleash a discovered check while attacking the enemy ${f.threatens}.`;
+        t = ko
+          ? `${proKo}${josa(proKo, '으로/로')} 승진해 디스커버드 체크를 걸면서 상대 ${thrKo}${josa(thrKo, '을/를')} 공격합니다.`
+          : `Promote to a ${f.promotion} to unleash a discovered check while attacking the enemy ${f.threatens}.`;
       } else if (f.promotion) {
-        t = `Promote the pawn to a ${f.promotion} and unleash a discovered check on the enemy king.`;
+        t = ko
+          ? `폰을 ${proKo}${josa(proKo, '으로/로')} 승진시키며 상대 킹에 디스커버드 체크를 겁니다.`
+          : `Promote the pawn to a ${f.promotion} and unleash a discovered check on the enemy king.`;
       } else if (f.captured) {
-        t = `Capture the ${f.captured} while unleashing a discovered check on the enemy king.`;
+        t = ko
+          ? `${capKo}${josa(capKo, '을/를')} 잡으면서 상대 킹에 디스커버드 체크를 겁니다.`
+          : `Capture the ${f.captured} while unleashing a discovered check on the enemy king.`;
       } else if (f.threatens) {
-        t = `Unleash a discovered check while your ${f.piece} attacks the enemy ${f.threatens}.`;
+        t = ko
+          ? `디스커버드 체크를 걸면서 ${movKo}${josa(movKo, '으로/로')} 상대 ${thrKo}${josa(thrKo, '을/를')} 공격합니다.`
+          : `Unleash a discovered check while your ${f.piece} attacks the enemy ${f.threatens}.`;
       } else {
-        t = `Move your ${f.piece} to unleash a discovered check against the enemy king.`;
+        t = ko
+          ? `${movKo}${josa(movKo, '을/를')} 옮겨 상대 킹에 디스커버드 체크를 겁니다.`
+          : `Move your ${f.piece} to unleash a discovered check against the enemy king.`;
       }
     }
 
@@ -620,7 +789,14 @@ export function explainMove(input) {
       if (targets.length >= 2) {
         targets.sort((a, b) => b.rank - a.rank);
         const p1 = NAMES[targets[0].tt], p2 = NAMES[targets[1].tt];
-        t = p1 === p2 ? `Fork the enemy ${p1}s to win material.` : `Fork the enemy ${p1} and ${p2} to win material.`;
+        if (ko) {
+          const kp1 = kp(p1), kp2 = kp(p2);
+          t = kp1 === kp2
+            ? `상대 ${kp1} 둘을 동시에 포크해 기물 이득을 노립니다.`
+            : `상대 ${kp1}${josa(kp1, '과/와')} ${kp2}${josa(kp2, '을/를')} 동시에 포크해 기물 이득을 노립니다.`;
+        } else {
+          t = p1 === p2 ? `Fork the enemy ${p1}s to win material.` : `Fork the enemy ${p1} and ${p2} to win material.`;
+        }
       }
     }
 
@@ -629,39 +805,84 @@ export function explainMove(input) {
       const pvGain = pvMaterialGain(fen, pv, color);
       const downHeavy = cp != null && cp <= -150;
       if (!canRecapture) {
-        t = downHeavy
-          ? `Capture the ${f.captured} on ${toSq} to win back material.`
-          : `Win the undefended ${f.captured} on ${toSq}.`;
+        if (ko) {
+          t = downHeavy
+            ? `${toSq}의 ${capKo}${josa(capKo, '을/를')} 잡아 기물 열세를 만회합니다.`
+            : `${toSq}에 있는 무방비 ${capKo}${josa(capKo, '을/를')} 잡습니다.`;
+        } else {
+          t = downHeavy
+            ? `Capture the ${f.captured} on ${toSq} to win back material.`
+            : `Win the undefended ${f.captured} on ${toSq}.`;
+        }
       } else if (f.capturedValue > moverVal && effectiveType !== 'k') {
-        t = downHeavy
-          ? `Capture the ${f.captured} on ${toSq} to win back material.`
-          : `Capture the ${f.captured} on ${toSq} to win material.`;
+        if (ko) {
+          t = downHeavy
+            ? `${toSq}의 ${capKo}${josa(capKo, '을/를')} 잡아 기물을 되찾습니다.`
+            : `${toSq}의 ${capKo}${josa(capKo, '을/를')} 잡아 기물 이득을 봅니다.`;
+        } else {
+          t = downHeavy
+            ? `Capture the ${f.captured} on ${toSq} to win back material.`
+            : `Capture the ${f.captured} on ${toSq} to win material.`;
+        }
       } else if (pvGain > 0) {
-        t = downHeavy
-          ? `Capture the ${f.captured} to win back material.`
-          : `Capture the ${f.captured} to gain material.`;
+        if (ko) {
+          t = downHeavy
+            ? `${capKo}${josa(capKo, '을/를')} 잡아 기물 차이를 좁힙니다.`
+            : `${capKo}${josa(capKo, '을/를')} 잡아 기물 이득을 얻습니다.`;
+        } else {
+          t = downHeavy
+            ? `Capture the ${f.captured} to win back material.`
+            : `Capture the ${f.captured} to gain material.`;
+        }
       } else if (f.capturedValue === moverVal && pvGain <= 0) {
         if (f.capturedValue >= 3) {
-          t = `Capture the ${f.captured} to trade pieces and simplify.`;
+          t = ko
+            ? `${capKo}${josa(capKo, '을/를')} 교환해 판을 단순화합니다.`
+            : `Capture the ${f.captured} to trade pieces and simplify.`;
         } else {
-          t = f.enPassant
-            ? 'Capture the pawn en passant to trade pawns and open lines.'
-            : 'Capture the pawn to trade pawns and open lines.';
+          if (ko) {
+            t = f.enPassant
+              ? '앙파상으로 폰을 교환해 열린 라인을 만듭니다.'
+              : '폰을 교환해 공격 라인을 엽니다.';
+          } else {
+            t = f.enPassant
+              ? 'Capture the pawn en passant to trade pawns and open lines.'
+              : 'Capture the pawn to trade pawns and open lines.';
+          }
         }
       } else if (f.capturedValue >= moverVal) {
-        t = `Capture the ${f.captured} to gain material.`;
+        t = ko
+          ? `${capKo}${josa(capKo, '을/를')} 잡아 기물 우위를 얻습니다.`
+          : `Capture the ${f.captured} to gain material.`;
       } else if (f.check) {
-        t = `Capture the ${f.captured} with check to expose the enemy king.`;
+        t = ko
+          ? `체크와 함께 ${capKo}${josa(capKo, '을/를')} 잡아 상대 킹을 노출시킵니다.`
+          : `Capture the ${f.captured} with check to expose the enemy king.`;
       } else {
-        t = `Capture the ${f.captured} to disrupt the enemy position.`;
+        t = ko
+          ? `${capKo}${josa(capKo, '을/를')} 잡아 상대 진영을 흔듭니다.`
+          : `Capture the ${f.captured} to disrupt the enemy position.`;
       }
     }
 
     // h. Pin / Skewer
     if (!t && moverNoEqualLoss) {
       const ps = detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal);
-      if (ps?.kind === 'skewer') t = `Skewer the enemy ${NAMES[ps.first]} to win the ${NAMES[ps.second]} behind it.`;
-      else if (ps?.kind === 'pin') t = `Pin the ${NAMES[ps.first]} to the ${NAMES[ps.second]} to restrict its movement.`;
+      if (ps?.kind === 'skewer') {
+        if (ko) {
+          const p1 = kp(NAMES[ps.first]), p2 = kp(NAMES[ps.second]);
+          t = `상대 ${p1}${josa(p1, '을/를')} 스큐어로 겨냥해 뒤의 ${p2}${josa(p2, '을/를')} 노립니다.`;
+        } else {
+          t = `Skewer the enemy ${NAMES[ps.first]} to win the ${NAMES[ps.second]} behind it.`;
+        }
+      } else if (ps?.kind === 'pin') {
+        if (ko) {
+          const p1 = kp(NAMES[ps.first]), p2 = kp(NAMES[ps.second]);
+          t = `상대 ${p1}${josa(p1, '을/를')} ${p2} 앞에 핀으로 묶어 움직임을 제한합니다.`;
+        } else {
+          t = `Pin the ${NAMES[ps.first]} to the ${NAMES[ps.second]} to restrict its movement.`;
+        }
+      }
     }
 
     // i. Saves an attacked piece (non-pawn, non-king attacked dangerously before move, strictly safe after)
@@ -675,112 +896,195 @@ export function explainMove(input) {
       const defendedBefore = squareAttackers(beforeBoard, f.fromFile, f.fromRank, color).length > 0;
       const dangerouslyAttacked = beforeAtks.some((a) => (a.type !== 'k' && VALUES[a.type] < moverVal) || !defendedBefore);
       if (dangerouslyAttacked) {
-        t = `Save your attacked ${f.piece} by moving it to safety on ${toSq}.`;
+        t = ko
+          ? `공격받는 ${movKo}${josa(movKo, '을/를')} 안전한 ${toSq} 칸으로 피합니다.`
+          : `Save your attacked ${f.piece} by moving it to safety on ${toSq}.`;
       }
     }
 
     // j. Promotion with check / Castling with check / Check with threat / Check
     if (!t && f.check) {
-      if (f.promotion) t = `Promote the pawn to a ${f.promotion} with check for a decisive surge in material.`;
-      else if (f.castle) t = `Castle ${f.castle} with check to tuck your king safely and seize the initiative.`;
-      else if (f.threatens && moverSafeNotHung) t = `Give check to force a reply while attacking the ${f.threatens}.`;
-      else t = 'Give check to force a reply and keep the initiative.';
+      if (f.promotion) {
+        t = ko
+          ? `체크와 함께 폰을 ${proKo}${josa(proKo, '으로/로')} 승진시켜 큰 기물 우위를 얻습니다.`
+          : `Promote the pawn to a ${f.promotion} with check for a decisive surge in material.`;
+      } else if (f.castle) {
+        t = ko
+          ? `체크를 걸며 ${f.castle === 'kingside' ? '킹사이드' : '퀸사이드'} 캐슬링으로 킹을 지키고 주도권을 잡습니다.`
+          : `Castle ${f.castle} with check to tuck your king safely and seize the initiative.`;
+      } else if (f.threatens && moverSafeNotHung) {
+        t = ko
+          ? `체크로 응수를 강제하면서 상대 ${thrKo}${josa(thrKo, '을/를')} 동시에 공격합니다.`
+          : `Give check to force a reply while attacking the ${f.threatens}.`;
+      } else {
+        t = ko
+          ? '체크를 걸어 상대 응수를 강제하며 주도권을 유지합니다.'
+          : 'Give check to force a reply and keep the initiative.';
+      }
     }
 
     // k. Promotion / Passed pawn push
     if (!t && f.promotion) {
-      t = `Promote the pawn to a ${f.promotion} for an immediate, decisive surge in material.`;
+      t = ko
+        ? `폰을 ${proKo}${josa(proKo, '으로/로')} 승진시켜 결정적인 기물 우위를 확보합니다.`
+        : `Promote the pawn to a ${f.promotion} for an immediate, decisive surge in material.`;
     }
     if (!t && isPassedPawnPush(afterBoard, f, enemy) && (!hangingFree || (cp != null && cp >= 150))) {
-      t = `Advance your passed pawn toward promotion on the ${FILES[f.toFile]}-file.`;
+      t = ko
+        ? `${FILES[f.toFile]}열의 패스트 폰을 승진 칸으로 전진시킵니다.`
+        : `Advance your passed pawn toward promotion on the ${FILES[f.toFile]}-file.`;
     }
 
     // l. Direct threat
     if (!t && f.threatens && moverSafeNotHung) {
-      t = `Attack the enemy ${f.threatens} with your ${f.piece} to force a retreat.`;
+      t = ko
+        ? `${movKo}${josa(movKo, '으로/로')} 상대 ${thrKo}${josa(thrKo, '을/를')} 공격해 후퇴를 강요합니다.`
+        : `Attack the enemy ${f.threatens} with your ${f.piece} to force a retreat.`;
     }
 
     // m. Only move / forcing move (rank-1 >= 150cp better than rank-2)
     if (!t && isTopLine && lineList.length >= 2 && typeof lineList[0]?.evalCp === 'number' && typeof lineList[1]?.evalCp === 'number' &&
       lineList[0].evalCp - lineList[1].evalCp >= 150) {
-      t = 'Only sound move—alternatives lose significant ground.';
+      t = ko
+        ? '유일하게 건전한 수입니다—다른 수는 큰 손실을 봅니다.'
+        : 'Only sound move—alternatives lose significant ground.';
     }
 
     // n. Vibe-aware explanations (gimmicky, aggressive, defensive, solid)
     const underPressure = cp != null && cp <= -300 && !f.captured && !f.check;
-    const g = getIdea(idea);
+    const g = getIdea(idea, lang);
     if (!t && mode === 'gimmicky' && !underPressure) {
-      t = g ? g.tip : `Play an offbeat ${f.piece} line that surprises your opponent while staying sound.`;
+      t = g ? g.tip : (ko
+        ? `상대의 허를 찌르면서도 건전한 ${movKo} 변칙 수를 둡니다.`
+        : `Play an offbeat ${f.piece} line that surprises your opponent while staying sound.`);
     } else if (!t && mode === 'aggressive' && !underPressure) {
-      t = g ? g.tip : `Press forward actively with your ${f.piece} to build attacking pressure.`;
+      t = g ? g.tip : (ko
+        ? `${movKo}${josa(movKo, '으로/로')} 적극 전진해 공격 압박을 높입니다.`
+        : `Press forward actively with your ${f.piece} to build attacking pressure.`);
     } else if (!t && mode === 'defensive') {
       if (g) t = g.tip;
-      else if (f.castle) t = 'Castle now to tuck your king safely away from enemy threats.';
-      else if (underPressure) t = `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
-      else t = `Keep your ${f.piece} guarding key squares and protect your king.`;
+      else if (f.castle) t = ko
+        ? '캐슬링으로 킹을 상대 위협에서 안전하게 피신시킵니다.'
+        : 'Castle now to tuck your king safely away from enemy threats.';
+      else if (underPressure) t = ko
+        ? `압박 속에서도 약한 칸을 가리고 ${movKo}${josa(movKo, '으로/로')} 탄탄히 수비합니다.`
+        : `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
+      else t = ko
+        ? `${movKo}${josa(movKo, '으로/로')} 핵심 칸을 지키며 킹을 보호합니다.`
+        : `Keep your ${f.piece} guarding key squares and protect your king.`;
     } else if (!t && mode === 'solid' && !underPressure) {
       if (g) t = g.tip;
-      else if (f.castle) t = 'Castle smoothly to safeguard your king and connect your rooks.';
-      else if (f.develops) t = `Develop your ${f.piece} smoothly onto a safe square without taking risks.`;
-      else t = `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
+      else if (f.castle) t = ko
+        ? '부드럽게 캐슬링해 킹을 보호하고 양 룩을 연결합니다.'
+        : 'Castle smoothly to safeguard your king and connect your rooks.';
+      else if (f.develops) t = ko
+        ? `무리 없이 ${movKo}${josa(movKo, '을/를')} 안전한 칸으로 전개합니다.`
+        : `Develop your ${f.piece} smoothly onto a safe square without taking risks.`;
+      else t = ko
+        ? `균형을 지키며 리스크 없이 ${movKo}${josa(movKo, '을/를')} 안정적으로 배치합니다.`
+        : `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
     }
 
     // o. Opening & positional principles
     if (!t) {
       if (f.castle) {
-        t = 'Castle now to tuck your king safely behind pawns and bring the rook into play.';
+        t = ko
+          ? '캐슬링으로 킹을 폰 방패 뒤에 숨기고 룩을 경기에 투입합니다.'
+          : 'Castle now to tuck your king safely behind pawns and bring the rook into play.';
       } else if (underPressure) {
-        t = `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
+        t = ko
+          ? `압박 속에서도 약한 칸을 가리고 ${movKo}${josa(movKo, '으로/로')} 탄탄히 수비합니다.`
+          : `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
       } else if (f.develops) {
-        t = `Develop your ${f.piece} off its starting square to control central squares and clear space to castle.`;
+        t = ko
+          ? `${movKo}${josa(movKo, '을/를')} 전개해 중앙 칸을 장악하고 캐슬링 공간을 확보합니다.`
+          : `Develop your ${f.piece} off its starting square to control central squares and clear space to castle.`;
       } else if (f.type === 'p' && f.centre) {
-        t = 'Stake out central space with your pawn to open lines for your minor pieces.';
+        t = ko
+          ? '폰으로 중앙 공간을 확보해 기물들의 전개 길을 엽니다.'
+          : 'Stake out central space with your pawn to open lines for your minor pieces.';
       } else if (f.type === 'r') {
         const { mine, opp } = filePawnCounts(afterBoard, f.toFile, color);
         const fileChar = FILES[f.toFile];
         const relRank = color === 'w' ? f.toRank : 7 - f.toRank;
         if (f.fromFile !== f.toFile && mine === 0 && opp === 0) {
-          t = `Place your rook on the open ${fileChar}-file to control key squares.`;
+          t = ko
+            ? `열린 ${fileChar}열에 룩을 배치해 핵심 라인을 장악합니다.`
+            : `Place your rook on the open ${fileChar}-file to control key squares.`;
         } else if (f.fromFile !== f.toFile && mine === 0 && opp > 0) {
-          t = `Place your rook on the semi-open ${fileChar}-file to target the enemy pawn.`;
+          t = ko
+            ? `반열린 ${fileChar}열에 룩을 두어 상대 폰을 압박합니다.`
+            : `Place your rook on the semi-open ${fileChar}-file to target the enemy pawn.`;
         } else if (relRank === 6) {
-          t = 'Invade the seventh rank with your rook to tie down the enemy pieces.';
+          t = ko
+            ? '7랭크로 룩을 침투시켜 상대 기물들을 묶어둡니다.'
+            : 'Invade the seventh rank with your rook to tie down the enemy pieces.';
         } else {
-          t = 'Reposition your rook to a more active square that keeps your pieces coordinated.';
+          t = ko
+            ? '기물 조화를 유지하며 룩을 더 활발한 칸으로 재배치합니다.'
+            : 'Reposition your rook to a more active square that keeps your pieces coordinated.';
         }
       } else if (f.type === 'k' && f.pieceCount <= 12) {
-        t = 'Activate your king in the endgame to support your pawns and control key squares.';
+        t = ko
+          ? '엔드게임에서 킹을 전선으로 올려 폰을 지원하고 핵심 칸을 장악합니다.'
+          : 'Activate your king in the endgame to support your pawns and control key squares.';
       } else if (f.type === 'k') {
-        t = 'Step your king to a safer square away from enemy threats.';
+        t = ko
+          ? '상대 위협에서 벗어나 킹을 더 안전한 칸으로 옮깁니다.'
+          : 'Step your king to a safer square away from enemy threats.';
       } else if (f.centre) {
-        t = `Place your ${f.piece} in the centre where it controls far more squares.`;
+        t = ko
+          ? `${movKo}${josa(movKo, '을/를')} 중앙에 배치해 훨씬 많은 칸을 통제합니다.`
+          : `Place your ${f.piece} in the centre where it controls far more squares.`;
       } else if (f.type === 'p') {
         const centralBand = f.toFile >= 2 && f.toFile <= 5 && ((color === 'w' && f.toRank >= 2 && f.toRank <= 4) || (color === 'b' && f.toRank >= 3 && f.toRank <= 5));
-        t = centralBand
-          ? 'Advance your pawn to claim space and support your pieces.'
-          : 'Push your pawn to gain space and restrict the enemy pieces.';
+        if (ko) {
+          t = centralBand
+            ? '폰을 전진시켜 공간을 넓히고 아군 기물을 지원합니다.'
+            : '폰을 전진시켜 공간을 확보하고 상대 기물의 움직임을 제한합니다.';
+        } else {
+          t = centralBand
+            ? 'Advance your pawn to claim space and support your pieces.'
+            : 'Push your pawn to gain space and restrict the enemy pieces.';
+        }
       } else {
-        t = `Reposition your ${f.piece} to a more active square that keeps your pieces coordinated.`;
+        t = ko
+          ? `${movKo}${josa(movKo, '을/를')} 더 활발한 칸으로 옮겨 기물 조화를 높입니다.`
+          : `Reposition your ${f.piece} to a more active square that keeps your pieces coordinated.`;
       }
     }
   } else {
     // No valid moveFacts (missing/invalid FEN or move)
-    const g = getIdea(idea);
+    const g = getIdea(idea, lang);
     if (isTopLine && lineList.length >= 2 && typeof lineList[0]?.evalCp === 'number' && typeof lineList[1]?.evalCp === 'number' &&
       lineList[0].evalCp - lineList[1].evalCp >= 150) {
-      t = 'Only sound move—alternatives lose significant ground.';
+      t = ko
+        ? '유일하게 건전한 수입니다—다른 수는 큰 손실을 봅니다.'
+        : 'Only sound move—alternatives lose significant ground.';
     } else if (mode === 'gimmicky' && !(cp != null && cp <= -300)) {
-      t = g ? g.tip : 'Play an offbeat line that surprises your opponent while staying sound.';
+      t = g ? g.tip : (ko
+        ? '건전함을 유지하면서 상대의 허를 찌르는 변칙적인 수를 둡니다.'
+        : 'Play an offbeat line that surprises your opponent while staying sound.');
     } else if (mode === 'aggressive' && !(cp != null && cp <= -300)) {
-      t = g ? g.tip : 'Press forward actively to seize the initiative and challenge the enemy king.';
+      t = g ? g.tip : (ko
+        ? '적극적으로 전진해 주도권을 쥐고 상대 킹을 압박합니다.'
+        : 'Press forward actively to seize the initiative and challenge the enemy king.');
     } else if (mode === 'defensive') {
-      t = g ? g.tip : 'Protect weak squares and keep your king shielded from enemy threats.';
+      t = g ? g.tip : (ko
+        ? '약한 칸을 보호하고 상대 위협으로부터 킹을 안전하게 지킵니다.'
+        : 'Protect weak squares and keep your king shielded from enemy threats.');
     } else if (mode === 'solid' && !(cp != null && cp <= -300)) {
-      t = g ? g.tip : 'Keep your pieces coordinated on safe squares with minimal positional risk.';
+      t = g ? g.tip : (ko
+        ? '포지션 리스크를 최소화하며 안전한 칸에 기물 조화를 유지합니다.'
+        : 'Keep your pieces coordinated on safe squares with minimal positional risk.');
     } else if (cp != null && cp <= -300) {
-      t = 'Stay solid under pressure by shielding weak squares and defending with your pieces.';
+      t = ko
+        ? '압박 속에서도 약한 칸을 가리고 기물들로 탄탄히 수비합니다.'
+        : 'Stay solid under pressure by shielding weak squares and defending with your pieces.';
     } else {
-      t = 'Claim active squares with your pieces while keeping your king well protected.';
+      t = ko
+        ? '킹을 안전하게 지키면서 기물을 유리한 칸에 배치하세요.'
+        : 'Claim active squares with your pieces while keeping your king well protected.';
     }
   }
 
