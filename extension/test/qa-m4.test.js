@@ -11,7 +11,7 @@ test('QA M4: BUILTIN_ORIGINS match manifest host_permissions', () => {
 });
 test('QA M4: every module imported by content.js/panel.js is web accessible', () => {
   const war = manifest.web_accessible_resources[0].resources;
-  for (const f of ['content', 'panel', 'overlay', 'turn', 'board', 'rationale', 'fairplay']) {
+  for (const f of ['content', 'panel', 'overlay', 'turn', 'board', 'rationale', 'explainer', 'fairplay']) {
     const src = readFileSync(new URL(`../src/${f}.js`, import.meta.url), 'utf8');
     for (const m of src.matchAll(/from '\.\/([\w-]+)\.js'/g)) assert.ok(war.includes(`src/${m[1]}.js`), `${f} imports ${m[1]}`);
   }

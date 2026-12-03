@@ -45,8 +45,10 @@ test('createBanner is warning-only (no disable hook)', () => {
 
 test('validateSettings', () => {
   assert.equal(validateSettings({ provider: 'openai' }).ok, true);
-  assert.equal(validateSettings({ provider: 'openai' }).warnings.length, 1);
-  assert.equal(validateSettings({ provider: 'openai', apiKey: 'k' }).warnings.length, 0);
+  assert.equal(validateSettings({ provider: 'openai' }).warnings.length, 0);
+  assert.equal(validateSettings({ provider: 'openai', useAi: false }).warnings.length, 0);
+  assert.equal(validateSettings({ provider: 'openai', useAi: true }).warnings.length, 1);
+  assert.equal(validateSettings({ provider: 'openai', useAi: true, apiKey: 'k' }).warnings.length, 0);
   assert.ok(validateSettings({ provider: 'nope' }).errors.provider);
   assert.ok(validateSettings({ provider: 'openai', endpoint: 'http://evil.com/v1' }).errors.endpoint);
   assert.ok(validateSettings({ provider: 'openai', endpoint: 'not a url' }).errors.endpoint);
@@ -79,4 +81,12 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   assert.ok(war.has('vendor/stockfish/stockfish-lite-single.js') && war.has('vendor/stockfish/stockfish-lite-single.wasm'));
   assert.deepEqual(m.optional_host_permissions.sort(), ['http://127.0.0.1/*', 'http://localhost/*', 'https://*/*']);
   assert.equal(m.permissions.length, 1);
+});
+
+test('options.html & options.js expose useAi opt-in toggle and gemini-flash-lite-latest hint', () => {
+  const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
+  assert.match(html, /id="useAi"/);
+  assert.match(html, /gemini-flash-lite-latest/);
+  const js = readFileSync(new URL('../src/options.js', import.meta.url), 'utf8');
+  assert.match(js, /useAi/);
 });

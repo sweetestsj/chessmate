@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { panelPosition, moveLabel, createPanel, requestRationale, createPanelFlow, findPanel } from '../src/panel.js';
+import { panelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel } from '../src/panel.js';
 import { handleMessage } from '../src/background.js';
 
 function fakeDoc() {
@@ -35,10 +35,16 @@ test('panel renders via textContent, markup not interpreted', () => {
   assert.equal(root.style.pointerEvents, 'none');
   assert.equal(root.style.left, '616px');
   assert.ok(root.textContent.includes('Thinking…'));
+  p.result('e2e4', { text: 'Engine explanation.', source: 'engine' });
+  assert.ok(root.textContent.includes('Source: Engine'));
+  assert.ok(!root.textContent.includes('API key'));
+  assert.ok(!root.textContent.includes('check options'));
   p.result('e2e4', { text: '<img src=x onerror=alert(1)>', source: 'fallback' });
   assert.ok(root.textContent.includes('<img src=x onerror=alert(1)>'));
+  assert.ok(root.textContent.includes('Source: Engine · no API key · '));
   assert.ok(root.textContent.includes('add an API key in options'));
   p.result('e2e4', { text: 'Good.', source: 'llm' });
+  assert.ok(root.textContent.includes('Source: AI'));
   assert.ok(!root.textContent.includes('API key'));
   p.clear();
   assert.equal(root.style.display, 'none');
@@ -46,28 +52,57 @@ test('panel renders via textContent, markup not interpreted', () => {
   assert.ok(root.removed);
 });
 
-test('requestRationale: uses background reply, falls back on failure', async () => {
+test('reasonLine formats engine, llm, missing key, and AI error states cleanly', () => {
+  assert.deepEqual(reasonLine('engine'), { text: 'Source: Engine', link: null });
+  assert.deepEqual(reasonLine('llm'), { text: 'Source: AI', link: null });
+  assert.deepEqual(reasonLine('fallback', 'no key'), { text: 'Source: Engine · no API key · ', link: 'add an API key in options' });
+  assert.deepEqual(reasonLine('fallback', 'HTTP 429 rate limited'), { text: 'Source: Engine · AI error: HTTP 429 rate limited · ', link: 'check options' });
+});
+
+test('requestRationale: uses background reply, preserves engine source, falls back on failure', async () => {
   let sent;
-  const ok = await requestRationale({ fen: 'f', best: 'e2e4', junk: 1 }, { sendMessage: async (m) => { sent = m; return { text: 'hi', source: 'llm' }; }, fallback: () => 'FB' });
+  const ok = await requestRationale({ fen: 'f', best: 'e2e4', lines: [{ best: 'e2e4' }], junk: 1 }, { sendMessage: async (m) => { sent = m; return { text: 'hi', source: 'llm' }; }, fallback: () => 'FB' });
   assert.deepEqual(ok, { text: 'hi', source: 'llm' });
   assert.equal(sent.type, 'chessmate:explain'); assert.equal(sent.input.junk, undefined);
+  assert.deepEqual(sent.input.lines, [{ best: 'e2e4' }]);
+  const eng = await requestRationale({ best: 'e2e4' }, { sendMessage: async () => ({ text: 'eng', source: 'engine' }), fallback: () => 'FB' });
+  assert.deepEqual(eng, { text: 'eng', source: 'engine' });
   for (const sendMessage of [async () => { throw new Error('x'); }, async () => undefined, () => { throw new Error('sync'); }]) {
     assert.deepEqual(await requestRationale({ best: 'e2e4' }, { sendMessage, fallback: () => 'FB' }), { text: 'FB', source: 'fallback', reason: 'extension messaging failed' });
   }
 });
 
-test('flow discards stale results and clear invalidates', async () => {
+test('flow renders instant engine immediately (never thinking), discards stale AI results, and skips AI when shouldUseAi is false', async () => {
   const calls = []; const log = [];
-  const panel = { thinking: (b) => log.push(['t', b]), result: (b, r) => log.push(['r', b, r.text]), clear: () => log.push(['c']) };
-  const flow = createPanelFlow({ panel, explain: (i) => new Promise((res) => calls.push({ i, res })) });
+  const panel = { thinking: (b) => log.push(['t', b]), result: (b, r) => log.push(['r', b, r.text, r.source, r.reason]), clear: () => log.push(['c']) };
+  const flow = createPanelFlow({ panel, instantExplain: (i) => `instant:${i.best}`, explain: (i) => new Promise((res) => calls.push({ i, res })) });
   const a = flow.show('e2e4', { evalCp: 10 }, 'f1');
   const b = flow.show('d2d4', {}, 'f2');
+  assert.deepEqual(log.filter((l) => l[0] === 't'), []);
+  assert.deepEqual(log.slice(0, 2), [['r', 'e2e4', 'instant:e2e4', 'engine', undefined], ['r', 'd2d4', 'instant:d2d4', 'engine', undefined]]);
   calls[0].res({ text: 'old', source: 'llm' }); calls[1].res({ text: 'new', source: 'llm' });
   await Promise.all([a, b]);
-  assert.deepEqual(log.filter((l) => l[0] === 'r'), [['r', 'd2d4', 'new']]);
+  assert.deepEqual(log.filter((l) => l[0] === 'r'), [
+    ['r', 'e2e4', 'instant:e2e4', 'engine', undefined],
+    ['r', 'd2d4', 'instant:d2d4', 'engine', undefined],
+    ['r', 'd2d4', 'new', 'llm', undefined],
+  ]);
   assert.equal(calls[0].i.fen, 'f1');
   const c = flow.show('g1f3', {}, 'f3'); flow.clear(); calls[2].res({ text: 'late', source: 'llm' }); await c;
   assert.ok(!log.some((l) => l[2] === 'late'));
+
+  // AI fallback keeps instantText with source: 'fallback' + reason
+  const flowErr = createPanelFlow({ panel, instantExplain: () => 'Engine kept.', explain: async () => ({ text: 'ignored', source: 'fallback', reason: 'HTTP 500' }) });
+  await flowErr.show('e2e4', {}, 'f4');
+  assert.deepEqual(log.at(-1), ['r', 'e2e4', 'Engine kept.', 'fallback', 'HTTP 500']);
+
+  // shouldUseAi: false triggers zero explain() calls and returns instant engine result
+  let aiCalled = 0;
+  const flowOff = createPanelFlow({ panel, instantExplain: () => 'Instant off.', shouldUseAi: () => false, explain: async () => { aiCalled++; return { text: 'ai', source: 'llm' }; } });
+  const offRes = await flowOff.show('e2e4', {}, 'f5');
+  assert.equal(aiCalled, 0);
+  assert.deepEqual(offRes, { text: 'Instant off.', source: 'engine' });
+  assert.deepEqual(log.at(-1), ['r', 'e2e4', 'Instant off.', 'engine', undefined]);
 });
 
 test('background handler', async () => {

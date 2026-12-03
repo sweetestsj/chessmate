@@ -250,7 +250,7 @@ test('QA: gimmicky rationale <=25 words / MAX_CHARS even with huge / hostile LLM
   };
   for (const provider of Object.keys(bodies)) {
     const svc = createRationaleService({
-      getSettings: async () => ({ provider, endpoint: 'https://x.test/v1', model: 'm', apiKey: 'k', timeoutMs: 1000 }),
+      getSettings: async () => ({ provider, endpoint: 'https://x.test/v1', model: 'm', apiKey: 'k', timeoutMs: 1000, useAi: true }),
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => bodies[provider] }),
     });
     const r = await svc.explain({ fen: START, best: 'b1a3', mode: 'gimmicky', idea: 'knight-rim', evalCp: -20 });
@@ -260,7 +260,7 @@ test('QA: gimmicky rationale <=25 words / MAX_CHARS even with huge / hostile LLM
   const hostile = ['x'.repeat(5000), '漢字'.repeat(3000), '- a\n- b\n'.repeat(100), '```js\n' + long + '\n```' + 'short answer here.', `${long} ${long}`, 'One. Two. Three. '.repeat(50)];
   for (const t of hostile) {
     const svc = createRationaleService({
-      getSettings: async () => ({ provider: 'openai', endpoint: 'https://x.test/v1', model: 'm', apiKey: 'k' }),
+      getSettings: async () => ({ provider: 'openai', endpoint: 'https://x.test/v1', model: 'm', apiKey: 'k', useAi: true }),
       fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: t } }] }) }),
     });
     const r = await svc.explain({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn' });

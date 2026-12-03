@@ -25,10 +25,11 @@ async function init() {
   $('learning').textContent = LEARNING_TEXT;
   const s = await getSettings();
   for (const f of FIELDS) $(f).value = s[f] || '';
+  $('useAi').checked = Boolean(s.useAi);
   $('blunderAlerts').checked = await loadBlunderEnabled();
   $('blunderAlerts').addEventListener('change', () => { saveBlunderEnabled($('blunderAlerts').checked); setStatus(`Blunder alerts ${$('blunderAlerts').checked ? 'on' : 'off'}.`, 'ok'); });
   $('save').addEventListener('click', async () => {
-    const v = {};
+    const v = { useAi: $('useAi').checked };
     for (const f of FIELDS) v[f] = $(f).value.trim();
     const r = validateSettings(v);
     for (const f of FIELDS) $(`err-${f}`).textContent = r.errors[f] || '';

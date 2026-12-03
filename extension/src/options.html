@@ -12,10 +12,11 @@ label{display:block;margin:.8em 0}input,select{width:100%;padding:4px;box-sizing
 <body><h1>ChessMate settings</h1>
 <div id="fairplay" class="notice" role="note"><strong id="fairplayTitle"></strong><span id="fairplayText"></span></div>
 <div id="learning" class="notice" role="note"></div>
-<p>Optional: add an LLM API key for richer explanations. Without one, simple built-in text is used. The key is stored locally in this browser only.</p>
+<p>Instant engine-backed explanations are used by default and shown immediately with every suggested move. Optionally enable AI (LLM) explanations below (slower, requires your own API key). Keys are stored locally in this browser only.</p>
+<label><input id="useAi" type="checkbox" style="width:auto"> Use AI (LLM) for explanations (optional — slower, requires API key). Instant engine explanations still appear immediately while AI loads.</label>
 <label>Provider <select id="provider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option></select><span class="err" id="err-provider"></span></label>
 <label>Custom endpoint (optional; https only, or http://localhost) <input id="endpoint" placeholder="leave empty for the provider default"><span class="err" id="err-endpoint"></span></label>
-<label>Model (optional; blank = provider default, Gemini: gemini-flash-latest. If you get "model no longer available", type e.g. gemini-3.8-flash) <input id="model"><span class="err" id="err-model"></span></label>
+<label>Model (optional; blank = provider default, Gemini: gemini-flash-lite-latest. If you get "model no longer available", type e.g. gemini-3.8-flash) <input id="model"><span class="err" id="err-model"></span></label>
 <label>API key <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
 <label><input id="blunderAlerts" type="checkbox" style="width:auto"> Blunder alerts: flag your blunders (red <b>??</b>) and your opponent's blunders (green <b>!</b>) on the board and in the panel. Uses a little extra engine time. Applies immediately.</label>
 <button id="save">Save</button> <span id="status" role="status"></span>

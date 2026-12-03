@@ -6,7 +6,7 @@ import { moveFacts, sanOf } from '../src/san.js';
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const words = (s) => (s.trim() ? s.trim().split(/\s+/).length : 0);
 const KEY = 'AIzaSECRETKEY1234567890';
-const gem = (res) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY }), fetchImpl: async () => res });
+const gem = (res) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, useAi: true }), fetchImpl: async () => res });
 const resp = (status, json) => ({ ok: status >= 200 && status < 300, status, json: async () => json });
 const pos = { fen: START, best: 'g1f3', pv: ['g1f3', 'g8f6', 'd2d4'], evalCp: 20 };
 
@@ -142,14 +142,14 @@ test('gemini request: model substituted, key in header not URL, thinking off for
   const pro = JSON.parse(buildRequest({ provider: 'gemini', apiKey: KEY, model: 'gemini-2.5-pro' }, { system: 's', user: 'u' }).init.body);
   assert.equal(pro.generationConfig.thinkingConfig, undefined);
 });
-test('gemini 3.x request: thinkingLevel low (never budget/minimal), no temperature, default is gemini-flash-latest', () => {
+test('gemini 3.x request: thinkingLevel low (never budget/minimal), no temperature, default is gemini-flash-lite-latest', () => {
   const body = (model) => JSON.parse(buildRequest({ provider: 'gemini', apiKey: KEY, model }, { system: 's', user: 'u' }).init.body);
   for (const m of [undefined, 'gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']) {
     const g = body(m).generationConfig;
     assert.deepEqual(g.thinkingConfig, { thinkingLevel: 'low' }, String(m));
     assert.equal(g.temperature, undefined); assert.ok(g.maxOutputTokens >= 512);
   }
-  assert.match(buildRequest({ provider: 'gemini', apiKey: KEY }, { system: 's', user: 'u' }).endpoint, /models\/gemini-flash-latest:generateContent$/);
+  assert.match(buildRequest({ provider: 'gemini', apiKey: KEY }, { system: 's', user: 'u' }).endpoint, /models\/gemini-flash-lite-latest:generateContent$/);
 });
 test('gemini parsing: thought parts skipped, multi-part joined', async () => {
   assert.equal(extractText('gemini', { candidates: [{ content: { parts: [{ text: 'hidden', thought: true }, { text: 'Control the ' }, { text: 'centre.' }] } }] }), 'Control the centre.');
@@ -184,8 +184,11 @@ test('gemini 404: provider message snippet (<=120, key redacted) + hint', async 
   assert.ok(!r.reason.includes(KEY)); assert.ok(r.reason.length <= 160);
   assert.match((await gem(resp(404, {})).explain(pos)).reason, /^HTTP 404 model not found - set Model in options$/);
 });
-test('reasons: no key, timeout, network error, no leak of fetch error text', async () => {
-  const svc = (fetchImpl, s = {}) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, timeoutMs: 20, ...s }), fetchImpl });
+test('reasons: useAi false skips fetch; with useAi true: no key, timeout, network error, no leak of fetch error text', async () => {
+  let called = false;
+  const off = await createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, useAi: false }), fetchImpl: async () => { called = true; } }).explain(pos);
+  assert.equal(off.source, 'engine'); assert.equal(called, false);
+  const svc = (fetchImpl, s = {}) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, timeoutMs: 20, useAi: true, ...s }), fetchImpl });
   assert.equal((await svc(async () => {}, { apiKey: '   ' }).explain(pos)).reason, 'no key');
   assert.equal((await svc(() => new Promise(() => {})).explain(pos)).reason, 'timeout');
   const net = await svc(async () => { throw new TypeError('Failed to fetch ' + KEY); }).explain(pos);

@@ -7,7 +7,10 @@ chess.com page --(content script)--> board.js: DOM -> FEN
                                   engine (Stockfish WASM, worker) -> best move + eval + PV
                                           |
                                           v
-                                  coach (LLM) -> 1-sentence rationale (<=25 words)
+                                  explainer.js -> instant 1-sentence tactical/positional why (<=25w, default)
+                                          | (optional, if useAi=true)
+                                          v
+                                  coach (LLM) -> 1-sentence AI rationale (<=25 words)
                                           |
                                           v
                                   overlay.js: SVG arrow on board + side panel
@@ -47,24 +50,23 @@ also sets `wasm-unsafe-eval` for extension pages should we move to an offscreen 
 Loading: MV3 content scripts can't be ES modules, so `manifest.json` injects the classic `src/loader.js`, which
 `import()`s `src/content.js` from the extension origin (`src/*.js` are web-accessible).
 
-## LLM rationale (M3)
-`extension/src/rationale.js` (the engine picks the move; the LLM only explains it).
+## Instant engine explainer & LLM rationale (M3 / issue #26)
+Import DAG (zero cycles): `san.js` -> `explainer.js` -> `rationale.js` -> `panel.js` / `content.js`.
+
+- `extension/src/explainer.js`: pure deterministic tactical & positional explainer (`explainMove`, `sanitize`, `IDEAS`, `MAX_WORDS = 25`, `MAX_CHARS = 180`). Inspects `{ fen, best, pv, evalCp, mate, lines, mode, idea }` plus legal replies (`legalMoves`/`applyMove`) to detect checkmate, mate-in-N, getting mated, prevents-mate, discovered/double checks, forks (excluding false-positive hangs), undefended/favorable captures & PV material gain, pins/skewers, saving an attacked piece, checks with threats, promotions/passed pawn pushes, MultiPV only-moves (`>=150` cp gap), Gimmicky ideas, and opening/endgame positional principles (castling, development, centre control, open/semi-open file rooks, endgame king activity). Every output passes `sanitize()` (`<= 25` words, `<= 180` chars, 1 direct sentence).
+- `extension/src/rationale.js`: re-exports `MAX_WORDS`, `MAX_CHARS`, `sanitize`, and `fallbackText = explainMove`.
 ```js
 import { createRationaleService } from './rationale.js';
 const svc = createRationaleService();            // defaults: chrome.storage.local settings + global fetch
-const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate });  // or eval: number|{evalCp,mate}
+const { text, source } = await svc.explain({ fen, best, pv, evalCp, mate, lines });
 ```
-- Input: pass the `engine.analyze()` result plus `fen` directly (`best` may be `{from,to,promotion}` or a UCI string).
-- Output: `Promise<{text, source: 'llm'|'fallback'}>`; never rejects. `text` is plain, ≤180 chars, ≤25 words, 1 crisp sentence (or 2 very short ones within the cap).
-- Fallback (no key, offline, HTTP error, empty reply, 8s timeout) gives a concise prefix-free principle tip e.g. `"Stake out central space with your pawn to open lines for your minor pieces."`
-- Settings (`getSettings`/`saveSettings`, key `chessmate.settings`) are edited on the options page (`src/options.html`). Providers: `openai` (any OpenAI-compatible endpoint), `anthropic`, `gemini`.
-- The API key is sent only in request headers and is never logged or put in errors/text.
-- Note: cross-origin fetch from a content script is subject to page CORS/CSP; call `explain` from an extension page/service worker (host_permissions are in the manifest) if the UI hits that.
+- **Opt-in AI (`useAi`, default `false`)**: `DEFAULT_SETTINGS.useAi` is `false` (undefined `useAi` in saved storage normalizes to `false`). When `useAi` is `false`, `createRationaleService().explain()` returns `{ text: explainMove(input), source: 'engine' }` immediately with zero network requests. When `useAi` is `true`, it queries the configured provider (`openai`, `anthropic`, or `gemini`, default Gemini model `gemini-flash-lite-latest` with `thinkingLevel: 'low'`) and falls back to `{ text: explainMove(input), source: 'fallback', reason }` on missing key, HTTP error, empty reply, or 8s timeout.
+- Settings (`getSettings`/`saveSettings`, key `SETTINGS_KEY = 'chessmate.settings'`) are edited on the options page (`src/options.html`). The API key is sent only in request headers and is never logged or put in errors/text.
 
-## Side panel (M3 UI)
-- `extension/src/panel.js`: `createPanel` (fixed-position div, `pointer-events:none` except the options link, placed 16px right of the board's bounding rect, fixed top-right fallback when there is no room), `createPanelFlow` (generation counter discards stale async results; `clear()` invalidates), `requestRationale` (messages the service worker, falls back to local `fallbackText`). All text via `textContent`.
-- `content.js`: `onArrow(best,res,fen)` draws the arrow first, then `flow.show` ("Thinking…" -> rationale); `onClear` (opponent's turn / board or FEN change) clears the panel.
-- `extension/src/background.js` (manifest `background.service_worker`, `type: module`): pure `handleMessage(msg,{service,openOptions})` for `chessmate:explain` / `chessmate:openOptions`; runs `createRationaleService` outside the page so chess.com CORS/CSP can't block the LLM fetch. The API key stays in the worker.
+## Side panel (M3 / issue #26 UI)
+- `extension/src/panel.js`: `createPanel` (fixed-position div, `pointer-events:none` except the options link/buttons, placed 16px right of the board's bounding rect, bottom-right fallback when narrow), `createPanelFlow` (renders `instantExplain(input)` immediately with `Source: Engine`—never flashes `"Thinking…"`—and only invokes `explain(...)` in the background when `shouldUseAi()` is `true`, upgrading smoothly to `Source: AI` or keeping the engine text on error/no-key; generation counter drops stale async results), `requestRationale` (messages the service worker, preserves `'engine'`/`'llm'`/`'fallback'`). All text via `textContent`.
+- `content.js`: loads `useAi` from `getSettings(storage)` and subscribes to `storage.onChanged` for `SETTINGS_KEY`. `onArrow(best,res,fen)` draws the arrow first, then `flow.show` displays the instant engine explanation immediately; `onClear` clears the panel.
+- `extension/src/background.js` (manifest `background.service_worker`, `type: module`): pure `handleMessage(msg,{service,openOptions})` for `chessmate:explain` / `chessmate:openOptions`; runs `createRationaleService` outside the page so chess.com CORS/CSP can't block the LLM fetch when `useAi` is enabled. The API key stays in the worker.
 
 ## Suggestion modes (issue #16)
 - `extension/src/modes.js`: a `MODES` registry (`{id,label,title,multipv,select(res,fen)}`); add an entry to add a mode. `applyMode(id,res,fen)` returns a selection `{move,evalCp,mate,pv,fallback,note,idea,effectiveMode}`. `createSuggestionController` holds the mode and the cached analysis of the current position, so a mode switch re-renders instantly with no re-analysis. Mode persisted via `loadMode`/`saveMode` (`chrome.storage.local`, key `chessmate.mode`, default `orthodox`).

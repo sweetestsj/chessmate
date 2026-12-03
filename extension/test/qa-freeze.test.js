@@ -267,13 +267,18 @@ test('storage failure variants (pending forever, garbage values, throwing onChan
   assert.deepEqual(unhandled, []); assert.equal(sets, 0, 'reading state never writes storage');
 });
 
-test('chrome.runtime.sendMessage variants (throws, rejects, undefined, garbage, never resolves): suggestion still shown, no throw', async () => {
+test('chrome.runtime.sendMessage variants (throws, rejects, undefined, garbage, never resolves): suggestion still shown, no throw; useAi:false skips messaging', async () => {
   const save = globalThis.chrome.runtime.sendMessage;
   const unhandled = []; const h = (e) => unhandled.push(e); process.on('unhandledRejection', h);
   try {
+    let explainMsgs = 0;
+    globalThis.chrome.runtime.sendMessage = async (m) => { if (m?.type === 'chessmate:explain') explainMsgs++; return { text: 'x', source: 'llm' }; };
+    await boot();
+    assert.equal(explainMsgs, 0, 'useAi: false triggers 0 explain messages');
+    const aiStorage = { get: async () => ({ 'chessmate.settings': { useAi: true } }) };
     for (const fn of [() => { throw new Error('Extension context invalidated.'); }, async () => { throw new Error('x'); }, async () => undefined, async () => ({ text: 123 }), () => new Promise(() => {}), () => 'str']) {
       globalThis.chrome.runtime.sendMessage = fn;
-      const { dom } = await boot();
+      const { dom } = await boot({ storage: aiStorage });
       assert.equal(dom.runaway, false); assert.ok(panelOf(dom)); assert.equal(dom.observers.size, 1);
     }
   } finally { globalThis.chrome.runtime.sendMessage = save; process.off('unhandledRejection', h); }
@@ -372,10 +377,12 @@ test('trip while analysis and rationale are in flight: panel is not resurrected 
   globalThis.chrome.runtime.sendMessage = () => new Promise((r) => { release = r; });
   try {
     let cost = 0, armed = false;
-    const { dom, clock, page } = await boot({ onQuery: () => { if (armed) cost += 500; }, watchdog: { now: () => cost, budgetMs: 100, strikes: 1 } });
+    const aiStorage = { get: async () => ({ 'chessmate.settings': { useAi: true } }) };
+    const { dom, clock, page } = await boot({ storage: aiStorage, onQuery: () => { if (armed) cost += 500; }, watchdog: { now: () => cost, budgetMs: 100, strikes: 1 } });
     armed = true; page.board.setAttribute('class', 'board trip'); await tick(); await settle(clock, 400);
     assert.equal(dom.observers.size, 0, 'tripped'); assert.equal(panelOf(dom), null);
-    if (release) release({ text: 'late answer', source: 'llm' });
+    assert.equal(typeof release, 'function', 'AI request was in flight');
+    release({ text: 'late answer', source: 'llm' });
     await settle(clock, 500);
     assert.equal(panelOf(dom), null, 'late rationale must not rebuild the panel');
   } finally { globalThis.chrome.runtime.sendMessage = save; }

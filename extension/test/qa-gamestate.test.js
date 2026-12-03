@@ -370,6 +370,8 @@ test('QA /play/computer lifecycle: bot picker inactive -> active bot game (no li
   assert.equal(workersCreated, 1, 'Stockfish activates for bot game');
   assert.ok(findOverlay(page.board));
   assert.equal(panelOf(dom).style.display, 'block');
+  assert.ok(panelOf(dom).textContent.includes('Source: Engine'));
+  assert.equal(llmCalls, 0, 'default useAi: false triggers 0 LLM calls');
   assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
 
   // Post-game against bot (even while Hint/Resign remain behind modal) -> must deactivate
@@ -516,7 +518,8 @@ test('QA active->inactive during in-flight engine & LLM cancels scheduler runnin
   const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
   dom.body.appendChild(el(dom, 'button', 'resign-button', 'Resign'));
 
-  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win });
+  const aiStorage = { get: async () => ({ 'chessmate.settings': { useAi: true } }), set: async () => {} };
+  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage: aiStorage });
   await settle(clock, 500); // engine analyze() in flight (held)
   assert.equal(workersCreated, 1);
 
