@@ -277,11 +277,62 @@ test('detectPlantedThreats: suppresses pre-existing attacks, immediate mates, qu
     assert.deepEqual(detectPlantedThreats(fen, mv, opts), []);
   }
 
-  // Latency check (< 10ms per call)
+  // Latency check (< 10ms/call steady-state after 1 warmup call, matching detectOpponentThreats & well under 60ms watchdog)
   const scholarsSetup = 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 3 3';
+  detectPlantedThreats(scholarsSetup, 'd1h5'); // warmup
   const t0 = performance.now();
-  for (let i = 0; i < 10; i++) detectPlantedThreats(scholarsSetup, 'd1h5');
-  assert.ok((performance.now() - t0) / 10 < 10, '0ms-class deterministic speed');
+  for (let i = 0; i < 20; i++) detectPlantedThreats(scholarsSetup, 'd1h5');
+  assert.ok((performance.now() - t0) / 20 < 10, '0ms-class deterministic speed');
+});
+
+test('regression (PR #41 QA): checking follow-up captures, pinned defenders, and oppAlreadyInCheck king/pin legality', () => {
+  // Repro 2a: Qd4 attacks hanging Rd6; Qxf6/Qxd6+ gives check and Pc5 covers d6 so Ke7 cannot legally recapture
+  const r2a = detectPlantedThreats('8/4k3/3r4/2P5/Q7/8/8/6K1 w - - 0 1', 'a4d4');
+  assert.equal(r2a.length, 1);
+  assert.equal(r2a[0].kind, 'hanging');
+  assert.equal(r2a[0].from, 'd4');
+  assert.equal(r2a[0].to, 'd6');
+  assert.equal(r2a[0].san, 'Qxd6+');
+  assertCrisp(r2a, 'repro-2a');
+
+  // Repro 2b (unobstructed protector Ng5 + pinned defender Be6): Qh5 attacks hanging Rf7; Ke8 blocked by Ng5, Be6 pinned by Re1
+  const r2b = detectPlantedThreats('4k3/5r2/4b3/6N1/8/8/8/3QR1K1 w - - 0 1', 'd1h5');
+  assert.equal(r2b.length, 1);
+  assert.equal(r2b[0].kind, 'hanging');
+  assert.equal(r2b[0].from, 'h5');
+  assert.equal(r2b[0].to, 'f7');
+  assert.equal(r2b[0].san, 'Qxf7+');
+  assertCrisp(r2b, 'repro-2b');
+  // Note: when Be6 sits between Bc4 and Rf7, Kxf7 IS legal so Rf7 is defended (not a false hanging flag)
+  assert.deepEqual(detectPlantedThreats('4k3/5r2/4b3/8/2B5/8/8/3QR1K1 w - - 0 1', 'd1h5'), []);
+
+  // Repro 2c (oppAlreadyInCheck=true): Nf6+ checks Ke7 and uncovers Rd1->Rd8; Pc7 covers d8 so Ke7 cannot recapture
+  const r2c = detectPlantedThreats('3r4/2P1k3/8/3N4/8/8/8/3R2K1 w - - 0 1', 'd5f6');
+  assert.equal(r2c.length, 1);
+  assert.equal(r2c[0].kind, 'hanging');
+  assert.equal(r2c[0].from, 'd1');
+  assert.equal(r2c[0].to, 'd8');
+  assert.equal(r2c[0].san, 'Rxd8');
+  assertCrisp(r2c, 'repro-2c');
+  // Knight check + newly covered square variant (Nd4->e6+ checks Kc7, covers d8, and uncovers Rd1->Rd8)
+  const r2cAlt = detectPlantedThreats('3r4/2k5/8/8/3N4/8/8/3R2K1 w - - 0 1', 'd4e6');
+  assert.ok(
+    r2cAlt.some((t) => t.kind === 'hanging' && t.from === 'd1' && t.to === 'd8'),
+    `expected discovered Rd1->Rd8 hanging threat in ${JSON.stringify(r2cAlt)}`
+  );
+  assert.ok(
+    r2cAlt.some((t) => t.kind === 'hanging' && t.from === 'e6' && t.to === 'd8'),
+    `expected moved Ne6->Rd8 hanging threat in ${JSON.stringify(r2cAlt)}`
+  );
+  assertCrisp(r2cAlt, 'repro-2c-alt');
+  // When Kd7 itself sits between Rd1 and Rd8 (and Pc7->d8 was pre-existing), Rd1 does not attack Rd8 -> []
+  assert.deepEqual(detectPlantedThreats('3r4/2Pk4/8/3N4/8/8/8/3R2K1 w - - 0 1', 'd5f6'), []);
+
+  // oppAlreadyInCheck=true + pinned defender: Ng7+ checks Ke8 and uncovers Qf3->Rf7 (Ng5 blocks Ke8, Be6 pinned by Re1)
+  const r2d = detectPlantedThreats('4k3/5r2/4b3/5NN1/8/5Q2/8/4R1K1 w - - 0 1', 'f5g7');
+  assert.ok(r2d.some((t) => t.kind === 'hanging' && t.from === 'f3' && t.to === 'f7'));
+  // Conversely, oppAlreadyInCheck=true + REAL unpinned defender (Ra8 defends Rd8) is NOT falsely flagged hanging
+  assert.deepEqual(detectPlantedThreats('r2r4/2P1k3/8/3N4/8/8/8/3R2K1 w - - 0 1', 'd5f6'), []);
 });
 
 // ---- 5. Settings persistence & Options UI ----
