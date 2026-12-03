@@ -18,7 +18,7 @@ import {
   DEFAULT_FEEDBACK_MODE as UI_DEF,
   normalizeFeedbackMode as uiNorm,
 } from '../src/settings-ui.js';
-import { buildPostGamePrompt, explainPostGame, SETTINGS_KEY } from '../src/rationale.js';
+import { buildPostGamePrompt, explainPostGame, sanitizePostGame, SETTINGS_KEY } from '../src/rationale.js';
 import { handleMessage } from '../src/background.js';
 import { createPanel, findPanel, BAR_HEIGHT, FEEDBACK_ROW_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT } from '../src/panel.js';
 import { findOverlay } from '../src/overlay.js';
@@ -386,6 +386,58 @@ test('buildPostGamePrompt, explainPostGame, and background.js explainPostGame ha
   assert.equal(fbRes.text, buildEngineTakeaway(giantRecap));
 });
 
+test('sanitizePostGame & explainPostGame preserve decimals, move numbers, and abbreviations across sentence boundaries', async () => {
+  // Decimals (accuracy 79.4%, pawn loss 3.4)
+  assert.equal(
+    sanitizePostGame('Your 79.4% accuracy shows solid opening prep, though losing 3.4 pawns hurt. Always verify piece safety first. Drop this third sentence.'),
+    'Your 79.4% accuracy shows solid opening prep, though losing 3.4 pawns hurt. Always verify piece safety first.',
+  );
+
+  // Move numbers (Move 12. Qh5, leading 12. Qh5, and 12... Nc6)
+  assert.equal(
+    sanitizePostGame('Move 12. Qh5 lost material in one move. Always verify piece safety first. Ignore extra sentence.'),
+    'Move 12. Qh5 lost material in one move. Always verify piece safety first.',
+  );
+  assert.equal(
+    sanitizePostGame('12. Qh5 lost ~3.4 pawns quickly. Check tactics first. Ignore extra sentence.'),
+    '12. Qh5 lost 3.4 pawns quickly. Check tactics first.',
+  );
+  assert.equal(
+    sanitizePostGame('After 12... Nc6 you missed a tactical pin. Scan checks first. Ignore extra sentence.'),
+    'After 12... Nc6 you missed a tactical pin. Scan checks first.',
+  );
+
+  // Abbreviations (e.g.)
+  assert.equal(
+    sanitizePostGame('Avoid early queen sorties, e.g. 4. Qh5 before castling. Develop minor pieces first. Ignore extra sentence.'),
+    'Avoid early queen sorties, e.g. 4. Qh5 before castling. Develop minor pieces first.',
+  );
+
+  // End-to-end explainPostGame flow preserves decimals & move numbers
+  const endToEnd = await explainPostGame(
+    { accuracy: 79.4, estimatedRating: 1450, moveCount: 20, blunders: 1, mistakes: 0, moments: [] },
+    { provider: 'gemini', apiKey: 'AIzaTestKey123456', useAi: true },
+    async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: 'Your 79.4% accuracy is solid, though Move 12. Qh5 lost 3.4 pawns e.g. to a fork. Always check piece safety first. Extra third sentence.',
+            }],
+          },
+        }],
+      }),
+    }),
+  );
+  assert.equal(endToEnd.source, 'llm');
+  assert.equal(
+    endToEnd.text,
+    'Your 79.4% accuracy is solid, though Move 12. Qh5 lost 3.4 pawns e.g. to a fork. Always check piece safety first.',
+  );
+});
+
 // ---- 6. panel.js Self-play toggle pill, loading/feedback card, MO-idempotency & placement height ----
 test('panel: Self-play toggle pill, loading state, POST-GAME FEEDBACK card, MO idempotency, and height math', () => {
   const dom = createDom();
@@ -495,6 +547,8 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
   let llmPostGameCalls = 0;
   let holdGo = false;
   let heldGoResolve = null;
+  let holdPostGameLlm = false;
+  let heldPostGameLlmResolve = null;
   const store = {};
   const storageListeners = [];
   const storage = {
@@ -511,6 +565,9 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
         }
         if (msg?.type === 'chessmate:explainPostGame' || msg?.type === 'chessmate.explainPostGame') {
           llmPostGameCalls++;
+          if (holdPostGameLlm) {
+            return new Promise((resolve) => { heldPostGameLlmResolve = resolve; });
+          }
           return { text: 'Double-check queen sorties early and verify piece safety before moving.', source: 'llm' };
         }
         return { ok: true };
@@ -707,6 +764,93 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(llmPostGameCalls, 0, 'new game prevents stale post-game LLM call');
     assert.equal(domC.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'loading card cleared on new game');
     wC.stop();
+
+    // Part E (Regression #52): Toggling feedbackMode OFF mid-Stockfish (panel pill) AND mid-LLM coaching (storage.onChanged)
+    content.__resetEngine();
+    workersCreated = 0; goCalls = 0; stops = 0; llmPostGameCalls = 0;
+    holdGo = true; heldGoResolve = null;
+    holdPostGameLlm = false; heldPostGameLlmResolve = null;
+    storageListeners.length = 0;
+    store[FEEDBACK_MODE_KEY] = true;
+    store[SETTINGS_KEY] = { useAi: true, apiKey: 'sk-test' };
+
+    const domE = createDom();
+    const clockE = createClock();
+    globalThis.MutationObserver = domE.MutationObserver;
+    domE.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Qh5', 'Nc6'] });
+    domE.movePiece('e2', 'e4'); domE.movePiece('e7', 'e5'); domE.movePiece('d1', 'h5'); domE.movePiece('b8', 'c6');
+    domE.body.appendChild(el(domE, 'button', 'abort-button', 'Abort'));
+    const wE = content.start(domE.doc, {
+      setTimer: clockE.setTimer, clearTimer: clockE.clearTimer, now: clockE.now,
+      loc: { pathname: '/game/live/2906' }, chromeApi: api, storage,
+    });
+    await settle(clockE, 300);
+
+    // E1: Hold Stockfish on FEN #1, click panel toggle OFF -> must stop worker, abort remaining FENs, prevent LLM, and clear card
+    const modalE1 = el(domE, 'div', 'game-over-modal-component', 'Checkmate');
+    domE.body.appendChild(modalE1);
+    await settle(clockE, 200);
+    assert.equal(goCalls, 1, 'E1: started Stockfish FEN #1');
+    assert.equal(domE.doc.querySelector('[data-chessmate-recap]')?.getAttribute('data-chessmate-recap-loading'), 'true');
+
+    domE.doc.querySelector('[data-chessmate-feedback-toggle]').click();
+    holdGo = false;
+    for (let i = 0; i < 6 && heldGoResolve; i++) {
+      const r = heldGoResolve;
+      heldGoResolve = null;
+      r();
+      await settle(clockE, 50);
+    }
+    await settle(clockE, 400);
+
+    assert.ok(stops >= 1, 'E1: toggle-off mid-Stockfish sends stop to worker');
+    assert.equal(goCalls, 1, 'E1: toggle-off mid-Stockfish aborts queued FENs');
+    assert.equal(llmPostGameCalls, 0, 'E1: toggle-off mid-Stockfish skips post-game LLM');
+    assert.equal(store[FEEDBACK_MODE_KEY], false, 'E1: persists toggle OFF');
+    assert.equal(domE.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'E1: loading recap cleared');
+    assert.equal(domE.doc.querySelector('[data-chessmate-status]')?.textContent, 'Ready');
+    wE.stop();
+
+    // E2: Toggle back ON cleanly, complete Stockfish while post-game LLM is pending, toggle OFF via storage.onChanged -> ignores stale LLM reply
+    content.__resetEngine();
+    workersCreated = 0; goCalls = 0; stops = 0; llmPostGameCalls = 0;
+    holdGo = false; heldGoResolve = null;
+    holdPostGameLlm = true; heldPostGameLlmResolve = null;
+    storageListeners.length = 0;
+    store[FEEDBACK_MODE_KEY] = true;
+    store[SETTINGS_KEY] = { useAi: true, apiKey: 'sk-test' };
+
+    const domE2 = createDom();
+    const clockE2 = createClock();
+    globalThis.MutationObserver = domE2.MutationObserver;
+    domE2.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Qh5', 'Nc6'] });
+    domE2.movePiece('e2', 'e4'); domE2.movePiece('e7', 'e5'); domE2.movePiece('d1', 'h5'); domE2.movePiece('b8', 'c6');
+    domE2.body.appendChild(el(domE2, 'button', 'abort-button', 'Abort'));
+    const wE2 = content.start(domE2.doc, {
+      setTimer: clockE2.setTimer, clearTimer: clockE2.clearTimer, now: clockE2.now,
+      loc: { pathname: '/game/live/2907' }, chromeApi: api, storage,
+    });
+    await settle(clockE2, 300);
+
+    domE2.body.appendChild(el(domE2, 'div', 'game-over-modal-component', 'Checkmate'));
+    await settle(clockE2, 400);
+    assert.equal(llmPostGameCalls, 1, 'E2: post-game LLM call started after Stockfish finished');
+    assert.equal(domE2.doc.querySelector('[data-chessmate-recap]')?.style.display, 'flex');
+    assert.ok(heldPostGameLlmResolve, 'E2: post-game LLM request is pending');
+
+    // Emit storage.onChanged to toggle feedbackMode OFF mid-LLM, then resolve pending LLM reply
+    for (const fn of storageListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: false } }, 'local');
+    await settle(clockE2, 100);
+    assert.equal(domE2.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'E2: recap cleared immediately on storage toggle OFF');
+
+    heldPostGameLlmResolve({ text: 'Stale Gemini coaching that must not appear.', source: 'llm' });
+    heldPostGameLlmResolve = null;
+    holdPostGameLlm = false;
+    await settle(clockE2, 300);
+
+    assert.equal(domE2.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'E2: stale LLM reply ignored after toggle OFF');
+    assert.equal(domE2.doc.querySelector('[data-chessmate-recap-takeaway]')?.textContent, '', 'E2: stale LLM text never rendered');
+    wE2.stop();
 
     // Part D: Startup anti-flash when stored feedbackMode: true behind slow storage, live storage.onChanged toggle, and #22 lobby/abort gate
     content.__resetEngine();

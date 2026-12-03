@@ -753,8 +753,12 @@ export function start(doc = document, opts = {}) {
       }
       return;
     }
-    if (active && board) {
+    if (changed || postGameActive || panel.getRecap?.()?.loading) {
+      cancelPostGame({ clearUi: true });
+    } else {
       cancelPostGame({ clearUi: false });
+    }
+    if (active && board) {
       const cur = lastState || safe(() => readState(board, doc));
       if (cur) lastState = cur;
       syncBanner(true);
@@ -791,6 +795,7 @@ export function start(doc = document, opts = {}) {
   });
 
   function runPostGameFeedback(moves, orient) {
+    if (disabled || !feedbackMode || !board) return;
     const positions = buildGamePositions(moves, orient);
     const userPlies = positions.filter((p) => p.mover === 'user').length;
     if (userPlies < 2) {
@@ -801,7 +806,7 @@ export function start(doc = document, opts = {}) {
     const myPost = ++postGameEpoch;
     postGameActive = true;
     deactivate({ keepBar: !!board, keepRecap: true });
-    if (disabled || !board || myPost !== postGameEpoch) {
+    if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) {
       if (myPost === postGameEpoch) postGameActive = false;
       return;
     }
@@ -813,13 +818,13 @@ export function start(doc = document, opts = {}) {
       try {
         const recap = await analyzeCompletedGame(moves, orient, {
           analyze: (fen, o) => {
-            if (disabled || !board || myPost !== postGameEpoch) {
+            if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) {
               return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
             }
             return analyzeWithTimeout(fen, o);
           },
           onProgress: ({ completed, total }) => {
-            if (disabled || !board || myPost !== postGameEpoch) return;
+            if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) return;
             try {
               panel.setRecap({
                 loading: true,
@@ -828,21 +833,21 @@ export function start(doc = document, opts = {}) {
               });
             } catch { /* ignore */ }
           },
-          isCancelled: () => disabled || !board || myPost !== postGameEpoch,
+          isCancelled: () => disabled || !feedbackMode || !board || myPost !== postGameEpoch,
         });
-        if (disabled || !board || myPost !== postGameEpoch) return;
+        if (disabled || !feedbackMode || !board || myPost !== postGameEpoch) return;
         if (!recap) {
           panel.setRecap(null);
           return;
         }
         const card = { ...recap, title: 'POST-GAME FEEDBACK' };
         panel.setRecap(card);
-        if (useAi) {
+        if (useAi && feedbackMode && myPost === postGameEpoch) {
           const aiRes = await requestPostGameCoaching(recap, {
             sendMessage: send,
             fallback: buildEngineTakeaway,
           });
-          if (disabled || !board || myPost !== postGameEpoch || !panel.getRecap?.()) return;
+          if (disabled || !feedbackMode || !board || myPost !== postGameEpoch || !panel.getRecap?.()) return;
           if (aiRes && aiRes.source === 'llm' && aiRes.text) {
             panel.setRecap({ ...card, takeaway: aiRes.text, takeawaySource: 'llm' });
           }

@@ -2,7 +2,7 @@
 // The API key is never logged, thrown, or placed in returned text.
 
 import { moveFacts } from './san.js';
-import { MAX_CHARS, MAX_WORDS, IDEAS, sanitize, explainMove, getIdea, normEval, moveStr } from './explainer.js';
+import { MAX_CHARS, MAX_WORDS, IDEAS, sanitize, explainMove, getIdea, normEval, moveStr, splitSentences, LIST_ITEM_GLOBAL_RE, LIST_ITEM_START_RE } from './explainer.js';
 import { buildEngineTakeaway } from './feedback.js';
 
 export { MAX_CHARS, MAX_WORDS, sanitize };
@@ -205,24 +205,29 @@ function wordCount(s) {
   return s && s.trim() ? s.trim().split(/\s+/).length : 0;
 }
 
-function sanitizePostGame(text, maxWords = MAX_POSTGAME_WORDS, maxChars = MAX_POSTGAME_CHARS) {
+export function sanitizePostGame(text, maxWords = MAX_POSTGAME_WORDS, maxChars = MAX_POSTGAME_CHARS) {
   if (typeof text !== 'string') return '';
   let t = text
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/<[^>]*>/g, '')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/[*_`#>~]+/g, '')
-    .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '')
+    .replace(LIST_ITEM_GLOBAL_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!t) return '';
   t = t.replace(/^(?:takeaway|summary|coaching(?:\s+tip)?|feedback|advice|focus)\s*:\s+/i, '').trim();
   if (!t) return '';
 
-  const parts = t.match(/[^.!?]+(?:[.!?]+|$)/g)?.map((s) => s.trim()).filter(Boolean) || [t];
-  let picked = parts[0] || '';
-  if (parts.length >= 2) {
-    const two = `${parts[0]} ${parts[1]}`.trim();
+  const sentences = splitSentences(t)
+    .map((s) => ({ ...s, text: s.text.replace(LIST_ITEM_START_RE, '').trim() }))
+    .filter((s) => s.text && !/^(?:[-+•]|\d+[.)])$/.test(s.text));
+  if (!sentences.length) return '';
+
+  let picked = sentences[0].text;
+  if (sentences.length >= 2) {
+    const sep = (!sentences[0].spacedAfter && sentences[0].cjkEnded) ? '' : ' ';
+    const two = `${sentences[0].text}${sep}${sentences[1].text}`.trim();
     if (wordCount(two) <= maxWords && two.length <= maxChars) picked = two;
   }
   if (wordCount(picked) > maxWords || picked.length > maxChars) {
@@ -233,7 +238,7 @@ function sanitizePostGame(text, maxWords = MAX_POSTGAME_WORDS, maxChars = MAX_PO
       out = (out + ' ' + w).trim();
     }
     picked = (out || picked.slice(0, maxChars - 1)).replace(/[,;:\s]+$/, '');
-    if (!/[.!?]$/.test(picked)) picked += '…';
+    if (!/[.!?。！？]$/.test(picked)) picked += '…';
   }
   return picked;
 }
