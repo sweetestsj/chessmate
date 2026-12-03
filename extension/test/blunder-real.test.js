@@ -76,12 +76,98 @@ test('real Stockfish: sound moves are not flagged (opening moves, slower-but-sti
   assert.equal(b.seen.length, 0, JSON.stringify(b.seen.map((v) => v.text)));
 });
 
-test('real Stockfish: already-decided position (up a queen) is not flagged when a lot is thrown away', async () => {
+test('real Stockfish: already-decided position (up a queen, incl. +900 -> +750) is not flagged when a lot is thrown away', async () => {
   const fen = '4k3/8/8/8/8/8/PPP5/Q3K3 w - - 0 1'; // white has Q + 3 pawns vs bare king
   const { seen } = await run(fen, [], ['a1a8'], 'w'); // Qa8+ keeps everything; and a quiet queen shuffle also stays decided
   assert.equal(seen.length, 0);
   const g = await run(fen, [], ['a1b1'], 'w');
   assert.equal(g.seen.length, 0);
+  const dec = await run('3r2k1/5ppp/8/8/8/7P/5PP1/Q2R2K1 w - - 0 1', [], ['a1a4'], 'w'); // +M -> ~+718 (both >= 700)
+  assert.equal(dec.seen.length, 0, JSON.stringify(dec.seen.map((v) => v.text)));
+});
+
+test('real Stockfish: small opening inaccuracies (~50-100 cp) are not flagged as blunders', async () => {
+  const a = await run('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3', [], ['a2a3'], 'w');
+  assert.equal(a.seen.length, 0, JSON.stringify(a.seen.map((v) => v.text)));
+  const b = await run('r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3', [], ['h7h6'], 'b');
+  assert.equal(b.seen.length, 0, JSON.stringify(b.seen.map((v) => v.text)));
+});
+
+test('real Stockfish: equal position where opponent hangs a bishop (drop < 0.30) -> opp blunder', async () => {
+  const fen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2PP1N2/PP3PPP/RNBQK2R w KQkq - 0 5'; // ~+55 cp; Bxf7+ loses bishop for pawn (~336 cp, drop ~0.288)
+  const { seen } = await run(fen, [], ['c4f7'], 'b');
+  const v = seen.at(-1);
+  console.log('equal hanging bishop (opp):', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, lossCp: v.classification.lossCp, drop: v.classification.drop.toFixed(3), text: v.text }));
+  assert.equal(v?.kind, 'opp');
+  assert.equal(v.move.san, 'Bxf7+');
+  assert.equal(v.best?.san, 'Kxf7');
+});
+
+test('real Stockfish: slightly worse position (-150 to -250 cp) where opponent hangs a free bishop -> opp blunder', async () => {
+  const fen = 'r1bq1rk1/pp3ppp/2np1n2/2b1p3/2B1P3/P1NP1N1P/1PP2PP1/R1BQ1RK1 b - - 0 8'; // Black ~ -165 cp; Bg4?? hangs free bishop (~460 cp, drop ~0.26)
+  const { seen } = await run(fen, [], ['c8g4'], 'w');
+  const v = seen.at(-1);
+  console.log('worse hanging bishop (opp):', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, lossCp: v.classification.lossCp, drop: v.classification.drop.toFixed(3), text: v.text }));
+  assert.equal(v?.kind, 'opp');
+  assert.equal(v.move.san, 'Bg4');
+  assert.equal(v.best?.san, 'hxg4');
+});
+
+test('real Stockfish: user hangs a free bishop or knight -> user blunder', async () => {
+  const bishopFen = 'r1bq1rk1/pp3ppp/2np1n2/2b1p3/2B1P3/P1NP1N1P/1PP2PP1/R1BQ1RK1 b - - 0 8';
+  const bRes = await run(bishopFen, [], ['c8g4'], 'b');
+  const vb = bRes.seen.at(-1);
+  console.log('hanging bishop (user):', vb && JSON.stringify({ kind: vb.kind, san: vb.move.san, best: vb.best, text: vb.text }));
+  assert.equal(vb?.kind, 'user'); assert.equal(vb.move.san, 'Bg4'); assert.ok(vb.best?.san && vb.best.san !== 'Bg4');
+
+  const knightFen = 'r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/P1NP1N1P/1PP2PP1/R1BQ1RK1 w - - 0 8';
+  const kRes = await run(knightFen, [], ['f3e5'], 'w');
+  const vk = kRes.seen.at(-1);
+  console.log('hanging knight (user):', vk && JSON.stringify({ kind: vk.kind, san: vk.move.san, best: vk.best, text: vk.text }));
+  assert.equal(vk?.kind, 'user'); assert.equal(vk.move.san, 'Nxe5'); assert.ok(vk.best?.san && vk.best.san !== 'Nxe5');
+});
+
+test('real Stockfish: fast opponent reply when user move was outside top-5 still evaluates before and flags opp blunder', async () => {
+  const s = setup();
+  const seen = [];
+  const tr = createBlunderTracker({
+    peek: (f) => s.peek(f),
+    request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+    onVerdict: (v) => { if (v) seen.push(v); },
+    setTimer: () => 1, clearTimer: () => {},
+    onError: (e) => { throw e; },
+  });
+  try {
+    const f0 = 'r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N1P/PPP2PP1/R1BQ1RK1 w - - 0 7';
+    const r0 = await s.get(f0, { movetime: MT, multipv: 5, priority: 'high' });
+    const top5 = new Set((r0.lines || []).map((l) => `${l.best.from}${l.best.to}`));
+    const u1 = ['b2b3', 'g1h1', 'c1d2', 'f1e1'].find((u) => !top5.has(u));
+    assert.ok(u1, 'found user move outside top-5');
+    const f1 = applyMove(f0, u1);
+    const f2 = applyMove(f1, 'c8h3'); // opponent hangs bishop immediately (gxh3)
+    const m1 = sanOf(f0, u1);
+    const m2 = sanOf(f1, 'c8h3');
+    tr.observe({ fen: f0, moves: [], orient: 'w' });
+    // user plays non-top-5 move; low backfill for f1 starts
+    tr.observe({ fen: f1, moves: [m1], orient: 'w' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(s.peek(f1), null, 'f1 backfill still in flight when fast opponent replies');
+    // fast opponent reply arrives immediately, then turnController fires high-priority f2 preempting f1
+    tr.observe({ fen: f2, moves: [m1, m2], orient: 'w' });
+    await new Promise((r) => setTimeout(r, 30));
+    const hi = s.get(f2, { movetime: MT, multipv: 5, priority: 'high' });
+    await hi;
+    // allow re-queued f1 backfill to finish and judge() to resolve
+    for (let i = 0; i < 60 && !seen.length; i++) await new Promise((r) => setTimeout(r, 40));
+    const v = seen.at(-1);
+    console.log('fast reply non-top-5 (opp):', v && JSON.stringify({ kind: v.kind, u1, san: v.move.san, best: v.best, lossCp: v.classification.lossCp, drop: v.classification.drop.toFixed(3) }));
+    assert.ok(s.peek(f1), 'before position f1 was evaluated after preemption');
+    assert.equal(v?.kind, 'opp');
+    assert.equal(v.move.san, 'Bxh3');
+    assert.equal(v.best?.san, 'gxh3');
+  } finally {
+    done();
+  }
 });
 
 test('real Stockfish: takeback after a blunder does not re-flag; no flag without prior eval on first observation', async () => {

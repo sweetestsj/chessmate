@@ -5,13 +5,15 @@ import { positionKey } from './san.js';
 
 const satisfies = (have, want) => have.multipv >= want.multipv && have.movetime >= want.movetime;
 
+const hasScore = (res) => !!(res && (Number.isFinite(res.evalCp) || Number.isFinite(res.cp) || Number.isFinite(res.mate)));
+
 /**
- * createAnalysisScheduler({ analyze(fen,{movetime,multipv}) -> Promise<res>, cacheSize = 64, maxLow = 3 })
+ * createAnalysisScheduler({ analyze(fen,{movetime,multipv}) -> Promise<res>, cacheSize = 64, maxLow = 8 })
  *  get(fen,{movetime=1000,multipv=1,priority='low'}) -> Promise<res>  (rejects on engine failure / dropped job)
  *  peek(fen) -> cached res | null (any quality)
  *  clear() -> drop cache + cancel queued & running jobs
  */
-export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } = {}) {
+export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } = {}) {
   if (typeof analyze !== 'function') throw new Error('analyze required');
   const cache = new Map(); // key -> {res, multipv, movetime}  (insertion order = LRU order)
   const queue = []; // pending jobs
@@ -38,6 +40,12 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
     try {
       while (queue.length) {
         const job = pickNext();
+        if (job.cancelled) continue;
+        const hit = lookup(job.fen);
+        if (hit && satisfies(hit, job.opts)) {
+          for (const w of job.waiters) w.resolve(hit.res);
+          continue;
+        }
         running = job;
         try {
           // Preemption never calls the engine's stop (async => it could kill the *next* job): we just stop waiting
@@ -52,10 +60,10 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
             }),
           ]);
           if (job.cancelled) throw Object.assign(new Error('dropped'), { name: 'DroppedError' });
-          if (res && (res.evalCp != null || res.mate != null || res.best)) remember(job.fen, res, job.opts);
+          if (hasScore(res)) remember(job.fen, res, job.opts);
           for (const w of job.waiters) w.resolve(res);
         } catch (e) {
-          if (e && e.preempt && !job.cancelled) { job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
+          if (e && e.preempt && !job.cancelled) { job.aborted = false; job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
           else for (const w of job.waiters) w.reject(e);
         } finally { if (running === job) running = null; }
       }
@@ -68,7 +76,7 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
     const hit = lookup(fen);
     if (hit && satisfies(hit, opts)) return Promise.resolve(hit.res);
     const key = positionKey(fen) || fen;
-    const same = [running, ...queue].find((j) => j && !j.cancelled && (positionKey(j.fen) || j.fen) === key && satisfies(j.opts, opts));
+    const same = [running, ...queue].find((j) => j && !j.cancelled && !j.aborted && (positionKey(j.fen) || j.fen) === key && satisfies(j.opts, opts));
     return new Promise((resolve, reject) => {
       if (same) {
         same.waiters.push({ resolve, reject });
@@ -90,8 +98,13 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 3 } 
   }
 
   function preemptIfNeeded() {
-    // any running job yields to a *different* queued high job (a low job, or a stale high one after a takeback/quick move)
-    if (running && running.abort && queue.some((j) => j.priority === 'high' && (positionKey(j.fen) || j.fen) !== (positionKey(running.fen) || running.fen))) running.abort();
+    // any running job yields to a newer high job (unless already running a high job for the same position)
+    if (!running || running.aborted || !running.abort) return;
+    const runKey = positionKey(running.fen) || running.fen;
+    if (queue.some((j) => j.priority === 'high' && (running.priority !== 'high' || (positionKey(j.fen) || j.fen) !== runKey))) {
+      running.aborted = true;
+      running.abort();
+    }
   }
 
   return {

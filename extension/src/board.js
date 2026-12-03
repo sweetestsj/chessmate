@@ -40,7 +40,7 @@ export function cleanMoves(moves) {
   return moves
     .flatMap((m) => String(m).trim().split(/\s+/))
     .map((m) => m.replace(/^\d*(\.|…)+/, '').replace(/[!?]+$/, ''))
-    .filter((m) => m && !/^(1-0|0-1|1\/2-1\/2|\*|\d+)$/.test(m));
+    .filter((m) => m && !/^(1-0|0-1|1\/2-1\/2|½-½|\*|\d+)$/.test(m));
 }
 
 /**

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { winProb, scoreOf, scoreToCp, negate, classify, lossText, bannerText, createBlunderTracker, loadBlunderEnabled, saveBlunderEnabled, BLUNDER_KEY, THRESHOLDS } from '../src/blunder.js';
+import { winProb, scoreOf, scoreToCp, negate, classify, lossText, bannerText, createBlunderTracker, loadBlunderEnabled, saveBlunderEnabled, BLUNDER_KEY, THRESHOLDS, BLUNDER_CP, DECIDED_CP } from '../src/blunder.js';
 import { legalMoves, applyMove, findMovePath, positionKey, sanOf } from '../src/san.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -27,23 +27,36 @@ test('scores: mate handling and negate', () => {
   assert.deepEqual(negate({ cp: null, mate: 0 }), { cp: null, mate: 1 }); // stm mated => other side delivered mate
 });
 
-test('classify: thresholds', () => {
+test('classify: thresholds catch hanging minor pieces (~250-300+ cp) without flagging small inaccuracies', () => {
   const cp = (x) => ({ cp: x, mate: null });
   assert.equal(classify(cp(0), cp(-20)).level, null);
-  assert.equal(classify(cp(0), cp(-100)).level, null); // ~9%
+  assert.equal(classify(cp(0), cp(-100)).level, null); // ~9%, 100cp
+  assert.equal(classify(cp(0), cp(-120)).level, 'inaccuracy'); // ~10.9%, 120cp: not a blunder
   assert.equal(classify(cp(0), cp(-130)).level, 'inaccuracy');
-  assert.equal(classify(cp(0), cp(-240)).level, 'mistake');
+  assert.equal(classify(cp(0), cp(-180)).level, 'mistake'); // ~16.0%, 180cp: mistake, not blunder
+  assert.equal(classify(cp(0), cp(-250)).level, 'blunder'); // ~21.5%, 250cp
+  assert.equal(classify(cp(0), cp(-300)).level, 'blunder'); // hanging a free minor piece from equality (drop ~0.251)
+  assert.equal(classify(cp(55), cp(-281)).level, 'blunder'); // losing a bishop for a pawn (drop ~0.288)
+  assert.equal(classify(cp(-150), cp(-450)).level, 'blunder'); // hanging minor piece from slightly worse
+  assert.equal(classify(cp(-200), cp(-500)).level, 'blunder'); // drop ~0.187 < 0.20, caught by lossCp >= 200
+  assert.equal(classify(cp(-250), cp(-550)).level, 'blunder'); // drop ~0.168 < 0.20, caught by lossCp >= 200
+  assert.equal(classify(cp(650), cp(450)).level, null); // still winning +4.5, drop ~0.076 < 0.10
   assert.equal(classify(cp(0), cp(-400)).level, 'blunder');
   assert.equal(classify(cp(300), cp(-300)).level, 'blunder');
   assert.equal(classify(cp(-50), cp(150)).level, null); // improved
   assert.equal(classify(null, cp(0)), null);
-  assert.equal(THRESHOLDS.blunder, 0.3);
+  assert.equal(THRESHOLDS.blunder, 0.2);
+  assert.equal(BLUNDER_CP, 200);
+  assert.equal(DECIDED_CP, 700);
 });
 
 test('classify: already-decided positions are never flagged', () => {
   const cp = (x) => ({ cp: x, mate: null });
   assert.equal(classify(cp(1500), cp(900)).level, null);
+  assert.equal(classify(cp(900), cp(750)).level, null);
+  assert.equal(classify(cp(900), cp(750)).decided, true);
   assert.equal(classify(cp(900), cp(800)).decided, true);
+  assert.equal(classify(cp(-750), cp(-1050)).level, null);
   assert.equal(classify(cp(-900), cp(-3000)).level, null);
   assert.equal(classify(cp(900), cp(-900)).level, 'blunder'); // decided -> decided the other way is real
   assert.equal(classify(cp(900), cp(100)).level, 'blunder');
@@ -56,6 +69,8 @@ test('classify: mate scores', () => {
   assert.equal(c.level, 'blunder'); assert.equal(c.missedMate, true);
   const d = classify({ cp: 0, mate: null }, m(-2));
   assert.equal(d.level, 'blunder'); assert.equal(d.allowedMate, true);
+  const f = classify({ cp: -600, mate: null }, m(-2));
+  assert.equal(f.level, 'blunder'); assert.equal(f.allowedMate, true);
   assert.equal(classify(m(-3), m(-1)).level, null); // already getting mated
   const e = classify(m(2), { cp: 500, mate: null });
   assert.equal(e.missedMate, true); assert.notEqual(e.level, 'blunder'); // still winning big: not a blunder
@@ -293,4 +308,204 @@ test('findMovePath is fast (no page freeze): middlegame 2-ply connected and unco
   t = Date.now();
   findMovePath(mid, START, 2);
   assert.ok(Date.now() - t < 150, `unconnected took ${Date.now() - t}ms`);
+});
+
+test('tracker: fast opponent reply when user move was outside top-5 still backfills beforeEval and flags opp blunder', async () => {
+  const g = game(['e2e4', 'e7e5', 'a2a3', 'f8a3']); // a2a3 outside top-5; Ba3 hangs bishop
+  const pendingBefore = [];
+  let releaseBefore;
+  const beforePromise = new Promise((r) => { releaseBefore = r; });
+  const verdicts = [];
+  const evals = {
+    [key(g.fens[2])]: { evalCp: 25, best: { from: 'g1', to: 'f3' }, lines: [{ best: { from: 'g1', to: 'f3' }, evalCp: 25 }] },
+    [key(g.fens[3])]: { evalCp: 10, best: { from: 'g8', to: 'f6' } },
+    [key(g.fens[4])]: { evalCp: 320, best: { from: 'b2', to: 'a3' } },
+  };
+  const tr = createBlunderTracker({
+    peek: (fen) => (key(fen) === key(g.fens[2]) ? evals[key(fen)] : null),
+    request: async (fen) => {
+      const k = key(fen);
+      if (k === key(g.fens[3])) {
+        pendingBefore.push(k);
+        await beforePromise;
+      }
+      return evals[k];
+    },
+    onVerdict: (v) => verdicts.push(v),
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  // opponent replies immediately before backfill of fens[3] resolves
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(pendingBefore.length >= 1);
+  releaseBefore();
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.best?.san, 'bxa3');
+});
+
+test('tracker: ignores scoreless peek, retries transient DroppedError on beforeEval, and never lets older ply overwrite newer verdict', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'd8g5']);
+  // 1) scoreless peek must fall through to request(), and transient DroppedError retries once
+  let calls = 0;
+  const evals = {
+    [key(g.fens[2])]: { evalCp: null, mate: null, best: { from: 'g1', to: 'f3' } }, // scoreless peek
+    [key(g.fens[3])]: { evalCp: 400, best: { from: 'b8', to: 'c6' } },
+  };
+  const tr = createBlunderTracker({
+    peek: (fen) => (key(fen) === key(g.fens[2]) ? evals[key(fen)] : null),
+    request: async (fen) => {
+      const k = key(fen);
+      if (k === key(g.fens[2])) {
+        if (calls++ === 0) throw Object.assign(new Error('dropped'), { name: 'DroppedError' });
+        return { evalCp: 30, best: { from: 'g1', to: 'f3' }, lines: [] };
+      }
+      return evals[k];
+    },
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2, '1 initial DroppedError + 1 retry');
+  assert.equal(tr.verdict?.kind, 'user');
+
+  // 2) older ply (ply 1) resolving AFTER newer ply (ply 2) must not overwrite ply 2 verdict
+  let rel1;
+  const gate1 = new Promise((r) => { rel1 = r; });
+  const seen = [];
+  const tr2 = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[3])) return { evalCp: 20, best: { from: 'b8', to: 'c6' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 900, best: { from: 'h5', to: 'g5' } };
+      return null;
+    },
+    request: async (fen) => {
+      if (key(fen) === key(g.fens[2])) { await gate1; return { evalCp: 30, best: { from: 'g1', to: 'f3' }, lines: [] }; }
+      return null;
+    },
+    onVerdict: (v) => { if (v) seen.push(v.ply); },
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  tr2.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  tr2.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' }); // ply 1 awaits gate1 (fens[2])
+  tr2.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' }); // ply 2 resolves immediately -> opp verdict at ply 2
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr2.verdict?.ply, 2);
+  rel1();
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr2.verdict?.ply, 2, 'older ply 1 must not clobber ply 2 verdict');
+  assert.deepEqual(seen, [2]);
+});
+
+test('tracker: move list lagging past settleMs and catching up with same key syncs st.moves so next move attributes', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'b8c6']);
+  const timers = [];
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[2])) return { evalCp: 30, best: { from: 'g1', to: 'f3' }, lines: [] };
+      if (key(fen) === key(g.fens[3])) return { evalCp: 500, best: { from: 'b8', to: 'c6' } };
+      return null;
+    },
+    request: async () => null,
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+  });
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  // 2 plies happened on board (same 'w' turn), move list lagged behind past settleMs
+  tr.observe({ fen: g.fens[2], moves: [], orient: 'w' });
+  timers.at(-1)(); // settle fires hardReset with stale moves=[]
+  // move list catches up with same positionKey (key unchanged, moves.length 0 -> 2)
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  // next move (ply 3) must attribute cleanly using synced st.moves
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'user');
+  assert.equal(tr.verdict?.move.uci, 'd1h5');
+});
+
+test('tracker: 1-ply move-list-before-board update waits for piece move and judges blunder', async () => {
+  const g = game(['d2d4', 'e7e5', 'g1f3', 'd8g5']); // 2...Qg5 hangs the queen
+  const timers = new Map();
+  let nextId = 1;
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[3])) return { evalCp: 20, best: { from: 'c8', to: 'g4' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 750, best: { from: 'f3', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+    setTimer: (fn) => { const id = nextId++; timers.set(id, fn); return id; },
+    clearTimer: (id) => { timers.delete(id); },
+  });
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  // Move list updates before .piece classes move: placement is still fens[3], turn flips to 'w'
+  tr.observe({ fen: g.fens[3].replace(' b ', ' w '), moves: g.sans.slice(0, 4), orient: 'w' });
+  // Piece classes finish updating shortly after (before settleMs)
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(timers.size, 0);
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'd8g5');
+});
+
+test('tracker: 2-ply move-list-before-board update does not overwrite st.moves and judges both plies', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'd8g5']);
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[2])) return { evalCp: 20, best: { from: 'g1', to: 'f3' }, lines: [] };
+      if (key(fen) === key(g.fens[3])) return { evalCp: -10, best: { from: 'b8', to: 'c6' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 650, best: { from: 'h5', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+  });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  // Move list advances 2 plies before board updates (same positionKey: fens[2] placement & 'w' turn)
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 4), orient: 'w' });
+  // Board updates to fens[4]
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'd8g5');
+});
+
+test('tracker: 1-ply move list lagging past settleMs catches up and takeback settle does not enable false sync', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'd8g5']);
+  const timers = [];
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[1])) return { evalCp: 25, best: { from: 'g8', to: 'f6' }, lines: [] };
+      if (key(fen) === key(g.fens[2])) return { evalCp: 450, best: { from: 'f1', to: 'c4' } };
+      if (key(fen) === key(g.fens[3])) return { evalCp: -20, best: { from: 'b8', to: 'c6' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 650, best: { from: 'h5', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+  });
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  // Board moved 1 ply ahead of move list and waited past settleMs
+  tr.observe({ fen: g.fens[1].replace(' b ', ' w '), moves: [], orient: 'w' });
+  timers.at(-1)();
+  // Move list catches up 1 ply (placement unchanged, gap === 1)
+  tr.observe({ fen: g.fens[1], moves: g.sans.slice(0, 1), orient: 'w' });
+  // Subsequent move e7e5 attributes and judges cleanly
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'e7e5');
+
+  // Now simulate a takeback back to fens[0] settling past settleMs (boardAhead === false)
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  timers.at(-1)();
+  // A 2-ply list-before-board right after takeback must NOT prematurely overwrite st.moves
+  tr.observe({ fen: g.fens[0], moves: g.sans.slice(0, 2), orient: 'w' });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'e7e5');
 });

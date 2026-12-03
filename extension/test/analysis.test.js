@@ -102,3 +102,39 @@ test('no stop() race: preemption never cancels the job that replaced the preempt
   started.filter((x) => x.fen === FEN_B).at(-1).resolve();
   assert.equal((await low).evalCp, 1);
 });
+
+test('high priority preempts same-FEN low job when stronger opts needed, then resolves low from cache with zero re-run', async () => {
+  const calls = [];
+  const analyze = (fen, o) => new Promise((resolve, reject) => {
+    const prev = calls.at(-1);
+    if (prev && !prev.done) { prev.done = true; prev.reject(Object.assign(new Error('c'), { name: 'AbortError' })); }
+    const c = { fen, o, done: false, resolve: () => { c.done = true; resolve({ evalCp: 42, best: { from: 'e2', to: 'e4' }, lines: [] }); }, reject };
+    calls.push(c);
+  });
+  const s = createAnalysisScheduler({ analyze });
+  const low = s.get(FEN_B, { priority: 'low', multipv: 1, movetime: 700 });
+  await tick();
+  assert.equal(calls.length, 1);
+  const high = s.get(FEN_B, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick(); await tick();
+  assert.equal(calls.length, 2, 'high preempted running same-FEN low job');
+  assert.equal(calls[1].o.multipv, 5);
+  calls[1].resolve();
+  assert.equal((await high).evalCp, 42);
+  await tick(); await tick();
+  assert.equal(calls.length, 2, 're-queued low job satisfied from cache without re-running engine');
+  assert.equal((await low).evalCp, 42);
+});
+
+test('scoreless engine result ({ best, evalCp: null, mate: null }) is not cached', async () => {
+  let n = 0;
+  const s = createAnalysisScheduler({
+    analyze: async () => (n++ === 0 ? { best: { from: 'e2', to: 'e4' }, evalCp: null, mate: null } : { best: { from: 'e2', to: 'e4' }, evalCp: 25, mate: null }),
+  });
+  const first = await s.get(FEN_A, { priority: 'low' });
+  assert.equal(first.evalCp, null);
+  assert.equal(s.peek(FEN_A), null, 'scoreless result must not populate cache');
+  const second = await s.get(FEN_A, { priority: 'low' });
+  assert.equal(second.evalCp, 25);
+  assert.equal(s.peek(FEN_A).evalCp, 25);
+});

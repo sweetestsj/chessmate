@@ -325,3 +325,41 @@ test('move rows mounted outside the known move-list containers still trigger a r
   dom.body.appendChild(wrap); await tick(); clock.advance(120);
   assert.equal(n, 1);
 });
+
+test('content.js: opponent blunder past move 1 (fullmove > 1) shows opp banner and emphasises best-move arrow', async () => {
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+  const page = dom.makeLivePage({ moveListEmpty: true });
+  const evals = {
+    // after 1.d4 e5 2.Nf3 (black to move): ~0
+    'rnbqkbnr/pppp1ppp/8/4p3/3P4/5N2/PPP1PPPP/RNBQKB1R b': { evalCp: 0, best: { from: 'b8', to: 'c6', promotion: null }, lines: [] },
+    // after 2...Qg5?? (white to move, fullmove 3): +500 for white, best Bxg5 (or Nxg5)
+    'rnb1kbnr/pppp1ppp/8/4p1q1/3P4/5N2/PPP1PPPP/RNBQKB1R w': { evalCp: 500, best: { from: 'c1', to: 'g5', promotion: null }, lines: [{ best: { from: 'c1', to: 'g5', promotion: null }, evalCp: 500, pv: ['c1g5'] }] },
+  };
+  const keyOf = (f) => { const p = f.split(' '); return `${p[0]} ${p[1]}`; };
+  content.__resetEngine(Promise.resolve({
+    analyze: async (fen) => evals[keyOf(fen)] || { evalCp: 20, best: { from: 'd2', to: 'd4', promotion: null }, lines: [] },
+    stop() {}, dispose() {},
+  }));
+  try {
+    content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc: { pathname: '/play/computer' } });
+    await settle(clock, 600);
+    // 1. d4 e5 2. Nf3 (activates /play/computer once moves appear and establishes baseline)
+    dom.movePiece('d2', 'd4'); page.addMove('d4');
+    dom.movePiece('e7', 'e5'); page.addMove('e5');
+    dom.movePiece('g1', 'f3'); page.addMove('Nf3');
+    await tick(); await settle(clock, 800);
+    // 2... Qg5?? (opponent blunder on move 2 -> fullmove 3!)
+    dom.movePiece('d8', 'g5'); page.addMove('Qg5');
+    await tick(); await settle(clock, 1200);
+    const banner = dom.doc.querySelector('[data-chessmate-banner]');
+    assert.equal(banner?.getAttribute('data-chessmate-banner'), 'opp');
+    assert.match(banner?.textContent || '', /Opponent blundered.*Bxg5/);
+    const arrow = dom.doc.querySelector('[data-chessmate-arrow]');
+    const line = arrow?.children?.[0];
+    assert.equal(line?.getAttribute('stroke-width'), '4', 'arrow must be emphasised even when fullmove > 1');
+  } finally {
+    content.__resetEngine();
+  }
+});
