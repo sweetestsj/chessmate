@@ -449,3 +449,229 @@ test('content.js integration: 0ms threat alert on user turn, clears on opp turn 
     globalThis.MutationObserver = prevMO;
   }
 });
+
+// ---- 9. Regression: Repro A (engine failure + retry) & Repro B (best: null) keep SVG + THREAT callout synced ----
+test('regression: board/panel threats stay synced across onClear() during engine failure retry and best:null', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const storage = { get: async () => ({}), set: async () => {} };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: { local: storage, onChanged: { addListener: () => {} } },
+  };
+  globalThis.chrome = api;
+
+  const content = await import('../src/content.js');
+
+  try {
+    // Repro A: Engine fails on first attempt, benign DOM mutation triggers retry -> onClear() -> panel.clear() while sig === lastThreatSig
+    let attempts = 0;
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('offline');
+        return {
+          best: { from: 'g7', to: 'g6', promotion: null },
+          evalCp: 20,
+          pv: ['g7g6', 'h5f3'],
+          lines: [{ best: { from: 'g7', to: 'g6', promotion: null }, evalCp: 20, pv: ['g7g6', 'h5f3'], multipv: 1 }],
+        };
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const domA = createDom();
+    const clockA = createClock();
+    globalThis.MutationObserver = domA.MutationObserver;
+    const pageA = domA.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5'] });
+    pageA.board.className = 'board flipped';
+    domA.movePiece('e2', 'e4');
+    domA.movePiece('e7', 'e5');
+    domA.movePiece('f1', 'c4');
+    domA.movePiece('b8', 'c6');
+    domA.movePiece('d1', 'h5');
+    domA.body.appendChild(el(domA, 'button', 'abort-button', 'Abort'));
+
+    const wA = content.start(domA.doc, {
+      setTimer: clockA.setTimer, clearTimer: clockA.clearTimer, now: clockA.now,
+      loc: { pathname: '/game/live/3905' }, chromeApi: api, storage,
+    });
+
+    await settle(clockA, 160);
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-threats]'), 'Repro A: initial SVG threats rendered');
+    assert.equal(domA.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'Repro A: initial THREAT callout visible');
+
+    // Engine rejects at 300ms (turn.js clears lastFen for retry)
+    await settle(clockA, 300);
+    assert.equal(attempts, 1);
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-threats]'));
+    assert.equal(domA.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex');
+
+    // Benign board DOM mutation triggers retry -> onClear() -> panel.clear(), while syncThreats sees cached sig
+    pageA.board.setAttribute('data-dummy', '1');
+    await settle(clockA, 160);
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-threats]'), 'Repro A: SVG threats preserved after onClear retry');
+    assert.equal(domA.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'Repro A: THREAT callout stays visible after onClear retry');
+
+    // Wait for retry analyze() to succeed
+    await settle(clockA, 400);
+    assert.equal(attempts, 2);
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-arrow]'), 'Repro A: move arrow renders on retry');
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-threats]'), 'Repro A: SVG threats kept alongside arrow');
+    assert.equal(domA.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'Repro A: THREAT callout kept alongside suggestion');
+    wA.stop();
+
+    // Repro B: Engine resolves { best: null } -> turn.js calls onClear() asynchronously with no subsequent syncThreats()
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => ({ best: null, evalCp: null, mate: null, pv: [], lines: [] }),
+      stop() {},
+      dispose() {},
+    }));
+
+    const domB = createDom();
+    const clockB = createClock();
+    globalThis.MutationObserver = domB.MutationObserver;
+    const pageB = domB.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5'] });
+    pageB.board.className = 'board flipped';
+    domB.movePiece('e2', 'e4');
+    domB.movePiece('e7', 'e5');
+    domB.movePiece('f1', 'c4');
+    domB.movePiece('b8', 'c6');
+    domB.movePiece('d1', 'h5');
+    domB.body.appendChild(el(domB, 'button', 'abort-button', 'Abort'));
+
+    const wB = content.start(domB.doc, {
+      setTimer: clockB.setTimer, clearTimer: clockB.clearTimer, now: clockB.now,
+      loc: { pathname: '/game/live/3906' }, chromeApi: api, storage,
+    });
+
+    await settle(clockB, 160);
+    assert.ok(findOverlay(pageB.board)?.querySelector('[data-chessmate-threats]'), 'Repro B: initial SVG threats rendered');
+    assert.equal(domB.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'Repro B: initial THREAT callout visible');
+
+    // Debounce completes at 300ms with { best: null } -> calls onClear() -> flow.clear() -> panel.clear()
+    await settle(clockB, 400);
+    assert.ok(findOverlay(pageB.board)?.querySelector('[data-chessmate-threats]'), 'Repro B: SVG threats preserved when best is null');
+    assert.equal(domB.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'Repro B: THREAT callout stays synced when best is null');
+    assert.equal(domB.doc.querySelector('[data-chessmate-panel]')?.style.display, 'flex', 'Repro B: panel remains visible for THREAT callout');
+
+    // Moving onto opponent's turn still explicitly clears both SVG and panel THREAT callout
+    domB.movePiece('g7', 'g6');
+    pageB.addMove('g6');
+    await tick();
+    await settle(clockB, 300);
+    assert.equal(findOverlay(pageB.board), null, 'Repro B: opponent turn still clears threat SVG');
+    assert.equal(domB.doc.querySelector('[data-chessmate-threat]')?.style.display, 'none', 'Repro B: opponent turn still clears THREAT callout');
+    wB.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+// ---- 10. Regression: no synchronous startup flash when stored threatAlerts is false; storage:null remains synchronous ----
+test('regression: no startup flash when stored threatAlerts is false, and storage:null stays synchronous', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const mountScholars = () => {
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Bc4', 'Nc6', 'Qh5'] });
+    page.board.className = 'board flipped';
+    dom.movePiece('e2', 'e4');
+    dom.movePiece('e7', 'e5');
+    dom.movePiece('f1', 'c4');
+    dom.movePiece('b8', 'c6');
+    dom.movePiece('d1', 'h5');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    return { dom, clock, page };
+  };
+
+  try {
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => ({
+        best: { from: 'g7', to: 'g6', promotion: null },
+        evalCp: 20,
+        pv: ['g7g6', 'h5f3'],
+        lines: [{ best: { from: 'g7', to: 'g6', promotion: null }, evalCp: 20, pv: ['g7g6', 'h5f3'], multipv: 1 }],
+      }),
+      stop() {},
+      dispose() {},
+    }));
+
+    // 1. Stored threatAlerts = false (deferred storage read): zero threat flash at t=0, during pending load, or after settle
+    let resolveFalseGet;
+    const falseStorage = {
+      get: (k) => (k === THREAT_ALERTS_KEY ? new Promise((r) => { resolveFalseGet = r; }) : Promise.resolve({})),
+      set: async () => {},
+    };
+    const apiFalse = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: falseStorage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = apiFalse;
+
+    const { dom: domF, clock: clockF, page: pageF } = mountScholars();
+    const wF = content.start(domF.doc, {
+      setTimer: clockF.setTimer, clearTimer: clockF.clearTimer, now: clockF.now,
+      loc: { pathname: '/game/live/3907' }, chromeApi: apiFalse, storage: falseStorage,
+    });
+    assert.equal(findOverlay(pageF.board)?.querySelector('[data-chessmate-threats]') || null, null, 't=0: no SVG threat flash before storage resolves');
+    assert.equal(domF.doc.querySelector('[data-chessmate-threat]') || null, null, 't=0: no THREAT callout flash before storage resolves');
+
+    await settle(clockF, 160);
+    assert.equal(findOverlay(pageF.board)?.querySelector('[data-chessmate-threats]') || null, null, 'pending: still no SVG threat flash');
+    assert.equal(domF.doc.querySelector('[data-chessmate-threat]') || null, null, 'pending: still no THREAT callout flash');
+
+    resolveFalseGet({ [THREAT_ALERTS_KEY]: false });
+    await settle(clockF, 600);
+    assert.equal(findOverlay(pageF.board)?.querySelector('[data-chessmate-threats]') || null, null, 'settled false: never renders SVG threats');
+    assert.equal(domF.doc.querySelector('[data-chessmate-threat]') || null, null, 'settled false: never renders THREAT callout');
+    assert.ok(findOverlay(pageF.board)?.querySelector('[data-chessmate-arrow]'), 'settled false: normal move suggestion still renders');
+    wF.stop();
+
+    // 2. Stored threatAlerts = true (deferred): silent at t=0, renders as soon as storage resolves (before Stockfish 300ms)
+    let resolveTrueGet;
+    const trueStorage = {
+      get: (k) => (k === THREAT_ALERTS_KEY ? new Promise((r) => { resolveTrueGet = r; }) : Promise.resolve({})),
+      set: async () => {},
+    };
+    const apiTrue = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: trueStorage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = apiTrue;
+
+    const { dom: domT, clock: clockT, page: pageT } = mountScholars();
+    const wT = content.start(domT.doc, {
+      setTimer: clockT.setTimer, clearTimer: clockT.clearTimer, now: clockT.now,
+      loc: { pathname: '/game/live/3908' }, chromeApi: apiTrue, storage: trueStorage,
+    });
+    assert.equal(findOverlay(pageT.board)?.querySelector('[data-chessmate-threats]') || null, null, 't=0: waits for storage read');
+    resolveTrueGet({ [THREAT_ALERTS_KEY]: true });
+    await tick();
+    assert.ok(findOverlay(pageT.board)?.querySelector('[data-chessmate-threats]'), 'draws SVG threats immediately once storage resolves true');
+    assert.equal(domT.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'shows THREAT callout immediately once storage resolves true');
+    wT.stop();
+
+    // 3. Explicit storage: null remains immediately synchronous at t=0
+    globalThis.chrome = undefined;
+    const { dom: domN, clock: clockN, page: pageN } = mountScholars();
+    const wN = content.start(domN.doc, {
+      setTimer: clockN.setTimer, clearTimer: clockN.clearTimer, now: clockN.now,
+      loc: { pathname: '/game/live/3909' }, chromeApi: { runtime: { sendMessage: async () => ({}) } }, storage: null,
+    });
+    assert.ok(findOverlay(pageN.board)?.querySelector('[data-chessmate-threats]'), 'storage:null renders SVG threats synchronously');
+    assert.equal(domN.doc.querySelector('[data-chessmate-threat]')?.style.display, 'flex', 'storage:null renders THREAT callout synchronously');
+    wN.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});

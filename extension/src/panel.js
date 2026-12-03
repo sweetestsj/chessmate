@@ -613,15 +613,15 @@ export function createPanel({
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
-      threatList = [];
       if (root) {
-        applyThreat();
+        applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();
         setTextIfChanged(els.moveText, '');
         setTextIfChanged(els.bookBadge, '');
         setStyleIfChanged(els.bookBadge, 'display', 'none');
         for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
+        if (root.style.display !== 'none') place();
       }
     },
     destroy() { if (root) { root.remove(); root = null; els = null; } },

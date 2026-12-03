@@ -187,6 +187,7 @@ export function start(doc = document, opts = {}) {
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
+  let threatAlertsReady = !storage;
   let threatTouched = false;
   let lastThreatSig = null;
   let threatsActive = false;
@@ -227,7 +228,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncThreats = (state = lastState) => {
-    if (disabled || !active || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
+    if (disabled || !active || !threatAlertsReady || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
       clearThreatUi();
       return;
     }
@@ -261,6 +262,7 @@ export function start(doc = document, opts = {}) {
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); });
     if (ch?.[THREAT_ALERTS_KEY]) safe(() => {
       threatTouched = true;
+      threatAlertsReady = true;
       threatAlertsOn = normalizeThreatAlerts(ch[THREAT_ALERTS_KEY].newValue);
       if (!threatAlertsOn) clearThreatUi();
       else if (active && lastState && lastState.userTurn) syncThreats(lastState);
@@ -292,11 +294,15 @@ export function start(doc = document, opts = {}) {
 
   Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => { if (typeof v === 'boolean') { blunderOn = v; if (!v) tracker.reset(); } }).catch(() => {});
   Promise.resolve(safe(() => loadThreatAlerts(storage))).then((v) => {
-    if (disabled || threatTouched || typeof v !== 'boolean') return;
-    threatAlertsOn = v;
+    threatAlertsReady = true;
+    if (disabled) return;
+    if (!threatTouched && typeof v === 'boolean') threatAlertsOn = v;
     if (!threatAlertsOn) clearThreatUi();
     else if (active && lastState && lastState.userTurn) syncThreats(lastState);
-  }).catch(() => {});
+  }).catch(() => {
+    threatAlertsReady = true;
+    if (!disabled && threatAlertsOn && active && lastState && lastState.userTurn) syncThreats(lastState);
+  });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
   }));

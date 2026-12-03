@@ -360,7 +360,7 @@ test('panel: Opening <select> row, Book badge, reasonLine(book), and sticky bar 
   assert.ok(top + 232 <= 680 - 8 + 1, `sticky bar top=${top} would clip bottom of 680px viewport`);
 });
 
-test('panel: compact THREAT callout renders 1-line warning (+1 more), survives result(), clears on empty/clear(), and stays plain text', () => {
+test('panel: compact THREAT callout renders 1-line warning (+1 more), survives result() & clear(), clears on setThreats([]), and stays plain text', () => {
   const dom = createDom();
   const board = dom.makeBoard();
   dom.body.appendChild(board);
@@ -383,7 +383,15 @@ test('panel: compact THREAT callout renders 1-line warning (+1 more), survives r
   panel.result('g7g6', { san: 'g6', text: 'Block the mate threat on f7.', source: 'engine' });
   assert.equal(threatEl.style.display, 'flex');
 
+  // clear() clears move suggestion while preserving active threats (preventing overlay/panel desync on retries/null best)
+  panel.clear();
+  assert.equal(root.querySelector('[data-chessmate-move]').style.display, 'none');
+  assert.equal(threatEl.style.display, 'flex');
+  assert.equal(root.style.display, 'flex');
+  assert.equal(panel.getThreats().length, 2);
+
   // Single threat drops (+1 more), XSS text stays literal
+  panel.result('g7g6', { san: 'g6', text: 'Block.', source: 'engine' });
   panel.setThreats([{ kind: 'fork', from: 'c7', to: 'a8', text: '<img src=x> Threat: knight on c7 forks.' }]);
   assert.ok(!threatEl.textContent.includes('(+1 more)'));
   assert.ok(threatEl.textContent.includes('<img src=x>'));
@@ -395,9 +403,11 @@ test('panel: compact THREAT callout renders 1-line warning (+1 more), survives r
   assert.ok(!root.textContent.includes('THREAT'));
   assert.notEqual(root.style.display, 'none');
 
-  // clear() clears threats too
+  // setThreats([]) when idle hides panel completely after clear()
   panel.setThreats([{ kind: 'mate', from: 'h5', to: 'f7', text: 'Threat: mate on f7 with Qxf7#.' }]);
   panel.clear();
+  assert.equal(threatEl.style.display, 'flex');
+  panel.setThreats([]);
   assert.equal(threatEl.style.display, 'none');
   assert.equal(root.style.display, 'none');
 });
