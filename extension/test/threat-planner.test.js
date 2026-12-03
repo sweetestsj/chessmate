@@ -381,13 +381,21 @@ test('regression (issue #45): suppresses threats from en-prise/recapturable atta
   assert.deepEqual(detectPlantedThreats('6k1/8/8/6q1/8/8/3P4/2B4K w - - 0 1', 'd2d4'), []); // Qxc1#
   assert.deepEqual(detectPlantedThreats('6k1/r5q1/8/4P3/3B4/8/8/7K w - - 0 1', 'e5e6'), []); // Qxd4
   assert.deepEqual(detectPlantedThreats('8/4k3/3r4/2P5/Q7/8/8/6K1 w - - 0 1', 'a4d4'), []); // Rxd4
-  //    d) Mate threats where capturing `from` profitably/neutrally prevents mate -> suppressed
+  assert.deepEqual(detectPlantedThreats('4r3/7k/8/R3N2r/8/8/8/4R1K1 w - - 0 1', 'e5c4'), []); // Rxa5 / Rxe1+
+  //    d) Mate threats where capturing `from` or `movedTos` profitably/neutrally prevents mate -> suppressed
   assert.deepEqual(detectPlantedThreats('6k1/5ppp/8/q7/8/8/5PPP/5RK1 w - - 0 1', 'f1e1'), []); // undefended Re1 taken by Qxe1
   assert.deepEqual(detectPlantedThreats('r1b1kbnr/pppp1ppp/2n5/4p1q1/2B1P1P1/8/PPPP1P1P/RNBQK1NR w KQkq - 0 3', 'd1h5'), []); // Qxh5 stops Qxf7#
   const scholarsVsNf6 = detectPlantedThreats('r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 4 3', 'd1h5');
   assert.equal(scholarsVsNf6.some((t) => t.kind === 'mate'), false, 'Nxh5 stops Qxf7# mate');
+  //       En-prise mate-enabler on moveTo (`movedTos`) invalidates mate from another square:
+  //       1. Qh5 hangs to 1...Nxh5, stopping both Qh5->Qxf7# AND Bc4->Bxf7#
+  assert.deepEqual(detectPlantedThreats('r1bqkn1r/ppppbppp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 0 1', 'd1h5'), []);
+  //       1. Bc4 hangs to 1...bxc4, stopping Qf3->Qxf7#
+  assert.deepEqual(detectPlantedThreats('r1bqkbnr/p1pp1ppp/2n5/1p2p3/4P3/5Q2/PPPP1PPP/RNB1KBNR w KQkq - 0 1', 'f1c4'), []);
   //    e) Overloaded high-value defender fails SEE (Pc5 defended only by Qd4 against Ba7 + Bb6) -> suppressed
   assert.deepEqual(detectPlantedThreats('6k1/b7/1b1q4/8/2PQ4/8/8/6K1 w - - 0 1', 'c4c5'), []);
+  //       Back-rank pawn promotion SEE >= 0 when opponent has follow-up recapture (1...Rxd8 2. cxd8=Q Nxd8 -> SEE +1)
+  assert.deepEqual(detectPlantedThreats('5rk1/2P2npp/8/8/8/8/8/3R2K1 w - - 0 1', 'd1d8'), []);
   //    f) Black-to-move symmetry: 11...Bxc3 recapturable by b2xc3 or Bb2xc3 -> []
   assert.deepEqual(detectPlantedThreats('r3k2r/pp3ppp/2p2n2/4p3/1b4bq/1PN1P3/PBPPNP1P/R2QK2R b KQkq - 1 11', 'b4c3'), []);
 
@@ -421,13 +429,21 @@ test('regression (issue #45): suppresses threats from en-prise/recapturable atta
   assert.equal(defRookMate[0].kind, 'mate');
   assert.equal(defRookMate[0].san, 'Re8#');
 
-  //    e) Mate threat where capturing `from` does NOT prevent mate: Re8 threatens Rxf8#, and 1...Rxe8 allows 2. Qxe8#
+  //    e) Mate threat where capturing `from` or `moveTo` does NOT prevent mate:
+  //       Re8 threatens Rxf8#, and 1...Rxe8 allows 2. Qxe8#
   const unstoppableMate = detectPlantedThreats('5r1k/5ppp/8/8/Q7/8/8/4R2K w - - 0 1', 'e1e8');
   assert.equal(unstoppableMate.length, 1);
   assert.equal(unstoppableMate[0].kind, 'mate');
   assert.equal(unstoppableMate[0].from, 'e8');
   assert.equal(unstoppableMate[0].to, 'f8');
   assert.equal(unstoppableMate[0].san, 'Rxf8#');
+  //       Ne2->d4 hangs Nd4 to 1...cxd4, yet discovered Re1->Re8# remains forced
+  const discMateEnPriseMoveTo = detectPlantedThreats('6k1/5ppp/8/2p5/8/8/4N3/4R1K1 w - - 0 1', 'e2d4');
+  assert.equal(discMateEnPriseMoveTo.length, 1);
+  assert.equal(discMateEnPriseMoveTo[0].kind, 'mate');
+  assert.equal(discMateEnPriseMoveTo[0].from, 'e1');
+  assert.equal(discMateEnPriseMoveTo[0].to, 'e8');
+  assert.equal(discMateEnPriseMoveTo[0].san, 'Re8#');
 
   //    f) Pinned opponent piece cannot legally capture `from`: Re1 pins Ne7 to Ke8, so Bc6 attacking Ra8 is safe!
   const pinnedCap = detectPlantedThreats('r3k3/4n3/8/1B6/8/8/8/4R1K1 w - - 0 1', 'b5c6');
@@ -435,6 +451,33 @@ test('regression (issue #45): suppresses threats from en-prise/recapturable atta
   assert.equal(pinnedCap[0].kind, 'hanging');
   assert.equal(pinnedCap[0].from, 'c6');
   assert.equal(pinnedCap[0].to, 'a8');
+
+  //    g) Back-rank squares defended by a promoting pawn run full SEE instead of equal/lower fast-path bypass:
+  //       1...Rxc8 2. bxc8=Q loses material (SEE = -4) -> Qc8 -> Ra8 reported
+  const backRankPromoQ = detectPlantedThreats('r7/1PP4k/8/8/8/8/8/6K1 w - - 0 1', 'c7c8q');
+  assert.equal(backRankPromoQ.length, 1);
+  assert.equal(backRankPromoQ[0].from, 'c8');
+  assert.equal(backRankPromoQ[0].to, 'a8');
+  assert.equal(backRankPromoQ[0].san, 'Qxa8');
+  //       1...Rxd8 2. exd8=Q loses material (SEE = -8) -> Rd8 -> Ra8 reported
+  const backRankPromoR = detectPlantedThreats('r7/4P2k/8/8/8/8/8/3R2K1 w - - 0 1', 'd1d8');
+  assert.equal(backRankPromoR.length, 1);
+  assert.equal(backRankPromoR[0].from, 'd8');
+  assert.equal(backRankPromoR[0].to, 'a8');
+  assert.equal(backRankPromoR[0].san, 'Rxa8');
+  //       1...Rxd8 2. cxd8=Q+ loses material (SEE = -8) -> Rd8 -> Rxf8# mate reported
+  const backRankPromoMate = detectPlantedThreats('5rk1/2P2ppp/5n2/8/8/B7/8/3R2K1 w - - 0 1', 'd1d8');
+  assert.equal(backRankPromoMate.length, 1);
+  assert.equal(backRankPromoMate[0].kind, 'mate');
+  assert.equal(backRankPromoMate[0].from, 'd8');
+  assert.equal(backRankPromoMate[0].to, 'f8');
+  assert.equal(backRankPromoMate[0].san, 'Rxf8#');
+  //       Black-to-move (fy === 0): 1. Rxd1 exd1=Q+ loses material (SEE = -8) -> Rd1 -> Rxa1+ reported
+  const backRankPromoBlack = detectPlantedThreats('3r2k1/8/8/8/8/8/4p3/R6K b - - 0 1', 'd8d1');
+  assert.equal(backRankPromoBlack.length, 1);
+  assert.equal(backRankPromoBlack[0].from, 'd1');
+  assert.equal(backRankPromoBlack[0].to, 'a1');
+  assert.equal(backRankPromoBlack[0].san, 'Rxa1+');
 
   // 5. Warm latency on complex middlegame screenshot position stays < 10 ms/call
   detectPlantedThreats(screenshotFen, 'b5c6');

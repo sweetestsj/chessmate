@@ -758,7 +758,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
       const [ox, oy] = sqXY(ouci.slice(0, 2));
       const oppType = afterBoard[oy]?.[ox]?.toLowerCase();
       if (!oppType) return false;
-      if (oppType !== 'k' && (VALUES[oppType] ?? 0) <= attackerVal) return true;
+      if (oppType !== 'k' && fy !== 0 && fy !== 7 && (VALUES[oppType] ?? 0) <= attackerVal) return true;
       return seeCaptureOnSquare(afterBoard, fx, fy, opp, ouci) >= 0;
     };
 
@@ -771,41 +771,47 @@ export function detectPlantedThreats(fen, move, opts = {}) {
     };
 
     const isMatePreventedByCapture = (m, allMateThreats) => {
-      const caps = getOppCapsOn(m.from);
-      if (!caps.length) return false;
+      const targetSqs = new Set([m.from, ...movedTos]);
       const otherMatePairs = new Set();
       for (const om of allMateThreats) {
         if (om.from !== m.from) otherMatePairs.add(`${om.from}->${om.to}`);
       }
-      for (const ouci of caps) {
-        if (!isWinningOrNeutralOppCapture(m.from, ouci)) continue;
-        const afterOppCapFen = applyKnownMoveFen(afterBoard, opp, afterCastling, ouci);
-        const nextPos = afterOppCapFen ? parseFen(afterOppCapFen) : null;
-        if (!nextPos) continue;
-        let mateStillForced = false;
-        for (const ruci of legalMoves(afterOppCapFen)) {
-          const rpair = `${ruci.slice(0, 2)}->${ruci.slice(2, 4)}`;
-          if (otherMatePairs.has(rpair)) continue;
-          const b3 = applyBoardMove(nextPos.board, user, ruci);
-          if (!b3 || !inCheck(b3, opp)) continue;
-          const rf1 = ruci.charCodeAt(0) - 97;
-          const rr1 = Number(ruci[1]) - 1;
-          const rr2 = Number(ruci[3]) - 1;
-          const ep3 = nextPos.board[rr1]?.[rf1]?.toLowerCase() === 'p' && Math.abs(rr2 - rr1) === 2
-            ? sqName(rf1, (rr1 + rr2) / 2)
-            : '-';
-          if (!hasAnyLegalReply(b3, opp, ep3)) {
-            mateStillForced = true;
-            break;
+      for (const sq of targetSqs) {
+        for (const ouci of getOppCapsOn(sq)) {
+          if (!isWinningOrNeutralOppCapture(sq, ouci)) continue;
+          const afterOppCapFen = applyKnownMoveFen(afterBoard, opp, afterCastling, ouci);
+          const nextPos = afterOppCapFen ? parseFen(afterOppCapFen) : null;
+          if (!nextPos) continue;
+          let mateStillForced = false;
+          for (const ruci of legalMoves(afterOppCapFen)) {
+            const rpair = `${ruci.slice(0, 2)}->${ruci.slice(2, 4)}`;
+            if (otherMatePairs.has(rpair)) continue;
+            const b3 = applyBoardMove(nextPos.board, user, ruci);
+            if (!b3 || !inCheck(b3, opp)) continue;
+            const rf1 = ruci.charCodeAt(0) - 97;
+            const rr1 = Number(ruci[1]) - 1;
+            const rr2 = Number(ruci[3]) - 1;
+            const ep3 = nextPos.board[rr1]?.[rf1]?.toLowerCase() === 'p' && Math.abs(rr2 - rr1) === 2
+              ? sqName(rf1, (rr1 + rr2) / 2)
+              : '-';
+            if (!hasAnyLegalReply(b3, opp, ep3)) {
+              mateStillForced = true;
+              break;
+            }
           }
+          if (!mateStillForced) return true;
         }
-        if (!mateStillForced) return true;
       }
       return false;
     };
 
     const rawMateThreats = [...mateByPair.values()].map((x) => x.threat);
-    const mateThreats = rawMateThreats.filter((m) => !isMatePreventedByCapture(m, rawMateThreats));
+    const suppressedMatePairs = new Set();
+    const mateThreats = rawMateThreats.filter((m) => {
+      if (!isMatePreventedByCapture(m, rawMateThreats)) return true;
+      suppressedMatePairs.add(`${m.from}->${m.to}`);
+      return false;
+    });
     mateThreats.sort((a, b) => {
       if (b._fromMoved !== a._fromMoved) return b._fromMoved - a._fromMoved;
       if (b._pvMatch !== a._pvMatch) return b._pvMatch - a._pvMatch;
@@ -908,6 +914,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
       if (!fromMoved && !caps.some((c) => isNewThreat(c))) continue;
       const qualifying = [];
       for (const c of caps) {
+        if (suppressedMatePairs.has(`${c.from}->${c.to}`)) continue;
         const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
         const defended = isDefendedAfter(c.uci);
         if (higherValue || !defended) {
@@ -950,7 +957,7 @@ export function detectPlantedThreats(fen, move, opts = {}) {
     // 3. Planted captures / discovered attacks (exclude pre-existing threats and equal/losing defended trades).
     const captureThreats = [];
     for (const c of captures) {
-      if (mateTos.has(c.to)) continue;
+      if (mateTos.has(c.to) || suppressedMatePairs.has(`${c.from}->${c.to}`)) continue;
       if (isAttackerEnPrise(c.from)) continue;
       const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
       if (!movedTos.has(c.from) && beforeCaptureByPair.has(`${c.from}->${c.to}`) && higherValue) continue;
