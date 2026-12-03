@@ -204,7 +204,7 @@ test('QA explainer: stalemate, empty/illegal/malformed/prototype-polluting FENs 
 
 // ---- Confirmed bugs found in QA audit of PR #30 (fixed in issue #31) ----
 
-test('Issue #31 fix 1 (explainer.js:376): equal-value relative pin to defended Rook/Queen must NOT claim Pin', () => {
+test('Issue #31 fix 1 (explainer.js:376): equal-value relative pin to defended Rook/Queen must NOT claim Pin, while real pins/skewers still fire', () => {
   // Rae1 facing Ne5 (defended by d6) and Re8 (doubly defended by Qd8 and Kg8) — reproduced with real Stockfish
   const rookPin = explainMove({ fen: '3qr1k1/ppp2ppp/3p4/4n3/8/2NP4/PPP2PPP/R4RK1 w - - 0 1', best: 'a1e1', evalCp: -491 });
   assertCleanWhy(rookPin, 'Ae1 vs Ne5 + defended Re8');
@@ -214,6 +214,25 @@ test('Issue #31 fix 1 (explainer.js:376): equal-value relative pin to defended R
   const queenPin = explainMove({ fen: '4qk2/8/3p4/4n3/8/8/8/Q5K1 w - - 0 1', best: 'a1e1', evalCp: 0 });
   assertCleanWhy(queenPin, 'Qe1 vs Ne5 + defended Qe8');
   assert.doesNotMatch(queenPin, /Pin/i);
+
+  // Positive control: Rook pinning Knight to an UNDEFENDED Rook IS a real pin
+  const pinUndefRook = explainMove({ fen: '4r1k1/8/3p4/4n3/8/8/8/R5K1 w - - 0 1', best: 'a1e1', evalCp: 200 });
+  assertCleanWhy(pinUndefRook, 'Re1 pins N to undefended Re8');
+  assert.equal(pinUndefRook, 'Pin the knight to the rook to restrict its movement.');
+
+  // Positive control: Rook pinning Knight to a DEFENDED Queen (9 > 5) IS a real pin
+  const pinDefQueen = explainMove({ fen: '4qk2/8/3p4/4n3/8/8/8/R5K1 w - - 0 1', best: 'a1e1', evalCp: 200 });
+  assertCleanWhy(pinDefQueen, 'Re1 pins N to defended Qe8');
+  assert.equal(pinDefQueen, 'Pin the knight to the queen to restrict its movement.');
+
+  // Skewer boundary: Rook skewering King in front of defended Rook must NOT claim Skewer, vs undefended Rook DOES
+  const skewerDefR = explainMove({ fen: '4k2r/6b1/8/8/8/8/R7/4K3 w - - 0 1', best: 'a2a8', evalCp: 0 });
+  assertCleanWhy(skewerDefR, 'Ra8 vs Ke8 + defended Rh8');
+  assert.doesNotMatch(skewerDefR, /Skewer/i);
+
+  const skewerUndefR = explainMove({ fen: '4k2r/8/8/8/8/8/R7/4K3 w - - 0 1', best: 'a2a8', evalCp: 500 });
+  assertCleanWhy(skewerUndefR, 'Ra8 vs Ke8 + undefended Rh8');
+  assert.equal(skewerUndefR, 'Skewer the enemy king to win the rook behind it.');
 });
 
 test('Issue #31 fix 2 (explainer.js:485,561): equal-value recapture of pinner/forker must NOT trigger Pin/Fork', () => {
@@ -226,6 +245,7 @@ test('Issue #31 fix 2 (explainer.js:485,561): equal-value recapture of pinner/fo
   const forkCapturedEqual = explainMove({ fen: '8/8/3k1n2/2q5/8/3P4/3N4/R3K3 w - - 0 1', best: 'd2e4', evalCp: 400 });
   assertCleanWhy(forkCapturedEqual, 'fork immediately captured by Nf6 with cp>=300');
   assert.doesNotMatch(forkCapturedEqual, /Fork/i);
+  assert.equal(forkCapturedEqual, 'Give check to force a reply while attacking the queen.');
 });
 
 test('Issue #31 fix 3 (explainer.js:495-496, san.js:141): promotion with discovered/double check mentions promoted piece & uses promoted value for threatens', () => {
@@ -237,6 +257,11 @@ test('Issue #31 fix 3 (explainer.js:495-496, san.js:141): promotion with discove
   assert.doesNotMatch(promoDisc, /\byour pawn\b/i);
   assert.match(promoDisc, /promot|queen/i);
   assert.match(promoDisc, /discovered check/i);
+
+  // Underpromotion discovered check threatening enemy queen (b7-b8=N+ uncovering Ra7 on Kh7 while attacking Qc6)
+  const underPromoThreatDisc = explainMove({ fen: '8/RP5k/2q5/8/8/8/8/4K3 w - - 0 1', best: 'b7b8n', evalCp: 600 });
+  assertCleanWhy(underPromoThreatDisc, 'b7b8n discovered check + threat');
+  assert.equal(underPromoThreatDisc, 'Promote to a knight to unleash a discovered check while attacking the enemy queen.');
 
   // Double check via promotion (g7-g8=Q++ uncovering Ra7 on Kh7)
   const promoDbl = explainMove({ fen: '8/R5Pk/8/8/8/8/8/4K3 w - - 0 1', best: 'g7g8q', evalCp: 900 });
