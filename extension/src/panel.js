@@ -13,6 +13,7 @@ const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT; // compact control bar 
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
+const MATE_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
 
 /**
@@ -204,11 +205,11 @@ export function createPanel({
   onOpeningChange = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, animKey = null;
   let barVisible = false, barStatus = '';
   const sticky = () => !!(bannerSpec || warningText || threatList.length);
-  const useFlex = () => !!(sticky() || plannedList.length);
-  const idleDisplay = () => (sticky() || plannedList.length ? 'flex' : (barVisible ? 'block' : 'none'));
+  const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
+  const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
   const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
 
@@ -331,6 +332,7 @@ export function createPanel({
     applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyBanner();
     applyThreat();
+    applyMate();
     applyPlanned();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
@@ -368,6 +370,7 @@ export function createPanel({
     setStyleIfChanged(els.move, 'display', hasSuggestion ? 'flex' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     setStyleIfChanged(els.openingRow, 'display', openings.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && plannedList.length > 0 ? 'flex' : 'none');
     if (hasSuggestion) {
       setStyleIfChanged(els.status, 'display', 'none');
@@ -399,7 +402,7 @@ export function createPanel({
     opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
-  // while the banner, warning, threat, or planned callout is shown the panel is a flex column and CSS `order` orders them cleanly.
+  // while the banner, warning, threat, mate, or planned callout is shown the panel is a flex column and CSS `order` orders them cleanly.
   function applyLayout() {
     if (!els) return;
     const flex = useFlex();
@@ -407,10 +410,11 @@ export function createPanel({
     if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
     setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
-    setStyleIfChanged(els.body, 'order', flex ? '2' : '');
-    if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '3' : '');
-    setStyleIfChanged(els.modes, 'order', flex ? '4' : '');
-    setStyleIfChanged(els.openingRow, 'order', flex ? '5' : '');
+    if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
+    setStyleIfChanged(els.body, 'order', flex ? '3' : '');
+    if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '4' : '');
+    setStyleIfChanged(els.modes, 'order', flex ? '5' : '');
+    setStyleIfChanged(els.openingRow, 'order', flex ? '6' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -600,6 +604,99 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  const normalizeMateSequence = (seq) => {
+    if (!seq || typeof seq !== 'object') return null;
+    if (!Number.isFinite(seq.mateIn) || seq.mateIn <= 0) return null;
+    const mateIn = Math.floor(seq.mateIn);
+    if (mateIn < 1) return null;
+    const steps = Array.isArray(seq.steps)
+      ? seq.steps
+          .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
+          .map((s, idx) => ({
+            ply: Number.isFinite(s.ply) ? Math.floor(s.ply) : idx + 1,
+            side: s.side === 'opp' ? 'opp' : 'user',
+            from: s.from,
+            to: s.to,
+            promotion: s.promotion || null,
+            san: typeof s.san === 'string' ? s.san : '',
+            uci: typeof s.uci === 'string' ? s.uci : `${s.from}${s.to}${s.promotion || ''}`,
+            ...(Number.isFinite(s.opacity) ? { opacity: s.opacity } : {}),
+          }))
+      : [];
+    const summary = typeof seq.summary === 'string' && seq.summary.trim()
+      ? seq.summary.trim()
+      : `Mate in ${mateIn}`;
+    const lineText = typeof seq.lineText === 'string' && seq.lineText.trim()
+      ? seq.lineText.trim()
+      : steps.map((s) => s.san).filter(Boolean).join(' ');
+    if (!steps.length && !lineText) return null;
+    return { mateIn, steps, summary, lineText };
+  };
+  const mateSeqSig = (seq) => (
+    seq
+      ? `${seq.mateIn}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
+      : ''
+  );
+
+  function applyMate() {
+    if (!els) return;
+    const has = !!mateSeq;
+    if (!els.mate) {
+      if (!has) { applyLayout(); return; }
+      els.mate = doc.createElement('div');
+      Object.assign(els.mate.style, {
+        display: 'none', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap',
+        margin: '4px 0 2px', padding: '4px 7px', borderRadius: '5px',
+        background: 'rgba(34,197,94,0.14)', border: '1px solid rgba(34,197,94,0.50)',
+        borderLeft: '3px solid #22c55e', color: '#dcfce7', fontSize: '11px', lineHeight: '1.3',
+        order: '2',
+      });
+      els.mateBadge = doc.createElement('span');
+      Object.assign(els.mateBadge.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+        background: 'rgba(34,197,94,0.24)', color: '#86efac', border: '1px solid rgba(34,197,94,0.55)',
+      });
+      els.mateBadge.setAttribute('data-chessmate-mate-badge', '');
+      els.mateText = doc.createElement('span');
+      Object.assign(els.mateText.style, { minWidth: '0', fontWeight: '600', wordBreak: 'break-word' });
+      els.mateText.setAttribute('data-chessmate-mate-line', '');
+      els.mate.append(els.mateBadge, els.mateText);
+      root.appendChild(els.mate);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.mate, 'display', 'none');
+      setTextIfChanged(els.mateBadge, '');
+      setTextIfChanged(els.mateText, '');
+      setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
+      return;
+    }
+    setTextIfChanged(els.mateBadge, `MATE IN ${mateSeq.mateIn}`);
+    setTextIfChanged(els.mateText, mateSeq.lineText ? ` ${mateSeq.lineText}` : '');
+    setStyleIfChanged(els.mate, 'display', collapsed ? 'none' : 'flex');
+    setAttrIfChanged(els.mate, 'role', 'status');
+    setAttrIfChanged(els.mate, 'aria-label', mateSeq.summary);
+    setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
+  }
+
+  function setMateSequence(seq) {
+    const next = normalizeMateSequence(seq);
+    const nextSig = mateSeqSig(next);
+    const curSig = mateSeqSig(mateSeq);
+    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && (!next ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    mateSeq = next;
+    if (mateSeq && !root) build();
+    if (!root) return;
+    if (mateSeq) show();
+    applyMate();
+    applyCollapsed();
+    if (!mateSeq && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
   function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
 
   function setBarVisible(visible, status = '') {
@@ -613,7 +710,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || hasSuggestion || sticky() || plannedList.length) {
+    if (barVisible || hasSuggestion || sticky() || plannedList.length || mateSeq) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -631,6 +728,7 @@ export function createPanel({
     const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
       + (bannerSpec ? BANNER_EST_HEIGHT : 0)
       + (threatList.length ? THREAT_EST_HEIGHT : 0)
+      + (mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
       + (plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0);
     const estHeight = (hasSuggestion ? EST_HEIGHT : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
@@ -655,7 +753,9 @@ export function createPanel({
   return {
     thinking(best, san, note) {
       hasSuggestion = true;
+      mateSeq = null;
       show();
+      applyMate();
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san));
       setTextIfChanged(els.bookBadge, '');
@@ -683,18 +783,22 @@ export function createPanel({
     setWarning,
     setThreats,
     setPlannedThreats,
+    setMateSequence,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
     getThreats: () => threatList.map((t) => ({ ...t })),
     getPlannedThreats: () => plannedList.map((t) => ({ ...t })),
+    getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
       plannedList = [];
+      mateSeq = null;
       if (root) {
         applyPlanned();
+        applyMate();
         applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();

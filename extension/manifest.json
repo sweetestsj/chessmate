@@ -33,6 +33,7 @@
         "src/guard.js",
         "src/gamestate.js",
         "src/threats.js",
+        "src/mate.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],
