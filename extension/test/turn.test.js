@@ -122,3 +122,32 @@ test('watchBoard handles board replacement', () => {
   found = b1; cb(); w.stop();
   assert.deepEqual(ev.slice(-3), [['a', 1], ['n', 1], ['d', 1]]);
 });
+
+test('moveText ignores HTML comment nodes, avoids doubling figurine letters, and strips glyphs without data-figurine', () => {
+  const mkEl = (tag, attrs = {}, kids = []) => ({
+    nodeType: 1, tag, childNodes: kids,
+    getAttribute: (k) => attrs[k] ?? null,
+    get textContent() { return kids.map((c) => c.textContent ?? c.data ?? '').join(''); },
+  });
+  const txt = (s) => ({ nodeType: 3, data: s, textContent: s });
+  const comment = (s) => ({ nodeType: 8, data: s, textContent: s, childNodes: [] });
+  const fig = (letter, inner = []) => mkEl('span', { 'data-figurine': letter }, inner);
+
+  // Comment nodes (e.g., Vue <!--v-if-->) must not leak comment text into SAN
+  assert.equal(moveText(mkEl('div', {}, [comment('v-if'), fig('N'), txt('f3')])), 'Nf3');
+  assert.equal(moveText(mkEl('div', {}, [comment('v-if')])), '');
+  assert.equal(moveText(comment('v-if')), '');
+
+  // [data-figurine] must not double the piece letter on child or root elements
+  assert.equal(moveText(mkEl('div', {}, [fig('N', [txt('Nf3')])])), 'Nf3');
+  assert.equal(moveText(mkEl('div', { 'data-figurine': 'N' }, [mkEl('span', {}, [txt('Nf3')])])), 'Nf3');
+  assert.equal(moveText(mkEl('div', { 'data-figurine': 'N' }, [txt('Nf3')])), 'Nf3');
+  assert.equal(moveText(node('Nf3', 'N')), 'Nf3');
+  assert.equal(moveText(mkEl('div', { 'data-figurine': 'B' }, [mkEl('span', {}, [txt('1...Bc5')])])), '1...Bc5');
+  assert.equal(moveText(mkEl('div', {}, [fig('Q', [txt('e8Q+')])])), 'e8Q+');
+
+  // Unicode & PUA glyphs stripped consistently when [data-figurine] is absent
+  assert.equal(moveText(mkEl('div', {}, [txt('♘f3')])), 'f3');
+  assert.equal(moveText(mkEl('div', {}, [txt('\uE005f3')])), 'f3');
+  assert.equal(moveText(node('♘f3')), 'f3');
+});

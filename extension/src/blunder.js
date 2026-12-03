@@ -119,6 +119,7 @@ export function createBlunderTracker({
   thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
+  let stSettled = false; // true only after a board-ahead settleMs reset whose move list may catch up later
   let epoch = 0; // bumps on any reset: in-flight judgements from older epochs are dropped
   let ply = 0; // plies since the epoch began
   let current = null; // live verdict
@@ -129,9 +130,10 @@ export function createBlunderTracker({
   const setVerdict = (v) => { current = v; try { onVerdict(v); } catch (e) { onError(e); } };
   const clearVerdict = () => { if (current) setVerdict(null); };
   const dropPending = () => { if (pending) { clearTimer(pending.timer); pending = null; } };
-  function hardReset(next) {
+  function hardReset(next, settled = false) {
     epoch++; ply = 0; memo.clear(); dropPending(); clearVerdict();
     st = next || null;
+    stSettled = !!(next && settled);
   }
 
   const peekScored = (fen) => {
@@ -221,6 +223,7 @@ export function createBlunderTracker({
       fen = after;
     }
     st = next;
+    stSettled = false;
   }
 
   function observe(state) {
@@ -229,10 +232,12 @@ export function createBlunderTracker({
       const { fen, moves, orient } = state || {};
       const key = positionKey(fen);
       if (!key || !Array.isArray(moves) || (orient !== 'w' && orient !== 'b')) return;
+      const placement = key.split(' ')[0];
       if (st && st.key === key && st.orient === orient) {
         dropPending();
-        if (st.moves.length !== moves.length || st.moves.some((m, i) => m !== moves[i])) {
+        if (stSettled && (st.moves.length !== moves.length || st.moves.some((m, i) => m !== moves[i]))) {
           st = { fen, key, moves: moves.slice(), orient };
+          stSettled = false;
         }
         return;
       }
@@ -243,11 +248,14 @@ export function createBlunderTracker({
       const connected = st.orient === orient && gap >= 1 && gap <= 2 && st.moves.every((m, i) => m === moves[i]);
       const path = connected ? findMovePath(st.fen, fen, gap) : null;
       if (path && path.length === gap) { dropPending(); accept(next, path); return; }
-      if (!path && gap === 1 && connected && st.key.split(' ')[0] === key.split(' ')[0]) { dropPending(); st = next; return; }
+      if (stSettled && !path && gap === 1 && connected && st.key.split(' ')[0] === placement) {
+        dropPending(); st = next; stSettled = false; return;
+      }
       // not attributable. The DOM may be mid-update (board changed before the move list): wait for it to settle
       // before treating this as a reset, so a lagging move list does not lose the next judgement.
+      const boardAhead = st.orient === orient && st.key.split(' ')[0] !== placement && moves.length >= st.moves.length && st.moves.every((m, i) => m === moves[i]);
       dropPending();
-      pending = { key, n: moves.length, timer: setTimer(() => { pending = null; hardReset(next); }, settleMs) };
+      pending = { key, n: moves.length, timer: setTimer(() => { pending = null; hardReset(next, boardAhead); }, settleMs) };
     } catch (e) { onError(e); }
   }
 

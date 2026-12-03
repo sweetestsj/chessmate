@@ -425,3 +425,87 @@ test('tracker: move list lagging past settleMs and catching up with same key syn
   assert.equal(tr.verdict?.kind, 'user');
   assert.equal(tr.verdict?.move.uci, 'd1h5');
 });
+
+test('tracker: 1-ply move-list-before-board update waits for piece move and judges blunder', async () => {
+  const g = game(['d2d4', 'e7e5', 'g1f3', 'd8g5']); // 2...Qg5 hangs the queen
+  const timers = new Map();
+  let nextId = 1;
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[3])) return { evalCp: 20, best: { from: 'c8', to: 'g4' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 750, best: { from: 'f3', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+    setTimer: (fn) => { const id = nextId++; timers.set(id, fn); return id; },
+    clearTimer: (id) => { timers.delete(id); },
+  });
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  // Move list updates before .piece classes move: placement is still fens[3], turn flips to 'w'
+  tr.observe({ fen: g.fens[3].replace(' b ', ' w '), moves: g.sans.slice(0, 4), orient: 'w' });
+  // Piece classes finish updating shortly after (before settleMs)
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(timers.size, 0);
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'd8g5');
+});
+
+test('tracker: 2-ply move-list-before-board update does not overwrite st.moves and judges both plies', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'd8g5']);
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[2])) return { evalCp: 20, best: { from: 'g1', to: 'f3' }, lines: [] };
+      if (key(fen) === key(g.fens[3])) return { evalCp: -10, best: { from: 'b8', to: 'c6' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 650, best: { from: 'h5', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+  });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  // Move list advances 2 plies before board updates (same positionKey: fens[2] placement & 'w' turn)
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 4), orient: 'w' });
+  // Board updates to fens[4]
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'd8g5');
+});
+
+test('tracker: 1-ply move list lagging past settleMs catches up and takeback settle does not enable false sync', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'd8g5']);
+  const timers = [];
+  const tr = createBlunderTracker({
+    peek: (fen) => {
+      if (key(fen) === key(g.fens[1])) return { evalCp: 25, best: { from: 'g8', to: 'f6' }, lines: [] };
+      if (key(fen) === key(g.fens[2])) return { evalCp: 450, best: { from: 'f1', to: 'c4' } };
+      if (key(fen) === key(g.fens[3])) return { evalCp: -20, best: { from: 'b8', to: 'c6' }, lines: [] };
+      if (key(fen) === key(g.fens[4])) return { evalCp: 650, best: { from: 'h5', to: 'g5' } };
+      return null;
+    },
+    request: async () => null,
+    setTimer: (fn) => { timers.push(fn); return timers.length; },
+    clearTimer: () => {},
+  });
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  // Board moved 1 ply ahead of move list and waited past settleMs
+  tr.observe({ fen: g.fens[1].replace(' b ', ' w '), moves: [], orient: 'w' });
+  timers.at(-1)();
+  // Move list catches up 1 ply (placement unchanged, gap === 1)
+  tr.observe({ fen: g.fens[1], moves: g.sans.slice(0, 1), orient: 'w' });
+  // Subsequent move e7e5 attributes and judges cleanly
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'e7e5');
+
+  // Now simulate a takeback back to fens[0] settling past settleMs (boardAhead === false)
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  timers.at(-1)();
+  // A 2-ply list-before-board right after takeback must NOT prematurely overwrite st.moves
+  tr.observe({ fen: g.fens[0], moves: g.sans.slice(0, 2), orient: 'w' });
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(tr.verdict?.kind, 'opp');
+  assert.equal(tr.verdict?.move.uci, 'e7e5');
+});
