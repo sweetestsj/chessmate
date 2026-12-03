@@ -538,6 +538,56 @@ function canLegallyRecapture(board, tx, ty, defenderColor) {
   return false;
 }
 
+const SEE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 1000 };
+
+function seeCaptureOnSquare(board, fx, fy, opp, oppMoveUci) {
+  const f1 = oppMoveUci.charCodeAt(0) - 97;
+  const r1 = Number(oppMoveUci[1]) - 1;
+  const tx = oppMoveUci.charCodeAt(2) - 97;
+  const ty = Number(oppMoveUci[3]) - 1;
+  const victimCh = board[fy]?.[fx];
+  const oppCh = board[r1]?.[f1];
+  if (!victimCh || !oppCh) return -1;
+
+  const promo = oppMoveUci[4] ? oppMoveUci[4].toLowerCase() : null;
+  const promoBonus = promo ? ((SEE_VALUES[promo] ?? 0) - SEE_VALUES.p) : 0;
+  const gains = [(SEE_VALUES[victimCh.toLowerCase()] ?? 0) + promoBonus];
+  let placedVal = promo ? (SEE_VALUES[promo] ?? 0) : (SEE_VALUES[oppCh.toLowerCase()] ?? 0);
+  let b = applyBoardMove(board, opp, oppMoveUci);
+  if (!b) return -1;
+
+  let side = opp === 'w' ? 'b' : 'w';
+  for (let depth = 1; depth < 32; depth++) {
+    if (placedVal >= SEE_VALUES.k) break;
+    const atts = squareAttackers(b, tx, ty, side)
+      .sort((a, c) => (SEE_VALUES[a.type] ?? 0) - (SEE_VALUES[c.type] ?? 0));
+    let bestAtt = null;
+    let nextB = null;
+    for (const att of atts) {
+      const cand = b.map((row) => row.slice());
+      const attPromoting = att.type === 'p' && ty === (side === 'w' ? 7 : 0);
+      cand[ty][tx] = attPromoting ? (side === 'w' ? 'Q' : 'q') : cand[att.r][att.f];
+      cand[att.r][att.f] = null;
+      if (!inCheck(cand, side)) {
+        bestAtt = att;
+        nextB = cand;
+        break;
+      }
+    }
+    if (!bestAtt) break;
+    const attPromoting = bestAtt.type === 'p' && ty === (side === 'w' ? 7 : 0);
+    const attPromoGain = attPromoting ? (SEE_VALUES.q - SEE_VALUES.p) : 0;
+    gains.push(placedVal + attPromoGain - gains[depth - 1]);
+    placedVal = attPromoting ? SEE_VALUES.q : (SEE_VALUES[bestAtt.type] ?? 0);
+    b = nextB;
+    side = side === 'w' ? 'b' : 'w';
+  }
+  for (let k = gains.length - 1; k >= 1; k--) {
+    gains[k - 1] = -Math.max(-gains[k - 1], gains[k]);
+  }
+  return gains[0];
+}
+
 /**
  * Pure, 0ms, deterministic detector for concrete future threats planted by proposing `move` in `fen`.
  * Returns up to `max` newly created threat objects (mate > fork > hanging/capture), or [] on safe/checkmate/invalid input.
@@ -676,7 +726,92 @@ export function detectPlantedThreats(fen, move, opts = {}) {
         });
       }
     }
-    const mateThreats = [...mateByPair.values()].map((x) => x.threat);
+    let oppCapsByTarget = null;
+    const getOppCapsOn = (sq) => {
+      if (!oppCapsByTarget) {
+        oppCapsByTarget = new Map();
+        for (const ouci of legalMoves(afterFen)) {
+          const of1 = ouci.charCodeAt(0) - 97;
+          const or1 = Number(ouci[1]) - 1;
+          const oppCh = afterBoard[or1]?.[of1];
+          if (!oppCh) continue;
+          const dest = ouci.slice(2, 4);
+          const [dx, dy] = sqXY(dest);
+          const capSq = (oppCh.toLowerCase() === 'p' && dest === afterEp && !afterBoard[dy]?.[dx])
+            ? (dest[0] + ouci[1])
+            : dest;
+          const [cx, cy] = sqXY(capSq);
+          if (afterBoard[cy]?.[cx] && colorOf(afterBoard[cy][cx]) === user) {
+            if (!oppCapsByTarget.has(capSq)) oppCapsByTarget.set(capSq, []);
+            oppCapsByTarget.get(capSq).push(ouci);
+          }
+        }
+      }
+      return oppCapsByTarget.get(sq) || [];
+    };
+
+    const isWinningOrNeutralOppCapture = (from, ouci) => {
+      const [fx, fy] = sqXY(from);
+      const attackerCh = afterBoard[fy]?.[fx];
+      if (!attackerCh) return false;
+      const attackerVal = VALUES[attackerCh.toLowerCase()] ?? 0;
+      const [ox, oy] = sqXY(ouci.slice(0, 2));
+      const oppType = afterBoard[oy]?.[ox]?.toLowerCase();
+      if (!oppType) return false;
+      if (oppType !== 'k' && fy !== 0 && fy !== 7 && (VALUES[oppType] ?? 0) <= attackerVal) return true;
+      return seeCaptureOnSquare(afterBoard, fx, fy, opp, ouci) >= 0;
+    };
+
+    const enPriseMemo = new Map();
+    const isAttackerEnPrise = (from) => {
+      if (enPriseMemo.has(from)) return enPriseMemo.get(from);
+      const enPrise = getOppCapsOn(from).some((ouci) => isWinningOrNeutralOppCapture(from, ouci));
+      enPriseMemo.set(from, enPrise);
+      return enPrise;
+    };
+
+    const isMatePreventedByCapture = (m, allMateThreats) => {
+      const targetSqs = new Set([m.from, ...movedTos]);
+      const otherMatePairs = new Set();
+      for (const om of allMateThreats) {
+        if (om.from !== m.from) otherMatePairs.add(`${om.from}->${om.to}`);
+      }
+      for (const sq of targetSqs) {
+        for (const ouci of getOppCapsOn(sq)) {
+          if (!isWinningOrNeutralOppCapture(sq, ouci)) continue;
+          const afterOppCapFen = applyKnownMoveFen(afterBoard, opp, afterCastling, ouci);
+          const nextPos = afterOppCapFen ? parseFen(afterOppCapFen) : null;
+          if (!nextPos) continue;
+          let mateStillForced = false;
+          for (const ruci of legalMoves(afterOppCapFen)) {
+            const rpair = `${ruci.slice(0, 2)}->${ruci.slice(2, 4)}`;
+            if (otherMatePairs.has(rpair)) continue;
+            const b3 = applyBoardMove(nextPos.board, user, ruci);
+            if (!b3 || !inCheck(b3, opp)) continue;
+            const rf1 = ruci.charCodeAt(0) - 97;
+            const rr1 = Number(ruci[1]) - 1;
+            const rr2 = Number(ruci[3]) - 1;
+            const ep3 = nextPos.board[rr1]?.[rf1]?.toLowerCase() === 'p' && Math.abs(rr2 - rr1) === 2
+              ? sqName(rf1, (rr1 + rr2) / 2)
+              : '-';
+            if (!hasAnyLegalReply(b3, opp, ep3)) {
+              mateStillForced = true;
+              break;
+            }
+          }
+          if (!mateStillForced) return true;
+        }
+      }
+      return false;
+    };
+
+    const rawMateThreats = [...mateByPair.values()].map((x) => x.threat);
+    const suppressedMatePairs = new Set();
+    const mateThreats = rawMateThreats.filter((m) => {
+      if (!isMatePreventedByCapture(m, rawMateThreats)) return true;
+      suppressedMatePairs.add(`${m.from}->${m.to}`);
+      return false;
+    });
     mateThreats.sort((a, b) => {
       if (b._fromMoved !== a._fromMoved) return b._fromMoved - a._fromMoved;
       if (b._pvMatch !== a._pvMatch) return b._pvMatch - a._pvMatch;
@@ -774,10 +909,12 @@ export function detectPlantedThreats(fen, move, opts = {}) {
     const forkThreats = [];
     for (const [from, caps] of capturesByFrom.entries()) {
       if (mateFroms.has(from) || caps.length < 2) continue;
+      if (isAttackerEnPrise(from)) continue;
       const fromMoved = movedTos.has(from);
       if (!fromMoved && !caps.some((c) => isNewThreat(c))) continue;
       const qualifying = [];
       for (const c of caps) {
+        if (suppressedMatePairs.has(`${c.from}->${c.to}`)) continue;
         const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
         const defended = isDefendedAfter(c.uci);
         if (higherValue || !defended) {
@@ -820,7 +957,8 @@ export function detectPlantedThreats(fen, move, opts = {}) {
     // 3. Planted captures / discovered attacks (exclude pre-existing threats and equal/losing defended trades).
     const captureThreats = [];
     for (const c of captures) {
-      if (mateTos.has(c.to)) continue;
+      if (mateTos.has(c.to) || suppressedMatePairs.has(`${c.from}->${c.to}`)) continue;
+      if (isAttackerEnPrise(c.from)) continue;
       const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
       if (!movedTos.has(c.from) && beforeCaptureByPair.has(`${c.from}->${c.to}`) && higherValue) continue;
       const defended = isDefendedAfter(c.uci);
