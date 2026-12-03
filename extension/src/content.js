@@ -120,8 +120,9 @@ export function start(doc = document, opts = {}) {
   const send = (m) => { try { return Promise.resolve(api.runtime.sendMessage(m)); } catch (e) { return Promise.reject(e); } };
   let suggestions = null;
   let useAi = false;
+  let modeTouched = false;
   const panel = createPanel({ doc, getBoard: () => board, modes: modeList(), getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; suggestions.setMode(id); saveMode(id, storage); }, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); }, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
   const flow = createPanelFlow({
     panel,
     instantExplain: explainMove,
@@ -160,12 +161,12 @@ export function start(doc = document, opts = {}) {
 
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
-  try { loadMode(storage).then((m) => { if (m && !disabled) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
+  try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   try { getSettings(storage).then((s) => { if (s && !disabled) useAi = Boolean(s.useAi); }).catch(() => {}); } catch { /* storage unavailable */ }
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
-    if (ch?.[MODE_KEY]) safe(() => suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)));
+    if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); });
   }));
 

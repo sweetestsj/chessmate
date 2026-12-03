@@ -976,5 +976,82 @@ test('opponent turn keeps control bar + Vibe selector + active user blunder bann
   }
 });
 
+test('regression: slow initial loadMode resolving stale orthodox does not overwrite user pre-game Vibe click', async () => {
+  resetHarness();
+  let resolveGet;
+  const saved = [];
+  const slowStorage = {
+    get: (k) => new Promise((r) => { if (k === 'chessmate.mode') resolveGet = () => r({ 'chessmate.mode': 'orthodox' }); else r({}); }),
+    set: async (o) => { saved.push(o); },
+  };
+  const OrigWorker = globalThis.Worker;
+  globalThis.Worker = class {
+    constructor() { workersCreated++; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s === 'stop') { workerStops++; say('bestmove b1c3'); }
+      else if (s.startsWith('go')) {
+        say('info depth 12 multipv 1 score cp 35 pv b1c3 d7d6');
+        say('info depth 12 multipv 2 score cp 28 pv f3g5 g8h6');
+        say('bestmove b1c3');
+      }
+    }
+    terminate() {}
+  };
+
+  try {
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const loc = { pathname: '/play/online' };
+    const win = makeSpaWin(loc);
+    dom.doc.defaultView = win;
+    const page = makeLobbyPage(dom);
+
+    const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage: slowStorage });
+    await settle(clock, 1000);
+    assert.equal(typeof resolveGet, 'function', 'initial loadMode is still pending');
+
+    // User clicks Aggressive before initial loadMode settles
+    const radios = [...vibesOf(dom).children];
+    radios[2].click();
+    await tick();
+    assert.equal(radios[2].getAttribute('aria-checked'), 'true');
+    assert.deepEqual(saved, [{ 'chessmate.mode': 'aggressive' }]);
+
+    // Stale initial loadMode resolves with 'orthodox' -> must NOT overwrite 'aggressive'
+    resolveGet();
+    await tick();
+    await settle(clock, 200);
+    assert.equal(radios[2].getAttribute('aria-checked'), 'true', 'Aggressive stays selected');
+    assert.equal(radios[0].getAttribute('aria-checked'), 'false', 'stale loadMode must not revert to Orthodox');
+    assert.equal(workersCreated, 0);
+
+    // Transition to live Italian game -> Aggressive move Ng5 is shown
+    page.side.remove();
+    dom.movePiece('e2', 'e4'); dom.movePiece('e7', 'e5');
+    dom.movePiece('g1', 'f3'); dom.movePiece('b8', 'c6');
+    dom.movePiece('f1', 'c4'); dom.movePiece('f8', 'c5');
+    const ml = el(dom, 'wc-simple-move-list', 'move-list-wrapper-component');
+    for (const san of ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5']) {
+      const row = el(dom, 'div', 'move');
+      row.appendChild(el(dom, 'div', 'node node-highlight-content', san));
+      ml.appendChild(row);
+    }
+    dom.body.append(ml, el(dom, 'button', 'abort-button', 'Abort'));
+    win.history.pushState({}, '', '/game/live/1003');
+    await tick();
+    await settle(clock, 1200);
+    assert.match(moveOf(dom).textContent, /Ng5/, 'user Aggressive choice preserved when game starts');
+
+    watcher.stop();
+  } finally {
+    globalThis.Worker = OrigWorker;
+  }
+});
+
+
 
 

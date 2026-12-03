@@ -242,3 +242,39 @@ test('choosePanelPosition avoids overlapping lobby setup, Start Game button, bot
   assert.equal(overlap(placed, btnRect), false, 'DOM bar placement does not cover Start Game');
 });
 
+test('regression: choosePanelPosition avoids narrow-viewport board overlap, handles {left,top,right,bottom} rects, and clears multiple obstacles regardless of order', () => {
+  const overlap = (a, b) => a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+
+  // 1. Narrow viewport with compact estHeight and room below the board
+  const narrowBoard = { left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 };
+  const pNarrow = choosePanelPosition({ boardRect: narrowBoard, vw: 500, vh: 700, width: 260, estHeight: 96, avoidRects: [] });
+  assert.equal(overlap({ ...pNarrow, height: 96 }, narrowBoard), false, 'narrow viewport places bar clear of boardRect');
+  assert.ok(pNarrow.top >= narrowBoard.bottom, `expected below board (${narrowBoard.bottom}), got top=${pNarrow.top}`);
+
+  // 1b. Narrow viewport where bottom is tight but room exists above the board
+  const tightBottomBoard = { left: 20, right: 460, top: 120, bottom: 590, width: 440, height: 470 };
+  const pAbove = choosePanelPosition({ boardRect: tightBottomBoard, vw: 500, vh: 640, width: 260, estHeight: 96, avoidRects: [] });
+  assert.equal(overlap({ ...pAbove, height: 96 }, tightBottomBoard), false, 'narrow viewport uses space above board when bottom is tight');
+
+  // 2. Partial rect defined with {left,top,right,bottom} (no width/height)
+  const stdBoard = { left: 100, right: 700, top: 50, bottom: 650, width: 600, height: 600 };
+  const partialObstacle = { left: 716, top: 80, right: 1016, bottom: 520 };
+  const pPartial = choosePanelPosition({ boardRect: stdBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [partialObstacle] });
+  assert.equal(overlap({ ...pPartial, height: 96 }, { left: 716, top: 80, width: 300, height: 440 }), false, 'partial avoidRect without width/height is avoided');
+  assert.equal(overlap({ ...pPartial, height: 96 }, stdBoard), false);
+
+  // 3. Multi-obstacle order independence ([btn, setup] vs [setup, btn])
+  const tallBoard = { left: 100, right: 700, top: 50, bottom: 750, width: 600, height: 700 };
+  const btn = { left: 730, top: 380, right: 980, bottom: 430, width: 250, height: 50 };
+  const setup = { left: 716, top: 80, right: 1150, bottom: 720, width: 434, height: 640 };
+  const pOrderA = choosePanelPosition({ boardRect: tallBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [setup, btn] });
+  const pOrderB = choosePanelPosition({ boardRect: tallBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [btn, setup] });
+  for (const [label, pos] of [['[setup, btn]', pOrderA], ['[btn, setup]', pOrderB]]) {
+    const box = { ...pos, height: 96 };
+    assert.equal(overlap(box, tallBoard), false, `${label}: clear of board`);
+    assert.equal(overlap(box, setup), false, `${label}: clear of enclosing setup`);
+    assert.equal(overlap(box, btn), false, `${label}: clear of button`);
+  }
+});
+
+

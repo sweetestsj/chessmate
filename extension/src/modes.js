@@ -315,6 +315,7 @@ export function defensiveScore(fen, move) {
  * calm castling, simplifying equal trades when ahead/equal, avoiding flank lunges or weakening cover.
  */
 export function solidScore(fen, move, opts = {}) {
+  opts = opts && typeof opts === 'object' ? opts : {};
   const uci = uciOf(move);
   const pos = parseFen(fen);
   const f = moveFacts(fen, uci);
@@ -327,7 +328,7 @@ export function solidScore(fen, move, opts = {}) {
   const atksAfter = squareAttackers(after, x2, y2, enemy), defsAfter = squareAttackers(after, x2, y2, color);
   const moverVal = VALUES[f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type];
   const safeSq = !atksAfter.some((a) => a.type !== 'k' && VALUES[a.type] < moverVal) && (atksAfter.length === 0 || defsAfter.length > 0);
-  const topEvalCp = typeof opts.topEvalCp === 'number' ? opts.topEvalCp : (typeof opts.evalCp === 'number' ? opts.evalCp : null);
+  const topEvalCp = Number.isFinite(opts.topEvalCp) ? opts.topEvalCp : (Number.isFinite(opts.evalCp) ? opts.evalCp : null);
   let score = 0;
   const tagPts = new Map();
   const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
@@ -359,7 +360,7 @@ export function solidScore(fen, move, opts = {}) {
   return finishWeightedScore(score, tagPts);
 }
 
-const hasEval = (l) => l && (typeof l.evalCp === 'number' || typeof l.mate === 'number');
+const hasEval = (l) => l && (Number.isFinite(l.evalCp) || Number.isFinite(l.mate));
 const lossOf = (best, cand) => Math.max(0, best.evalCp - cand.evalCp);
 
 function orthodoxFrom(res, mode = 'orthodox', extra = {}) {
@@ -384,16 +385,19 @@ function orthodoxFrom(res, mode = 'orthodox', extra = {}) {
 
 function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, singleLineNote, noAltNote }) {
   if (!res || !res.best) return null;
-  const lines = (Array.isArray(res.lines) ? res.lines : []).filter((l) => l && l.best && hasEval(l))
+  const raw = (Array.isArray(res.lines) ? res.lines : [])
+    .filter((l) => l && l.best)
     .sort((a, b) => (a.multipv ?? 99) - (b.multipv ?? 99));
+  const rawTop = raw[0] || null;
+  const lines = raw.filter(hasEval);
   const top = lines[0] || null;
-  const fb = (fallbackReason, note) => orthodoxFrom(res, mode, { line: top, fallback: true, fallbackReason, note });
+  const fb = (fallbackReason, note) => orthodoxFrom(res, mode, { line: top || rawTop, fallback: true, fallbackReason, note });
   const bestUci = uciOf(res.best);
   // reference = rank-1 line of the (complete) MultiPV iteration; `bestmove` can come from a deeper, partial iteration
   // when the search is cut by time, so every candidate is compared with the same-depth rank-1 eval.
-  if (!top) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
+  if (!rawTop || !top || rawTop !== top) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
   if (top.mate != null || res.mate != null) return fb('forced-mate', 'Forced mate in the position — showing the best move.');
-  if (typeof top.evalCp !== 'number') return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
+  if (!Number.isFinite(top.evalCp)) return fb('no-alternatives', 'No alternatives analysed — showing the best move.');
 
   const legal = checkLegal ? legalMoves(fen) : null;
   if (legal && legal.length === 1) return fb('single-move', 'Only one legal move here — showing the best move.');
@@ -404,10 +408,10 @@ function selectByVibe(res, fen, { mode, cfg, scoreFn, checkLegal = false, single
   const cands = [];
   for (const l of lines) {
     const uci = uciOf(l.best);
-    if (uci === bestUci || l.mate != null || typeof l.evalCp !== 'number') continue;
+    if (uci === bestUci || l.mate != null || !Number.isFinite(l.evalCp)) continue;
     if (legalSet && !legalSet.has(uci)) continue;
     const loss = lossOf(top, l);
-    if (loss > cfg.maxLossCp) continue;
+    if (!Number.isFinite(loss) || loss > cfg.maxLossCp) continue;
     if (top.evalCp >= cfg.decisiveCp && l.evalCp < cfg.decisiveCp) continue;
     if (top.evalCp > -cfg.decisiveCp && l.evalCp <= -cfg.decisiveCp) continue;
     const s = scoreFn(fen, uci, { ...scoreOpts, evalCp: l.evalCp });

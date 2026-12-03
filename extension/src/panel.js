@@ -16,29 +16,36 @@ const BAR_HEIGHT = 96;  // compact control bar height (header + 5-vibe pills)
  * of the move list) can push us lower. If there is no room beside the board, use the bottom-right
  * viewport corner (never top-right, which covers site UI).
  */
-export function panelPosition(rect, vw, vh, width = PANEL_WIDTH, anchorTop = null) {
+export function panelPosition(rect, vw, vh, width = PANEL_WIDTH, anchorTop = null, estHeight = EST_HEIGHT) {
   const room = rect && rect.width > 0 && rect.height > 0 ? vw - (rect.right + GAP) - 12 : -1;
   if (room >= 200) {
     const w = Math.min(width, room);
     let top = rect.top + rect.height * 0.47;
     if (anchorTop != null && anchorTop > top && anchorTop < rect.top + rect.height * 0.62) top = anchorTop + 8;
-    top = Math.max(8, Math.min(Math.round(top), vh - EST_HEIGHT - 8));
+    top = Math.max(8, Math.min(Math.round(top), Math.max(8, vh - estHeight - 8)));
     return { left: Math.round(rect.right + GAP), top, width: w };
   }
   const w = Math.min(width, Math.max(120, vw - 16));
-  return { left: Math.max(8, vw - w - 16), top: Math.max(8, vh - EST_HEIGHT - 16), width: w };
+  return { left: Math.max(8, vw - w - 16), top: Math.max(8, vh - estHeight - 16), width: w };
+}
+
+function normalizeRect(r) {
+  if (!r || typeof r !== 'object') return null;
+  const left = Number(r.left);
+  const top = Number(r.top);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+  const width = Number.isFinite(r.width) ? r.width : (Number.isFinite(r.right) ? r.right - left : 0);
+  const height = Number.isFinite(r.height) ? r.height : (Number.isFinite(r.bottom) ? r.bottom - top : 0);
+  if (!(width > 0 && height > 0)) return null;
+  const right = Number.isFinite(r.right) ? r.right : left + width;
+  const bottom = Number.isFinite(r.bottom) ? r.bottom : top + height;
+  return { left, top, width, height, right, bottom };
 }
 
 function rectsOverlap(a, b) {
-  if (!a || !b) return false;
-  const aw = a.width ?? ((a.right ?? 0) - (a.left ?? 0));
-  const ah = a.height ?? ((a.bottom ?? 0) - (a.top ?? 0));
-  const bw = b.width ?? ((b.right ?? 0) - (b.left ?? 0));
-  const bh = b.height ?? ((b.bottom ?? 0) - (b.top ?? 0));
-  if (!(aw > 0 && ah > 0 && bw > 0 && bh > 0)) return false;
-  const ar = a.left + aw, ab = a.top + ah;
-  const br = b.right ?? (b.left + bw), bb = b.bottom ?? (b.top + bh);
-  return a.left < br && ar > b.left && a.top < bb && ab > b.top;
+  const na = normalizeRect(a), nb = normalizeRect(b);
+  if (!na || !nb) return false;
+  return na.left < nb.right && na.right > nb.left && na.top < nb.bottom && na.bottom > nb.top;
 }
 
 /**
@@ -46,39 +53,79 @@ function rectsOverlap(a, b) {
  * Keeps the control bar off the board and off interactive site controls whenever space permits.
  */
 export function choosePanelPosition({ boardRect, vw = 1280, vh = 800, width = PANEL_WIDTH, estHeight = EST_HEIGHT, anchorTop = null, avoidRects = [] } = {}) {
-  const base = panelPosition(boardRect, vw, vh, width, anchorTop);
+  const normBoard = normalizeRect(boardRect);
+  const base = panelPosition(normBoard, vw, vh, width, anchorTop, estHeight);
   const clampTop = (t) => Math.max(8, Math.min(Math.round(t), Math.max(8, vh - estHeight - 8)));
-  const cleanAvoid = (Array.isArray(avoidRects) ? avoidRects : []).filter((r) => {
-    if (!r || !(r.width > 0 && r.height > 0)) return false;
-    if (boardRect && r.left === boardRect.left && r.top === boardRect.top && r.width === boardRect.width && r.height === boardRect.height) return false;
+  const cleanAvoid = (Array.isArray(avoidRects) ? avoidRects : []).map(normalizeRect).filter((r) => {
+    if (!r) return false;
+    if (normBoard && r.left === normBoard.left && r.top === normBoard.top && r.width === normBoard.width && r.height === normBoard.height) return false;
     return true;
   });
   const candidate = { left: base.left, top: clampTop(base.top), width: base.width, height: estHeight };
-  const hit = cleanAvoid.find((r) => rectsOverlap(candidate, r));
-  if (!hit) return { left: candidate.left, top: candidate.top, width: candidate.width };
+  const hitsBoard = !!(normBoard && rectsOverlap(candidate, normBoard));
+  const hitsAvoid = cleanAvoid.some((r) => rectsOverlap(candidate, r));
+  if (!hitsBoard && !hitsAvoid) return { left: candidate.left, top: candidate.top, width: candidate.width };
 
   const fits = (c) => {
+    if (!c || !(c.width > 0)) return false;
     if (c.left < 8 || c.top < 8 || c.left + c.width > vw - 8 || c.top + estHeight > vh - 8) return false;
-    if (boardRect && boardRect.width > 0 && boardRect.height > 0 && rectsOverlap({ ...c, height: estHeight }, boardRect)) return false;
-    return !cleanAvoid.some((r) => rectsOverlap({ ...c, height: estHeight }, r));
+    const box = { left: c.left, top: c.top, width: c.width, height: estHeight, right: c.left + c.width, bottom: c.top + estHeight };
+    if (normBoard && rectsOverlap(box, normBoard)) return false;
+    return !cleanAvoid.some((r) => rectsOverlap(box, r));
   };
 
-  const hitRight = hit.right ?? (hit.left + hit.width);
-  const hitBottom = hit.bottom ?? (hit.top + hit.height);
   const options = [];
-  // 1. Right of the setup/modal container (if wide screen)
-  const rightRoom = vw - (hitRight + GAP) - 12;
-  if (rightRoom >= 200) {
-    options.push({ left: Math.round(hitRight + GAP), top: clampTop(base.top), width: Math.min(width, rightRoom) });
+  // 1. Shift right past ALL overlapping obstacles iteratively (wide viewports)
+  {
+    let x = base.left;
+    const y = clampTop(base.top);
+    const blockers = normBoard ? [normBoard, ...cleanAvoid] : cleanAvoid;
+    for (let step = 0; step <= blockers.length; step++) {
+      const rightRoom = vw - x - 12;
+      if (rightRoom < 200) break;
+      const w = Math.min(width, rightRoom);
+      const box = { left: x, top: y, width: w, height: estHeight };
+      const hits = blockers.filter((r) => rectsOverlap(box, r));
+      if (!hits.length) {
+        options.push({ left: Math.round(x), top: y, width: w });
+        break;
+      }
+      const nextX = Math.round(Math.max(...hits.map((h) => h.right)) + GAP);
+      if (nextX <= x) break;
+      x = nextX;
+    }
   }
-  // 2. Below the setup/modal container
-  if (hitBottom + 8 + estHeight <= vh - 8) {
-    options.push({ left: base.left, top: Math.round(hitBottom + 8), width: base.width });
-  }
-  // 3. Bottom-right viewport corner (clear of board & center setup buttons)
+
+  // 2. Shift down / up past all overlapping obstacles or board
+  const blockers = normBoard ? [normBoard, ...cleanAvoid] : cleanAvoid;
   const cw = Math.min(width, Math.max(180, vw - 16));
+  const xAnchors = [base.left, Math.max(8, vw - cw - 12), 12];
+  for (const ax of xAnchors) {
+    const aw = ax === base.left ? base.width : cw;
+    let yDown = candidate.top;
+    for (let step = 0; step <= blockers.length; step++) {
+      if (yDown + estHeight > vh - 8) break;
+      const box = { left: ax, top: yDown, width: aw, height: estHeight };
+      const hits = blockers.filter((r) => rectsOverlap(box, r));
+      if (!hits.length) { options.push({ left: ax, top: Math.round(yDown), width: aw }); break; }
+      const nextY = Math.round(Math.max(...hits.map((h) => h.bottom)) + 8);
+      if (nextY <= yDown) break;
+      yDown = nextY;
+    }
+    let yUp = candidate.top;
+    for (let step = 0; step <= blockers.length; step++) {
+      if (yUp < 8) break;
+      const box = { left: ax, top: yUp, width: aw, height: estHeight };
+      const hits = blockers.filter((r) => rectsOverlap(box, r));
+      if (!hits.length) { options.push({ left: ax, top: Math.round(yUp), width: aw }); break; }
+      const nextY = Math.round(Math.min(...hits.map((h) => h.top)) - estHeight - 8);
+      if (nextY >= yUp) break;
+      yUp = nextY;
+    }
+  }
+
+  // 3. Explicit viewport bottom corners (prefer bottom-right then bottom-left)
   options.push({ left: Math.max(8, vw - cw - 12), top: Math.max(8, vh - estHeight - 12), width: cw });
-  // 4. Bottom-left viewport corner
   options.push({ left: 12, top: Math.max(8, vh - estHeight - 12), width: cw });
 
   for (const opt of options) if (fits(opt)) return opt;
@@ -116,8 +163,8 @@ function findAvoidRects(doc) {
     if (nodes) {
       for (const n of nodes) {
         if (n?.style?.display === 'none' || n?.style?.visibility === 'hidden') continue;
-        const r = n?.getBoundingClientRect?.();
-        if (r && r.width > 0 && r.height > 0) out.push(r);
+        const r = normalizeRect(n?.getBoundingClientRect?.());
+        if (r) out.push(r);
       }
     }
   } catch { /* ignore */ }

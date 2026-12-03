@@ -439,3 +439,31 @@ test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   assert.equal(uci(selectSolid(rTieLex, sym)), 'c2c3', 'lexicographic UCI breaks equal score+loss tie');
 });
 
+test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and solidScore handles null opts', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  assert.doesNotThrow(() => solidScore(italian, 'b1c3', null));
+  assert.ok(solidScore(italian, 'b1c3', null).score > 0);
+  assert.doesNotThrow(() => solidScore(italian, 'b1c3', { topEvalCp: NaN }));
+
+  // 1) Candidate with NaN evalCp is skipped, never selected
+  const candNan = res([line('d2d3', 30, 1), line('a2a4', NaN, 2)], italian);
+  const s1 = applyMode('gimmicky', candNan, italian);
+  assert.equal(s1.fallback, true);
+  assert.equal(s1.effectiveMode, 'orthodox');
+  assert.equal(uci(s1), 'd2d3');
+
+  // 2) Top line with NaN evalCp must not promote a -900cp blunder line
+  const topNan = res([line('d2d3', NaN, 1), line('a2a4', -900, 2)], italian);
+  const s2 = applyMode('gimmicky', topNan, italian);
+  assert.equal(s2.fallback, true);
+  assert.equal(s2.fallbackReason, 'no-alternatives');
+  assert.equal(s2.effectiveMode, 'orthodox');
+  assert.equal(uci(s2), 'd2d3');
+
+  // 3) Candidate with Infinity / -Infinity is skipped
+  const candInf = res([line('d2d3', 30, 1), line('f3g5', Infinity, 2), line('e1g1', -Infinity, 3)], italian);
+  assert.equal(applyMode('aggressive', candInf, italian).fallback, true);
+  assert.equal(applyMode('defensive', candInf, italian).fallback, true);
+});
+
+
