@@ -4,6 +4,7 @@ import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import { maybeShowBanner, findBanner } from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
+import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import { orientation } from './board.js';
@@ -121,8 +122,27 @@ export function start(doc = document, opts = {}) {
   let suggestions = null;
   let useAi = false;
   let modeTouched = false;
-  const panel = createPanel({ doc, getBoard: () => board, modes: modeList(), getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); }, openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}) });
+  let currentOpening = DEFAULT_OPENING;
+  let openingTouched = false;
+  const setOpening = (id) => {
+    const o = normalizeOpening(id);
+    if (o === currentOpening) return o;
+    currentOpening = o;
+    panel.setOpening(o);
+    suggestions?.redraw();
+    return o;
+  };
+  const panel = createPanel({
+    doc,
+    getBoard: () => board,
+    modes: modeList(),
+    getMode: () => suggestions?.getMode(),
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); },
+    openings: openingList(),
+    getOpening: () => currentOpening,
+    onOpeningChange: (id) => { if (disabled) return; openingTouched = true; setOpening(id); saveOpening(id, storage); },
+    openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
+  });
   const flow = createPanelFlow({
     panel,
     instantExplain: explainMove,
@@ -142,15 +162,27 @@ export function start(doc = document, opts = {}) {
     panel.setWarning(live ? LIVE_WARNING_TEXT : null);
   };
 
-  // One cached MultiPV analysis per position; switching mode re-renders from it without re-analysing.
+  // One cached MultiPV analysis per position; switching mode or opening re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
       if (!board || disabled || !active) return;
-      // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode, so the gain is taken.
+      // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
       const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
         ? applyMode('orthodox', res, fen) : null;
+      const cachedAnalysis = suggestions.getCached()?.res || res;
+      const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines) : null;
+      if (book && !book.outOfBook) {
+        updateArrow(board, book.move, doc, { emphasis: false });
+        flow.show(book.move, res, fen, {
+          source: 'book',
+          san: book.san,
+          badge: `Book · ${book.openingLabel}`,
+          text: book.note,
+        });
+        return;
+      }
       if (take) sel = take;
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
       flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: sel.mate, pv: sel.pv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
@@ -162,11 +194,13 @@ export function start(doc = document, opts = {}) {
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
+  try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
   try { getSettings(storage).then((s) => { if (s && !disabled) useAi = Boolean(s.useAi); }).catch(() => {}); } catch { /* storage unavailable */ }
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
     if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
+    if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); });
   }));
 

@@ -277,4 +277,87 @@ test('regression: choosePanelPosition avoids narrow-viewport board overlap, hand
   }
 });
 
+test('panel: Opening <select> row, Book badge, reasonLine(book), and sticky bar placement height', () => {
+  assert.deepEqual(reasonLine('book'), { text: 'Source: Opening Book', link: null });
+
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+  let curMode = 'orthodox';
+  let curOpening = 'any';
+  const picked = [];
+  const modes = [
+    { id: 'orthodox', label: 'Orthodox' }, { id: 'gimmicky', label: 'Gimmicky' },
+    { id: 'aggressive', label: 'Aggressive' }, { id: 'defensive', label: 'Defensive' }, { id: 'solid', label: 'Solid' },
+  ];
+  const openings = [
+    { id: 'any', label: 'Any (Engine)', group: null },
+    { id: 'italian', label: 'Italian Game', group: 'White' },
+    { id: 'sicilian', label: 'Sicilian Defense', group: 'Black' },
+  ];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes,
+    getMode: () => curMode,
+    onModeChange: (id) => { curMode = id; panel.setMode(id); },
+    openings,
+    getOpening: () => curOpening,
+    onOpeningChange: (id) => { curOpening = id; picked.push(id); panel.setOpening(id); },
+  });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const row = root.querySelector('[data-chessmate-opening-row]');
+  const sel = root.querySelector('[data-chessmate-opening]');
+  const badge = root.querySelector('[data-chessmate-book-badge]');
+  assert.ok(row && row.style.display === 'flex' && row.style.pointerEvents === 'auto');
+  assert.ok(sel && sel.style.pointerEvents === 'auto');
+  assert.equal(sel.value, 'any');
+  assert.equal(sel.querySelectorAll('optgroup').length, 2);
+  assert.equal(sel.querySelectorAll('option').length, 3);
+  assert.equal(badge.style.display, 'none');
+
+  // Change opening via select element
+  sel.value = 'italian';
+  sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+  assert.deepEqual(picked, ['italian']);
+
+  // Collapse in bar mode hides opening row and includes opening label in status
+  const toggle = root.children[0].children[1];
+  toggle.click();
+  assert.equal(row.style.display, 'none');
+  assert.equal(root.querySelector('[data-chessmate-status]').textContent, 'Ready · Orthodox · Italian Game');
+  toggle.click();
+  assert.equal(row.style.display, 'flex');
+
+  // Render book suggestion -> shows badge + Source: Opening Book
+  panel.result('e2e4', {
+    san: 'e4',
+    badge: 'Book · Italian Game',
+    text: 'Claim the centre and open lines for your bishop toward the Italian setup.',
+    source: 'book',
+  });
+  assert.equal(badge.style.display, 'inline-block');
+  assert.equal(badge.textContent, 'Book · Italian Game');
+  assert.ok(root.textContent.includes('Source: Opening Book'));
+
+  // Subsequent engine suggestion clears badge
+  panel.result('d2d4', { san: 'd4', text: 'Stake out central space.', source: 'engine' });
+  assert.equal(badge.style.display, 'none');
+  assert.equal(badge.textContent, '');
+  assert.ok(root.textContent.includes('Source: Engine'));
+
+  // Sticky warning + blunder banner height accounted for in narrow-viewport placement (never clips bottom)
+  panel.clear();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
+  panel.setBanner({ kind: 'user', text: 'Blunder: you lost ~3.0 pawns' });
+  const top = parseFloat(root.style.top);
+  // Est height = 128 (bar) + 56 (warning) + 48 (banner) = 232 -> placed cleanly within [8, vh - 232 - 8]
+  assert.ok(top + 232 <= 680 - 8 + 1, `sticky bar top=${top} would clip bottom of 680px viewport`);
+});
+
 

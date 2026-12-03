@@ -570,6 +570,7 @@ export function createSuggestionController({ mode = DEFAULT_MODE, render, onClea
     redraw() { draw(); },
     clear() { cached = null; onClear(); },
     getMode: () => current,
+    getCached: () => cached,
     get hasResult() { return cached !== null; },
   };
 }

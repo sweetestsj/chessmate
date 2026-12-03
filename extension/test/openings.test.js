@@ -1,0 +1,557 @@
+// Tests for curated opening book, transposition lookup, safety guards, persistence, and content/panel integration (issue #37).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  OPENING_KEY, DEFAULT_OPENING, START_FEN, OPENINGS,
+  normalizeOpening, openingList, lookupOpeningMove, loadOpening, saveOpening,
+} from '../src/openings.js';
+import { applyMove, legalMoves, moveFacts, positionKey } from '../src/san.js';
+import { sanitize, MAX_WORDS, MAX_CHARS } from '../src/explainer.js';
+import { findOverlay } from '../src/overlay.js';
+import { createDom, createClock, tick } from './fakedom.js';
+
+const words = (s) => (s.trim() ? s.trim().split(/\s+/).length : 0);
+const play = (ucis, start = START_FEN) => ucis.reduce((f, u) => {
+  const next = applyMove(f, u);
+  assert.ok(next, `illegal move ${u} from ${f}`);
+  return next;
+}, start);
+
+async function settle(clock, ms = 1000, step = 40) {
+  for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
+}
+
+const el = (dom, tag, cls = '', text = '', attrs = {}) => {
+  const n = dom.createElement(tag);
+  if (cls) n.className = cls;
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text) n.textContent = text;
+  return n;
+};
+
+const panelOf = (dom) => dom.doc.querySelector('[data-chessmate-panel]');
+const moveOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-move') !== null);
+const bodyOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-body') !== null);
+const bannerOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-banner'));
+const badgeOf = (dom) => panelOf(dom)?.querySelector?.('[data-chessmate-book-badge]') || null;
+const openingSelectOf = (dom) => panelOf(dom)?.querySelector?.('[data-chessmate-opening]') || null;
+
+// ---- 1. Registry, prototype safety, and 100% move legality + note format verification ----
+test('OPENINGS registry contains all White/Black openings and normalizes prototype/garbage keys safely', () => {
+  assert.equal(OPENING_KEY, 'chessmate.opening');
+  assert.equal(DEFAULT_OPENING, 'any');
+
+  const expectedIds = [
+    'any',
+    'italian', 'queens-gambit', 'london', 'kings-gambit', 'fried-liver', 'ruy-lopez', 'vienna', 'english',
+    'sicilian', 'caro-kann', 'french', 'kings-indian', 'petrov', 'scandinavian',
+  ];
+  assert.deepEqual(openingList().map((o) => o.id), expectedIds);
+  assert.equal(OPENINGS.any.side, 'both');
+  for (const id of expectedIds.slice(1, 9)) assert.equal(OPENINGS[id].side, 'w', id);
+  for (const id of expectedIds.slice(9)) assert.equal(OPENINGS[id].side, 'b', id);
+
+  for (const bad of [undefined, null, '', 0, 42, {}, [], ['italian'], 'ITALIAN', 'constructor', '__proto__', 'toString', 'hasOwnProperty', 'valueOf']) {
+    assert.equal(normalizeOpening(bad), DEFAULT_OPENING, String(bad));
+    assert.equal(lookupOpeningMove(bad, START_FEN), null, `lookupOpeningMove(${String(bad)})`);
+  }
+  for (const id of expectedIds) assert.equal(normalizeOpening(id), id);
+});
+
+test('every move in every opening line is 100% legal from START_FEN and every note is 1 crisp <=25w sentence', () => {
+  let totalMoves = 0;
+  let totalEntries = 0;
+  for (const [id, def] of Object.entries(OPENINGS)) {
+    if (id === 'any') {
+      assert.equal(def.book.size, 0);
+      continue;
+    }
+    assert.ok(def.lines.length >= 4, `${id} should cover multiple opponent responses`);
+    for (let li = 0; li < def.lines.length; li++) {
+      const line = def.lines[li];
+      let fen = START_FEN;
+      for (let ply = 0; ply < line.moves.length; ply++) {
+        const uci = line.moves[ply];
+        const legal = legalMoves(fen);
+        assert.ok(legal.includes(uci), `${id} line ${li} ply ${ply}: ${uci} must be in legalMoves(${fen})`);
+        const mf = moveFacts(fen, uci);
+        assert.ok(mf && mf.san, `${id} line ${li} ply ${ply}: moveFacts(${uci})`);
+        const next = applyMove(fen, uci);
+        assert.ok(next, `${id} line ${li} ply ${ply}: applyMove(${uci})`);
+        totalMoves++;
+        fen = next;
+      }
+    }
+    assert.ok(def.book.size > 0, `${id} must compile book entries`);
+    for (const entry of def.book.values()) {
+      totalEntries++;
+      assert.equal(entry.openingId, id);
+      assert.equal(entry.openingLabel, def.label);
+      const w = words(entry.note);
+      assert.ok(w >= 5 && w <= 25 && w <= MAX_WORDS, `${id} ${entry.uci} note word count=${w}: ${entry.note}`);
+      assert.ok(entry.note.length <= 180 && entry.note.length <= MAX_CHARS, `${id} ${entry.uci} len=${entry.note.length}`);
+      assert.equal(entry.note.split(/[.!?]+/).filter(Boolean).length, 1, `${id} ${entry.uci} 1 sentence: ${entry.note}`);
+      assert.equal(sanitize(entry.note), entry.note, `${id} ${entry.uci} must pass sanitize() untouched`);
+      assert.doesNotMatch(entry.note, /^(?:This move|Playing |It is important|Here(?:'s| is) why)/i);
+      assert.doesNotMatch(entry.note, /prepare for action|improve your position|set up future play/i);
+    }
+  }
+  assert.ok(totalMoves >= 300 && totalEntries >= 100);
+});
+
+// ---- 2. Lookup: transpositions, color mismatch, illegal rights, tactical override ----
+test('lookupOpeningMove: transposition matching, color mismatch, illegal castling, and out-of-book', () => {
+  // 'any' -> null
+  assert.equal(lookupOpeningMove('any', START_FEN), null);
+  assert.equal(lookupOpeningMove('italian', 'garbage'), null);
+
+  // White opening on Black's turn -> null
+  const afterE4 = play(['e2e4']);
+  assert.equal(lookupOpeningMove('italian', afterE4), null);
+
+  // Black opening on White's turn -> null
+  assert.equal(lookupOpeningMove('sicilian', START_FEN), null);
+  assert.equal(lookupOpeningMove('sicilian', afterE4).uci, 'c7c5');
+
+  // Transposition 1: 1. e4 Nc6 2. Nf3 e5 reaches the exact same Italian position as 1. e4 e5 2. Nf3 Nc6 -> Bc4
+  const transItalian = play(['e2e4', 'b8c6', 'g1f3', 'e7e5']);
+  const itRes = lookupOpeningMove('italian', transItalian);
+  assert.equal(itRes.uci, 'f1c4');
+  assert.equal(itRes.san, 'Bc4');
+  assert.equal(itRes.outOfBook, false);
+  assert.deepEqual(itRes.move, { from: 'f1', to: 'c4', promotion: null });
+
+  // Transposition 2: Queen's Gambit 1. d4 e6 2. c4 d5 -> Nc3
+  const transQgd = play(['d2d4', 'e7e6', 'c2c4', 'd7d5']);
+  assert.equal(lookupOpeningMove('queens-gambit', transQgd).uci, 'b1c3');
+
+  // Transposition 3: King's Indian 1. c4 Nf6 2. Nc3 g6 3. d4 -> Bg7, then 4. Nf3 -> O-O
+  const transKid1 = play(['c2c4', 'g8f6', 'b1c3', 'g7g6', 'd2d4']);
+  assert.equal(lookupOpeningMove('kings-indian', transKid1).uci, 'f8g7');
+  const transKid2 = play(['c2c4', 'g8f6', 'b1c3', 'g7g6', 'd2d4', 'f8g7', 'g1f3']);
+  assert.equal(lookupOpeningMove('kings-indian', transKid2).uci, 'e8g8');
+
+  // Fried Liver reaches Ng5 -> Nxf7
+  const friedLiverPos = play(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'f3g5', 'd7d5', 'e4d5', 'f6d5']);
+  assert.equal(lookupOpeningMove('fried-liver', friedLiverPos).uci, 'g5f7');
+
+  // Legality verification: if castling rights were lost in an artificial FEN, Ruy Lopez O-O is illegal -> returns null
+  const ruyCastleFen = play(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5', 'g8f6']);
+  assert.equal(lookupOpeningMove('ruy-lopez', ruyCastleFen).uci, 'e1g1');
+  const noCastleFen = ruyCastleFen.replace(' KQkq ', ' kq ');
+  assert.equal(positionKey(noCastleFen), positionKey(ruyCastleFen));
+  assert.equal(lookupOpeningMove('ruy-lopez', noCastleFen), null);
+
+  // Out of book after opponent weird move 1...a6
+  assert.equal(lookupOpeningMove('italian', play(['e2e4', 'a7a6'])), null);
+});
+
+test('lookupOpeningMove: Stockfish safety guard overrides forced mates, mate traps, and >150cp losses', () => {
+  const italianNc6 = play(['e2e4', 'e7e5', 'g1f3', 'b8c6']); // book move is f1c4
+  const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: null });
+
+  // 1. Top line is forced mate (mate > 0) -> tactical-override
+  const mateTop = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('f3e5'), evalCp: null, mate: 2, multipv: 1 },
+    { best: mv('f1c4'), evalCp: 30, mate: null, multipv: 2 },
+  ]);
+  assert.deepEqual(mateTop, { outOfBook: true, reason: 'tactical-override' });
+
+  // 2. Book move in analysisLines allows forced mate (mate < 0) -> tactical-override
+  const mateTrap = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('d2d4'), evalCp: 40, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: null, mate: -3, multipv: 2 },
+  ]);
+  assert.deepEqual(mateTrap, { outOfBook: true, reason: 'tactical-override' });
+
+  // 3. Book move loses >150cp (151cp) vs rank-1 -> tactical-override
+  const bigLoss = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('d2d4'), evalCp: 180, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: 29, mate: null, multipv: 2 }, // 180 - 29 = 151 > 150
+  ]);
+  assert.deepEqual(bigLoss, { outOfBook: true, reason: 'tactical-override' });
+
+  // 4. Exactly 150cp loss stays in book (strictly > 150 triggers override)
+  const edgeLoss = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('d2d4'), evalCp: 180, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: 30, mate: null, multipv: 2 },
+  ]);
+  assert.equal(edgeLoss.uci, 'f1c4');
+  assert.equal(edgeLoss.outOfBook, false);
+
+  // 5. Book move absent from MultiPV=5 (e.g. gambit) stays in book
+  const gambitFen = play(['e2e4', 'e7e5']);
+  const kg = lookupOpeningMove('kings-gambit', gambitFen, [
+    { best: mv('g1f3'), evalCp: 30, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: 20, mate: null, multipv: 2 },
+  ]);
+  assert.equal(kg.uci, 'f2f4');
+  assert.equal(kg.outOfBook, false);
+
+  // 6. Non-finite rank-1 evalCp does not crash or false-trigger
+  const nanTop = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('d2d4'), evalCp: NaN, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: -200, mate: null, multipv: 2 },
+  ]);
+  assert.equal(nanTop.uci, 'f1c4');
+});
+
+// ---- 3. Persistence ----
+test('opening persistence: defaults to any, saves under chessmate.opening, handles corrupt values & errors', async () => {
+  const store = {};
+  const st = { get: async (k) => ({ [k]: store[k] }), set: async (o) => Object.assign(store, o) };
+  assert.equal(await loadOpening(st), 'any');
+  assert.equal(await saveOpening('london', st), 'london');
+  assert.equal(store[OPENING_KEY], 'london');
+  assert.equal(await loadOpening(st), 'london');
+
+  for (const bad of ['bogus', '__proto__', 'constructor', 42, null]) {
+    assert.equal(await loadOpening({ get: async () => ({ [OPENING_KEY]: bad }) }), 'any');
+  }
+  assert.equal(await saveOpening('constructor', st), 'any');
+  assert.equal(store[OPENING_KEY], 'any');
+
+  const failing = { get: async () => { throw new Error('boom'); }, set: async () => { throw new Error('quota'); } };
+  assert.equal(await loadOpening(failing), 'any');
+  assert.equal(await saveOpening('sicilian', failing), 'sicilian');
+  assert.equal(await loadOpening(null), 'any');
+});
+
+// ---- 4. End-to-end content.js integration ----
+test('content.js integration: pre-game persistence (0 engine/LLM), loadOpening race, instant turn-1 switch, onChanged sync, tactical & opponent-blunder priority', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  let workersCreated = 0;
+  let goCalls = 0;
+  let llmCalls = 0;
+  let engineScript = 'normal'; // 'normal' | 'tactical_override' | 'opp_blunder'
+  const storageListeners = [];
+  const store = {};
+  let resolveSlowGet = null;
+  let holdInitialLoad = true;
+  const savedWrites = [];
+
+  const storage = {
+    get: (k) => {
+      if (holdInitialLoad && k === OPENING_KEY) {
+        return new Promise((r) => { resolveSlowGet = () => r({ [OPENING_KEY]: 'french' }); });
+      }
+      return Promise.resolve(typeof k === 'string' && k in store ? { [k]: store[k] } : {});
+    },
+    set: async (o) => { savedWrites.push(o); Object.assign(store, o); },
+  };
+
+  const api = {
+    runtime: {
+      getURL: (p) => p,
+      sendMessage: async (m) => {
+        if (m?.type === 'chessmate:explain') {
+          llmCalls++;
+          return { text: 'Engine AI explanation.', source: 'llm' };
+        }
+        return { ok: true };
+      },
+    },
+    storage: {
+      local: storage,
+      onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+  };
+
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    constructor() { workersCreated++; this._fen = ''; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('position fen ')) this._fen = s.slice('position fen '.length);
+      else if (s === 'stop') say('bestmove d2d4');
+      else if (s.startsWith('go')) {
+        goCalls++;
+        if (engineScript === 'tactical_override') {
+          say('info depth 10 multipv 1 score mate 2 pv d2d4 d7d5');
+          say('info depth 10 multipv 2 score cp 30 pv e2e4 e7e5');
+          say('bestmove d2d4');
+        } else if (engineScript === 'opp_blunder') {
+          if (this._fen.startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w')) {
+            say('info depth 10 multipv 1 score cp 20 pv e2e4 e7e5');
+            say('info depth 10 multipv 2 score cp -40 pv g1f3');
+            say('bestmove e2e4');
+          } else {
+            // After 1...e5 (in Italian book, which wants 2. Nf3), simulate opp blunder where Qh5 wins (+450cp)
+            say('info depth 10 multipv 1 score cp 450 pv d1h5 g7g6');
+            say('info depth 10 multipv 2 score cp 30 pv g1f3 b8c6');
+            say('bestmove d1h5');
+          }
+        } else {
+          // Top engine move is d2d4 (+35), while Italian book move on turn 1 is e2e4 (+30)
+          say('info depth 10 multipv 1 score cp 35 pv d2d4 d7d5');
+          say('info depth 10 multipv 2 score cp 30 pv e2e4 e7e5');
+          say('info depth 10 multipv 3 score cp 20 pv g1f3 d7d5');
+          say('bestmove d2d4');
+        }
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  content.__resetEngine();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+
+  try {
+    // Enable AI in settings to verify opening book skips unnecessary LLM calls
+    store['chessmate.settings'] = { useAi: true, apiKey: 'sk-test' };
+
+    const loc = { pathname: '/play/online' };
+    const win = {
+      innerWidth: 1400, innerHeight: 900,
+      _ls: new Map(),
+      history: { pushState(_s, _t, u) { loc.pathname = u; }, replaceState(_s, _t, u) { loc.pathname = u; } },
+      addEventListener(t, f) { (this._ls.get(t) || this._ls.set(t, new Set()).get(t)).add(f); },
+      removeEventListener(t, f) { this._ls.get(t)?.delete(f); },
+    };
+    dom.doc.defaultView = win;
+
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    const lobby = el(dom, 'div', 'sidebar-play-component new-game-index-component');
+    lobby.append(el(dom, 'button', 'cc-button-primary', 'Start Game'));
+    dom.body.appendChild(lobby);
+
+    const watcher = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc, win, chromeApi: api, storage,
+    });
+    await settle(clock, 600);
+
+    // 1. Pre-game lobby: Opening select visible, zero engine/LLM/arrows, slow loadOpening pending
+    const sel = openingSelectOf(dom);
+    assert.ok(sel && sel.value === 'any');
+    assert.equal(workersCreated, 0);
+    assert.equal(goCalls, 0);
+    assert.equal(llmCalls, 0);
+    assert.equal(findOverlay(page.board), null);
+    assert.equal(typeof resolveSlowGet, 'function');
+
+    // User selects 'italian' pre-game BEFORE slow initial loadOpening settles
+    sel.value = 'italian';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await tick();
+    assert.equal(store[OPENING_KEY], 'italian');
+    assert.equal(workersCreated, 0, 'pre-game opening pick keeps zero-engine invariant');
+    assert.equal(goCalls, 0);
+    assert.equal(llmCalls, 0);
+    assert.equal(findOverlay(page.board), null);
+
+    // Slow initial loadOpening('french') resolves late -> MUST NOT revert 'italian'
+    holdInitialLoad = false;
+    resolveSlowGet();
+    await tick();
+    assert.equal(sel.value, 'italian', 'openingTouched protects pre-game user selection from stale loadOpening');
+
+    // 2. Game starts at move 0 (White's turn) -> renders Italian Game book move e4 with zero LLM calls
+    lobby.remove();
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    win.history.pushState({}, '', '/game/live/3701');
+    await tick();
+    await settle(clock, 1200);
+
+    assert.equal(workersCreated, 1);
+    assert.equal(goCalls, 1);
+    assert.equal(llmCalls, 0, 'book move must skip LLM calls even with useAi: true');
+    assert.match(moveOf(dom).textContent, /^e4/);
+    assert.equal(badgeOf(dom).textContent, 'Book · Italian Game');
+    assert.equal(badgeOf(dom).style.display, 'inline-block');
+    assert.ok(bodyOf(dom).textContent.includes('Source: Opening Book'));
+
+    // 3. Instant switch between 'italian' -> 'any' -> 'queens-gambit' on turn 1 (zero new Stockfish calls)
+    const goBefore = goCalls;
+    sel.value = 'any';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await tick();
+    assert.equal(goCalls, goBefore, 'switching to Any re-uses cached analysis with 0 engine calls');
+    assert.match(moveOf(dom).textContent, /^d4/, 'Any switches immediately to cached engine move d4');
+    assert.equal(badgeOf(dom).style.display, 'none');
+    assert.equal(llmCalls, 1, 'Any triggers AI when useAi: true');
+
+    // Switch back to Italian -> immediately restores e4 + Book badge without calling LLM again
+    sel.value = 'italian';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await tick();
+    assert.equal(goCalls, goBefore);
+    assert.equal(llmCalls, 1, 'switching back to book skips LLM');
+    assert.match(moveOf(dom).textContent, /^e4/);
+    assert.equal(badgeOf(dom).textContent, 'Book · Italian Game');
+    assert.ok(bodyOf(dom).textContent.includes('Source: Opening Book'));
+
+    // 4. Cross-tab sync via storage.onChanged (switch to Queen's Gambit -> d4 Book · Queen's Gambit; prototype value -> Any)
+    for (const fn of storageListeners) fn({ [OPENING_KEY]: { newValue: 'queens-gambit' } }, 'local');
+    await tick();
+    assert.equal(sel.value, 'queens-gambit');
+    assert.match(moveOf(dom).textContent, /^d4/);
+    assert.equal(badgeOf(dom).textContent, "Book · Queen's Gambit");
+
+    for (const fn of storageListeners) fn({ [OPENING_KEY]: { newValue: '__proto__' } }, 'local');
+    await tick();
+    assert.equal(sel.value, 'any');
+    assert.equal(badgeOf(dom).style.display, 'none');
+
+    // 5. Tactical safety override: forced mate in analysisLines overrides Italian book move
+    watcher.stop();
+    content.__resetEngine();
+    workersCreated = 0; goCalls = 0; llmCalls = 0;
+    engineScript = 'tactical_override';
+    store[OPENING_KEY] = 'italian';
+
+    const dom2 = createDom();
+    const clock2 = createClock();
+    globalThis.MutationObserver = dom2.MutationObserver;
+    dom2.makeLivePage({ moveListEmpty: true });
+    dom2.body.appendChild(el(dom2, 'button', 'abort-button', 'Abort'));
+    const w2 = content.start(dom2.doc, {
+      setTimer: clock2.setTimer, clearTimer: clock2.clearTimer, now: clock2.now,
+      loc: { pathname: '/game/live/3702' }, chromeApi: api, storage,
+    });
+    await settle(clock2, 1200);
+    assert.match(moveOf(dom2).textContent, /^d4/, 'tactical forced mate overrides book move e4');
+    assert.equal(badgeOf(dom2).style.display, 'none', 'book badge hidden on tactical override');
+    w2.stop();
+
+    // 6. Opponent blunder overrides opening book
+    content.__resetEngine();
+    workersCreated = 0; goCalls = 0; llmCalls = 0;
+    engineScript = 'opp_blunder';
+    store[OPENING_KEY] = 'italian';
+    store['chessmate.settings'] = { useAi: false };
+
+    const dom3 = createDom();
+    const clock3 = createClock();
+    globalThis.MutationObserver = dom3.MutationObserver;
+    const p3 = dom3.makeLivePage({ moveListEmpty: true });
+    dom3.body.appendChild(el(dom3, 'button', 'abort-button', 'Abort'));
+    const w3 = content.start(dom3.doc, {
+      setTimer: clock3.setTimer, clearTimer: clock3.clearTimer, now: clock3.now,
+      loc: { pathname: '/game/live/3703' }, chromeApi: api, storage,
+    });
+    await settle(clock3, 1200);
+    assert.equal(badgeOf(dom3).textContent, 'Book · Italian Game');
+
+    // White plays 1. e4, then Black plays 1...e5 (in Italian book, but mock flags opp blunder with best Qh5)
+    dom3.movePiece('e2', 'e4');
+    p3.addMove('e4');
+    await tick();
+    await settle(clock3, 600);
+
+    dom3.movePiece('e7', 'e5');
+    p3.addMove('e5');
+    await tick();
+    await settle(clock3, 1200);
+
+    assert.equal(bannerOf(dom3)?.getAttribute('data-chessmate-banner'), 'opp');
+    assert.match(moveOf(dom3).textContent, /^Qh5/, 'opponent blunder capture takes priority over Italian book (2. Nf3)');
+    assert.equal(badgeOf(dom3).style.display, 'none', 'book badge hidden when taking opponent blunder');
+    assert.equal(dom3.runaway, false);
+    w3.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('content.js: color mismatch falls back to Vibe, stale in-flight LLM never overwrites Book, and <select> causes no MO loop', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  let resolveLlm = null;
+  const store = { 'chessmate.opening': 'italian', 'chessmate.settings': { useAi: true, apiKey: 'sk-test' } };
+  const api = {
+    runtime: {
+      getURL: (p) => p,
+      sendMessage: (m) => {
+        if (m?.type === 'chessmate:explain') return new Promise((r) => { resolveLlm = r; });
+        return Promise.resolve({ ok: true });
+      },
+    },
+    storage: {
+      local: { get: async (k) => (typeof k === 'string' && k in store ? { [k]: store[k] } : {}), set: async (o) => Object.assign(store, o) },
+      onChanged: { addListener: () => {} },
+    },
+  };
+
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('go')) {
+        say('info depth 10 multipv 1 score cp 20 pv c7c5 e2e4');
+        say('info depth 10 multipv 2 score cp 15 pv e7e5 e2e4');
+        say('bestmove c7c5');
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  content.__resetEngine();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+
+  try {
+    // Flipped board (user is Black) after 1. e4, while White opening 'italian' is selected -> color mismatch falls back to engine Vibe
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    page.board.className = 'board flipped';
+    dom.movePiece('e2', 'e4');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const watcher = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/3704' }, chromeApi: api, storage: api.storage.local,
+    });
+    await settle(clock, 1200);
+
+    // Color mismatch: Italian (White) on Black's turn falls back to engine move c5, LLM in-flight
+    assert.match(moveOf(dom).textContent, /^c5/);
+    assert.equal(badgeOf(dom).style.display, 'none');
+    assert.equal(typeof resolveLlm, 'function', 'LLM in flight for engine fallback');
+
+    // User switches Opening to 'sicilian' while LLM is in flight -> immediately renders c5 Book · Sicilian Defense
+    const sel = openingSelectOf(dom);
+    sel.value = 'sicilian';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await tick();
+    assert.equal(badgeOf(dom).textContent, 'Book · Sicilian Defense');
+    assert.ok(bodyOf(dom).textContent.includes('Source: Opening Book'));
+
+    // Stale LLM resolves late -> MUST NOT overwrite Opening Book explanation or Source line
+    resolveLlm({ text: 'STALE LLM TEXT', source: 'llm' });
+    await tick();
+    await settle(clock, 300);
+    assert.ok(bodyOf(dom).textContent.includes('Source: Opening Book'));
+    assert.doesNotMatch(bodyOf(dom).textContent, /STALE LLM TEXT/);
+    assert.equal(dom.runaway, false);
+
+    watcher.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
