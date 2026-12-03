@@ -88,7 +88,7 @@ Mode toggle: Orthodox vs Gimmicky (issue #16)
 - [ ] A compact segmented control (Orthodox | Gimmicky) sits at the bottom of the ChessMate panel and stays visible when the panel is collapsed (–). Default after a fresh install is Orthodox.
 - [ ] Orthodox: arrow + heading show Stockfish's top move (as before).
 - [ ] Gimmicky: arrow, SAN heading and the "Why" text switch to an unusual-but-sound move (flank pawn push, rook lift, rim knight, fianchetto, queen/king manoeuvre...), never a blunder or a hanging piece. Try the start position, an opening, a middlegame, and a position with a free capture/forced mate (should fall back).
-- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; only the Why text reloads), in both directions, many times in a row.
+- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; instant engine Why updates immediately, and AI reloads in the background only if AI explanations are enabled), in both directions, many times in a row.
 - [ ] Toggle while the engine is still thinking, or while the opponent is moving: no stale arrow/text from the other mode; the result shows in the currently selected mode.
 - [ ] When Gimmicky has no sound alternative (forced mate, only move, nothing within ~0.5 pawn), the panel shows the best move plus a yellow italic note "… showing the best move".
 - [ ] Gimmicky "Why" (with an AI key) is 1 crisp sentence (<= 25 words, no generic intros/filler) explaining what the move accomplishes and why it stays sound, mentioning no other move; without a key the basic tip is a direct 1-sentence offbeat rationale <= 25 words (no "Offbeat but sound:" prefix).

@@ -295,9 +295,10 @@ function inCheck(board, color) {
   return squareAttackers(board, k[0], k[1], color === 'w' ? 'b' : 'w').length > 0;
 }
 
-function canLegallyDefend(board, tx, ty, defenderColor) {
+function canLegallyDefend(board, tx, ty, defenderColor, attackerSq = null) {
   for (const d of squareAttackers(board, tx, ty, defenderColor)) {
     const b = board.map((row) => row.slice());
+    if (attackerSq) b[attackerSq[1]][attackerSq[0]] = null;
     b[ty][tx] = b[d.r][d.f];
     b[d.r][d.f] = null;
     if (!inCheck(b, defenderColor)) return true;
@@ -348,11 +349,12 @@ function detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy) {
   return { doubleCheck };
 }
 
-function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures) {
-  if (f.castle || (f.type !== 'b' && f.type !== 'r' && f.type !== 'q')) return null;
-  const moverVal = VALUES[f.type];
+function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal = VALUES[f.type]) {
+  const effectiveType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type;
+  if (f.castle || (effectiveType !== 'b' && effectiveType !== 'r' && effectiveType !== 'q')) return null;
+  const attackerSq = [f.toFile, f.toRank];
   let bestSkewer = null, bestPin = null;
-  for (const [df, dr] of DIRS[f.type]) {
+  for (const [df, dr] of DIRS[effectiveType]) {
     let x = f.toFile + df, y = f.toRank + dr;
     let first = null, firstPos = null;
     while (x >= 0 && x < 8 && y >= 0 && y < 8) {
@@ -366,11 +368,12 @@ function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures) {
           const firstSq = sqName(firstPos[0], firstPos[1]);
           const firstCanCaptureSafely = recaptures.some((u) => u.slice(0, 2) === firstSq) && VALUES[first] <= moverVal;
           if (!firstCanCaptureSafely) {
-            if ((first === 'k' || (VALUES[first] >= 5 && VALUES[first] > VALUES[second])) && second !== 'k' && VALUES[second] >= 3) {
+            if ((first === 'k' || (VALUES[first] >= 5 && VALUES[first] > VALUES[second])) && second !== 'k' && VALUES[second] >= 3 &&
+              (VALUES[second] > moverVal || !canLegallyDefend(afterBoard, x, y, enemy, attackerSq))) {
               const score = (first === 'k' ? 100 : VALUES[first]) + VALUES[second];
               if (!bestSkewer || score > bestSkewer.score) bestSkewer = { kind: 'skewer', first, second, score };
             } else if (first !== 'k' && first !== 'p' && (second === 'k' || VALUES[second] > VALUES[first]) &&
-              (second === 'k' || VALUES[second] >= moverVal || !canLegallyDefend(afterBoard, x, y, enemy))) {
+              (second === 'k' || VALUES[second] >= moverVal || !canLegallyDefend(afterBoard, x, y, enemy, attackerSq))) {
               const score = (second === 'k' ? 100 : VALUES[second]) + VALUES[first];
               if (!bestPin || score > bestPin.score) bestPin = { kind: 'pin', first, second, score };
             }
@@ -440,7 +443,9 @@ export function explainMove(input) {
     const afterBoard = afterFen ? parseFen(afterFen).board : makeAfterBoard(beforeBoard, f);
     const color = f.color, enemy = color === 'w' ? 'b' : 'w';
     const toSq = sqName(f.toFile, f.toRank);
-    const moverVal = VALUES[f.type];
+    const promoType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || null : null;
+    const effectiveType = promoType || f.type;
+    const moverVal = VALUES[effectiveType];
 
     // Lazy legal-reply / safety analysis on afterFen
     let afterMovesMemo;
@@ -479,6 +484,8 @@ export function explainMove(input) {
     const canRecapture = afterMoves ? recaptures.length > 0 : squareAttackers(afterBoard, f.toFile, f.toRank, enemy).length > 0;
     const moverSafeForTactic = !hangingFree && (!lostToEqual || (cp != null && cp >= 300));
     const moverSafeNotHung = !hangingFree && (!lostToLower || (cp != null && cp >= 300));
+    const moverStrictlySafe = !hangingFree && !lostToLower;
+    const attackerSq = [f.toFile, f.toRank];
 
     // e. Discovered check / double check
     const disc = detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy);
@@ -490,7 +497,7 @@ export function explainMove(input) {
     }
 
     // f. Fork (>=2 qualifying enemy targets; avoid false-positive hangs)
-    if (!t && !f.castle && moverSafeForTactic) {
+    if (!t && !f.castle && moverSafeForTactic && !(f.promotion && lostToLower)) {
       const kingCanTakeMover = recaptures.some((u) => pieceAt(afterBoard, u.slice(0, 2))?.toLowerCase() === 'k') ||
         (!afterMoves && squareAttackers(afterBoard, f.toFile, f.toRank, enemy).some((a) => a.type === 'k') && !squareAttackers(afterBoard, f.toFile, f.toRank, color).length);
       const targets = [];
@@ -504,9 +511,9 @@ export function explainMove(input) {
         const tt = p.toLowerCase();
         if (tt === 'k') {
           if (!kingCanTakeMover) targets.push({ tt, rank: 100 });
-        } else if (f.type !== 'k' && VALUES[tt] > moverVal) {
+        } else if (effectiveType !== 'k' && VALUES[tt] > moverVal) {
           targets.push({ tt, rank: VALUES[tt] });
-        } else if (VALUES[tt] >= 3 && !canLegallyDefend(afterBoard, tx, ty, enemy)) {
+        } else if (VALUES[tt] >= 3 && !canLegallyDefend(afterBoard, tx, ty, enemy, attackerSq)) {
           targets.push({ tt, rank: VALUES[tt] });
         }
       }
@@ -520,20 +527,29 @@ export function explainMove(input) {
     // g. Winning / free capture
     if (!t && f.captured) {
       const pvGain = pvMaterialGain(fen, pv, color);
-      if (!canRecapture && (cp == null || cp > -150)) {
-        t = `Win the undefended ${f.captured} on ${toSq}.`;
-      } else if (f.capturedValue > moverVal && f.type !== 'k' && (cp == null || cp > -150)) {
-        t = `Capture the ${f.captured} on ${toSq} to win material.`;
+      const downHeavy = cp != null && cp <= -150;
+      if (!canRecapture) {
+        t = downHeavy
+          ? `Capture the ${f.captured} on ${toSq} to win back material.`
+          : `Win the undefended ${f.captured} on ${toSq}.`;
+      } else if (f.capturedValue > moverVal && effectiveType !== 'k') {
+        t = downHeavy
+          ? `Capture the ${f.captured} on ${toSq} to win back material.`
+          : `Capture the ${f.captured} on ${toSq} to win material.`;
       } else if (pvGain > 0) {
-        t = `Capture the ${f.captured} to gain material.`;
-      } else if (!canRecapture) {
-        t = `Capture the ${f.captured} to win back material.`;
-      } else if (f.capturedValue >= moverVal) {
-        if (Array.isArray(pv) && pv.length >= 2 && pvGain === 0 && f.capturedValue >= 3) {
+        t = downHeavy
+          ? `Capture the ${f.captured} to win back material.`
+          : `Capture the ${f.captured} to gain material.`;
+      } else if (f.capturedValue === moverVal && pvGain <= 0) {
+        if (f.capturedValue >= 3) {
           t = `Capture the ${f.captured} to trade pieces and simplify.`;
         } else {
-          t = `Capture the ${f.captured} to gain material.`;
+          t = f.enPassant
+            ? 'Capture the pawn en passant to trade pawns and open lines.'
+            : 'Capture the pawn to trade pawns and open lines.';
         }
+      } else if (f.capturedValue >= moverVal) {
+        t = `Capture the ${f.captured} to gain material.`;
       } else if (f.check) {
         t = `Capture the ${f.captured} with check to expose the enemy king.`;
       } else {
@@ -542,14 +558,14 @@ export function explainMove(input) {
     }
 
     // h. Pin / Skewer
-    if (!t && moverSafeNotHung) {
-      const ps = detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures);
+    if (!t && moverSafeNotHung && !(f.promotion && lostToLower)) {
+      const ps = detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal);
       if (ps?.kind === 'skewer') t = `Skewer the enemy ${NAMES[ps.first]} to win the ${NAMES[ps.second]} behind it.`;
       else if (ps?.kind === 'pin') t = `Pin the ${NAMES[ps.first]} to the ${NAMES[ps.second]} to restrict its movement.`;
     }
 
-    // i. Saves an attacked piece (non-pawn, non-king attacked dangerously before move, safe after)
-    if (!t && !f.castle && f.type !== 'p' && f.type !== 'k' && moverSafeNotHung) {
+    // i. Saves an attacked piece (non-pawn, non-king attacked dangerously before move, strictly safe after)
+    if (!t && !f.castle && f.type !== 'p' && f.type !== 'k' && moverStrictlySafe) {
       const beforeAtks = squareAttackers(beforeBoard, f.fromFile, f.fromRank, enemy).filter((a) => {
         const b = beforeBoard.map((row) => row.slice());
         b[f.fromRank][f.fromFile] = b[a.r][a.f];
@@ -563,9 +579,10 @@ export function explainMove(input) {
       }
     }
 
-    // j. Check with threat / Castling with check / Check
+    // j. Promotion with check / Castling with check / Check with threat / Check
     if (!t && f.check) {
-      if (f.castle) t = `Castle ${f.castle} with check to tuck your king safely and seize the initiative.`;
+      if (f.promotion) t = `Promote the pawn to a ${f.promotion} with check for a decisive surge in material.`;
+      else if (f.castle) t = `Castle ${f.castle} with check to tuck your king safely and seize the initiative.`;
       else if (f.threatens && moverSafeNotHung) t = `Give check to force a reply while attacking the ${f.threatens}.`;
       else t = 'Give check to force a reply and keep the initiative.';
     }

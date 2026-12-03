@@ -110,6 +110,26 @@ test('f: forks (royal, Q+R, two undefended pieces) and false-positive hang/king 
   const kingNearPawns = explainMove({ fen: '4k3/8/8/2p1p3/8/3K4/8/8 w - - 0 1', best: 'd3e4' });
   checkFormat(kingNearPawns, 'king near pawns');
   assert.doesNotMatch(kingNearPawns, /Fork/);
+
+  // PR #30 regression: checking moves must not suppress legal pawn defenses in canLegallyDefend
+  const bb5Check = explainMove({ fen: '4k3/1p6/n7/8/8/8/4B3/4K3 w - - 0 1', best: 'e2b5' });
+  checkFormat(bb5Check, 'Bb5+ defended knight');
+  assert.doesNotMatch(bb5Check, /Fork/);
+  assert.match(bb5Check, /Give check/i);
+
+  const qa4Check = explainMove({ fen: '4k3/8/8/3p4/2n5/8/8/Q3K3 w - - 0 1', best: 'a1a4' });
+  checkFormat(qa4Check, 'Qa4+ defended knight');
+  assert.doesNotMatch(qa4Check, /Fork/);
+  assert.match(qa4Check, /Give check/i);
+
+  // PR #30 regression: enemy king defending a piece on a non-check attack must not be blocked by mover's square
+  const qd4KingDef = explainMove({ fen: '8/8/8/1k6/2n2n2/8/3Q4/4K3 w - - 0 1', best: 'd2d4' });
+  checkFormat(qd4KingDef, 'Qd4 king-defended knight');
+  assert.doesNotMatch(qd4KingDef, /Fork/);
+
+  const be4KingDef = explainMove({ fen: '8/1k6/2n3n1/8/8/8/8/4K2B w - - 0 1', best: 'h1e4' });
+  checkFormat(be4KingDef, 'Be4 king-defended knight');
+  assert.doesNotMatch(be4KingDef, /Fork/);
 });
 
 test('g: winning / free / PV-gain / equal-trade captures (with legal pin awareness)', () => {
@@ -165,6 +185,46 @@ test('g: winning / free / PV-gain / equal-trade captures (with legal pin awarene
   });
   checkFormat(trueQueenTrade, 'true queen trade');
   assert.equal(trueQueenTrade, 'Capture the queen to trade pieces and simplify.');
+
+  // PR #30 regression: equal pawn exchanges and short-PV equal piece trades must not claim material gain
+  const scand = explainMove({
+    fen: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+    best: 'e4d5',
+    pv: ['e4d5', 'd8d5', 'b1c3'],
+  });
+  checkFormat(scand, 'Scandinavian exd5');
+  assert.equal(scand, 'Capture the pawn to trade pawns and open lines.');
+
+  const dxe5 = explainMove({
+    fen: 'rnbqkbnr/ppp2ppp/3p4/4p3/3PP3/8/PPP2PPP/RNBQKBNR w KQkq - 0 3',
+    best: 'd4e5',
+    pv: ['d4e5', 'd6e5'],
+  });
+  checkFormat(dxe5, 'd4xe5 equal pawn trade');
+  assert.equal(dxe5, 'Capture the pawn to trade pawns and open lines.');
+
+  const epTrade = explainMove({
+    fen: '4k3/4p3/8/3pP3/8/8/8/4K3 w - d6 0 1',
+    best: 'e5d6',
+    pv: ['e5d6', 'e7d6'],
+  });
+  checkFormat(epTrade, 'en passant trade');
+  assert.equal(epTrade, 'Capture the pawn en passant to trade pawns and open lines.');
+
+  const shortPvPieceTrade = explainMove({
+    fen: 'r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 3 4',
+    best: 'b5c6',
+  });
+  checkFormat(shortPvPieceTrade, 'short-PV Bxc6 trade');
+  assert.equal(shortPvPieceTrade, 'Capture the knight to trade pieces and simplify.');
+
+  const downWinBack = explainMove({
+    fen: 'rnb1kbnr/pppp1ppp/8/4P1q1/8/8/PPP1PPPP/RNBQKBNR w KQkq - 1 3',
+    best: 'c1g5',
+    evalCp: -300,
+  });
+  checkFormat(downWinBack, 'down-heavy win back material');
+  assert.equal(downWinBack, 'Capture the queen on g5 to win back material.');
 });
 
 test('h: pins and skewers (no false pin on Bc4 targeting f7)', () => {
@@ -189,6 +249,11 @@ test('h: pins and skewers (no false pin on Bc4 targeting f7)', () => {
   const skewerQR = explainMove({ fen: '7r/8/8/4q3/8/8/1P6/B3K3 w - - 0 1', best: 'a1c3' });
   checkFormat(skewerQR, 'skewer Q+R');
   assert.equal(skewerQR, 'Skewer the enemy queen to win the rook behind it.');
+
+  // PR #30 non-blocking: skewering king to a safely defended cheaper/equal piece must not claim Skewer to win it
+  const skewerDefendedBishop = explainMove({ fen: '4kbr1/8/8/8/8/8/R7/4K3 w - - 0 1', best: 'a2a8' });
+  checkFormat(skewerDefendedBishop, 'skewer defended bishop');
+  assert.doesNotMatch(skewerDefendedBishop, /Skewer/i);
 });
 
 test('i: saves an attacked piece (when not losing or superseded by higher tactic)', () => {
@@ -201,12 +266,34 @@ test('i: saves an attacked piece (when not losing or superseded by higher tactic
   const saveQueen = explainMove({ fen: '4k3/8/2p5/3p4/4Q3/3P4/8/4K3 w - - 0 1', best: 'e4e2' });
   checkFormat(saveQueen, 'save queen');
   assert.equal(saveQueen, 'Save your attacked queen by moving it to safety on e2.');
+
+  // PR #30 non-blocking: moving onto a square attacked by a lower-value piece is NOT "to safety" even when cp >= 300
+  const unsafeDest = explainMove({ fen: '4k3/8/2b5/8/R7/1p6/8/4K3 w - - 0 1', best: 'a4a2', evalCp: 500 });
+  checkFormat(unsafeDest, 'unsafe destination not saved');
+  assert.doesNotMatch(unsafeDest, /to safety/i);
 });
 
 test('j/k/l/m/n/o: check, promotion, passed pawn, threat, only-move, gimmicky, positional principles, and edge safety', () => {
   const promo = explainMove({ fen: '4k3/P7/8/8/8/8/8/4K3 w - - 0 1', best: 'a7a8n' });
   checkFormat(promo, 'promo');
   assert.match(promo, /Promote the pawn to a knight/i);
+
+  // PR #30 regression: promotion uses promoted piece value (Rc8xa8 takes promoted queen for a rook)
+  for (const extra of [{}, { evalCp: 500 }]) {
+    const promoSac = explainMove({ fen: '2r2k2/P7/4p3/3n4/8/8/8/R3K3 w - - 0 1', best: 'a7a8q', ...extra });
+    checkFormat(promoSac, 'promo uses promoted value');
+    assert.doesNotMatch(promoSac, /Fork|Pin/i);
+    assert.match(promoSac, /^Promote the pawn to a queen/);
+  }
+
+  // PR #30 regression: promotion with check mentions both promotion and check
+  const promoCheckW = explainMove({ fen: '4k3/P7/8/8/8/8/8/4K3 w - - 0 1', best: 'a7a8q' });
+  checkFormat(promoCheckW, 'white promo with check');
+  assert.match(promoCheckW, /^Promote the pawn to a queen with check/);
+
+  const promoCheckB = explainMove({ fen: '4k3/8/8/8/8/8/p7/4K3 b - - 0 1', best: 'a2a1q' });
+  checkFormat(promoCheckB, 'black promo with check');
+  assert.match(promoCheckB, /^Promote the pawn to a queen with check/);
 
   const passedPush = explainMove({ fen: '4k3/8/8/8/3P4/8/8/4K3 w - - 0 1', best: 'd4d5' });
   checkFormat(passedPush, 'passed pawn');
@@ -409,6 +496,13 @@ test('real Stockfish under Node: accurate <=25w explanations on classic tactical
       fen: START,
       depth: 10,
       expectText: /central space|Develop your knight|Develop your bishop/i,
+    },
+    {
+      name: 'Scandinavian equal pawn trade',
+      fen: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+      depth: 8,
+      expectMove: 'e4d5',
+      expectText: /Capture the pawn to trade pawns and open lines\./,
     },
   ];
 
