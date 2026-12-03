@@ -8,6 +8,7 @@ import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, no
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { createGameRecorder, buildRecap } from './recap.js';
 import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
@@ -184,6 +185,7 @@ export function start(doc = document, opts = {}) {
     if (redraw && changed && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
     return next;
   };
+  const recorder = createGameRecorder();
   const panel = createPanel({
     doc,
     getBoard: () => board,
@@ -208,6 +210,7 @@ export function start(doc = document, opts = {}) {
       }
       saveHintLevel(id, storage);
     },
+    onRecapDismiss: () => { recorder.reset(); },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
   });
   const flow = createPanelFlow({
@@ -589,6 +592,7 @@ export function start(doc = document, opts = {}) {
     },
     enabled: () => blunderOn && !disabled && active,
     onVerdict: showVerdict,
+    onMoveJudged: (entry) => { if (!disabled && active) recorder.recordMove(entry); },
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
 
@@ -629,7 +633,7 @@ export function start(doc = document, opts = {}) {
     setTimer, clearTimer, now,
   });
 
-  function deactivate({ keepBar = false } = {}) {
+  function deactivate({ keepBar = false, keepRecap = false } = {}) {
     const myEpoch = ++activeEpoch;
     active = false;
     lastState = null;
@@ -640,11 +644,20 @@ export function start(doc = document, opts = {}) {
     clearPieceHintUi();
     clearMateUi();
     clearPlannedUi();
+    if (!keepRecap) recorder.reset();
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
-    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.setMateSequence(null); panel.clear(); } catch { /* ignore */ }
+    try {
+      panel.setWarning(null);
+      panel.setBanner(null);
+      panel.setThreats([]);
+      panel.setPlannedThreats([]);
+      panel.setMateSequence(null);
+      if (!keepRecap) panel.setRecap(null);
+      panel.clear();
+    } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try { panel.setOpeningVisible(true); panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
@@ -710,6 +723,8 @@ export function start(doc = document, opts = {}) {
       lastPieceHintSig = null;
       pieceHintActive = false;
       aiCache.clear();
+      recorder.reset();
+      try { panel.setRecap(null); } catch { /* ignore */ }
       tracker.reset();
       controller.reset();
     },
@@ -731,10 +746,27 @@ export function start(doc = document, opts = {}) {
         const ev = evaluateGameState(doc, loc, { board, win, now });
         logGameState(doc, ev);
         if (!ev.active) {
-          deactivate({ keepBar: !!board });
+          const isGameOver = Array.isArray(ev.reasons) && ev.reasons.includes('neg:game-over');
+          let nextRecap = null;
+          let keepRecap = false;
+          if (active && isGameOver && !disabled && board) {
+            nextRecap = buildRecap(recorder.snapshot());
+            keepRecap = !!nextRecap;
+          } else if (!active && isGameOver && !disabled && board && panel.getRecap?.()) {
+            keepRecap = true;
+          }
+          if (!isGameOver) recorder.reset();
+          deactivate({ keepBar: !!board, keepRecap });
+          if (nextRecap && !disabled && board) {
+            try { panel.setRecap(nextRecap); } catch { /* ignore */ }
+          }
           return;
         }
-        if (!active) activeEpoch++;
+        if (!active) {
+          activeEpoch++;
+          recorder.reset();
+          try { panel.setRecap(null); } catch { /* ignore */ }
+        }
         active = true;
         syncBanner(true);
         syncLive(true);

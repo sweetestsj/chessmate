@@ -35,6 +35,7 @@
         "src/threats.js",
         "src/mate.js",
         "src/hints.js",
+        "src/recap.js",
         "vendor/stockfish/stockfish-lite-single.js",
         "vendor/stockfish/stockfish-lite-single.wasm"
       ],

@@ -83,7 +83,7 @@ export function bannerText(v, { revealMove = true } = {}) {
   return `Opponent blundered! Take the gain${v.best?.san ? `: ${v.best.san}` : ''}`;
 }
 
-const uciOf = (m) => (m ? `${m.from}${m.to}${m.promotion || ''}` : '');
+const uciOf = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
 const sideOf = (fen) => parseFen(fen)?.turn || null;
 
 // ---- settings persistence (chrome.storage.local, key chessmate.blunderAlerts, default on) ----
@@ -110,13 +110,13 @@ export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFA
  *
  * Deps: peek(fen) -> engine result|null (cache lookup, stm POV, optional .lines/.best),
  *       request(fen) -> Promise<result> (may reject: engine failure => no verdict),
- *       onVerdict(verdict|null), enabled() -> bool.
+ *       onVerdict(verdict|null), onMoveJudged(entry), enabled() -> bool.
  * Verdict: { kind:'user'|'opp', level:'blunder', fen, prevFen, ply, move:{uci,from,to,san}, best:{uci,san}|null,
  *            classification, text }.
  * A user verdict lives for 2 plies (shown while the opponent replies), an opponent verdict for 1.
  */
 export function createBlunderTracker({
-  peek, request, onVerdict = () => {}, enabled = () => true, onError = () => {},
+  peek, request, onVerdict = () => {}, onMoveJudged = () => {}, enabled = () => true, onError = () => {},
   thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
@@ -159,7 +159,7 @@ export function createBlunderTracker({
     }
   };
 
-  async function judge(prevFen, curFen, uci, myEpoch, myPly, mover, userColor) {
+  async function judge(prevFen, curFen, uci, myEpoch, myPly, mover, userColor, gamePly = myPly) {
     try {
       const kind = mover === userColor ? 'user' : 'opp';
       // mover's score before the move (stm of prevFen = mover)
@@ -181,27 +181,56 @@ export function createBlunderTracker({
       if (!after) return;
       memo.set(positionKey(curFen), negate(after)); // stm-of-curFen POV, reused when the next ply is judged
       const c = classify(before, after, { thresholds, blunderCp, decidedCp });
-      if (!c || c.level !== 'blunder') return;
-      if (ply - myPly >= MAX_AGE[kind] || (current && current.ply > myPly)) return; // too late or superseded by a newer ply
+      if (!c) return;
+      const freshForVerdict = ply - myPly < MAX_AGE[kind] && !(current && current.ply > myPly);
       let best = null;
-      if (kind === 'user') {
-        if (!prevRes) {
-          prevRes = peek(prevFen) || (await getRes(prevFen, myEpoch, myPly, kind).catch(() => null));
+      let prevBest = null;
+      if (c.level === 'blunder' && freshForVerdict) {
+        if (kind === 'user') {
+          if (!prevRes) {
+            prevRes = peek(prevFen) || (await getRes(prevFen, myEpoch, myPly, kind).catch(() => null));
+            if (myEpoch !== epoch) return;
+          }
+          const b = prevRes?.best;
+          best = b ? { uci: uciOf(b), san: sanOf(prevFen, b) } : null;
+          prevBest = best;
+        } else {
+          curRes = curRes || peekScored(curFen) || peek(curFen) || (await getRes(curFen, myEpoch, myPly, kind).catch(() => null));
+          const b = curRes?.best;
+          best = b ? { uci: uciOf(b), san: sanOf(curFen, b) } : null;
           if (myEpoch !== epoch) return;
         }
-        const b = prevRes?.best;
-        best = b ? { uci: uciOf(b), san: sanOf(prevFen, b) } : null;
-      } else {
-        curRes = curRes || peekScored(curFen) || peek(curFen) || (await getRes(curFen, myEpoch, myPly, kind).catch(() => null));
-        const b = curRes?.best;
-        best = b ? { uci: uciOf(b), san: sanOf(curFen, b) } : null;
-        if (myEpoch !== epoch) return;
       }
-      if (ply - myPly >= MAX_AGE[kind] || (current && current.ply > myPly)) return;
+      if (!prevBest) {
+        const pb = (prevRes || peek(prevFen))?.best;
+        const pbUci = uciOf(pb);
+        prevBest = pbUci ? { uci: pbUci, san: sanOf(prevFen, pb) } : null;
+      }
+      const san = sanOf(prevFen, uci);
+      try {
+        onMoveJudged({
+          ply: gamePly,
+          moveNumber: Math.ceil(gamePly / 2),
+          mover: kind,
+          san,
+          uci,
+          fenBefore: prevFen,
+          fenAfter: curFen,
+          before: { cp: before.cp, mate: before.mate },
+          after: { cp: after.cp, mate: after.mate },
+          bestSan: prevBest?.san || null,
+          bestUci: prevBest?.uci || null,
+          classification: c.level,
+          drop: c.drop,
+          lossCp: c.lossCp,
+        });
+      } catch (e) { onError(e); }
+      if (c.level !== 'blunder') return;
+      if (ply - myPly >= MAX_AGE[kind] || (current && current.ply > myPly)) return; // too late or superseded by a newer ply
       const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
       const v = {
         kind, level: 'blunder', fen: curFen, prevFen, ply: myPly,
-        move: { uci, from: m[1], to: m[2], san: sanOf(prevFen, uci) },
+        move: { uci, from: m[1], to: m[2], san },
         best, classification: c,
       };
       v.text = bannerText(v);
@@ -215,12 +244,15 @@ export function createBlunderTracker({
     // walk the path ply by ply so a premove / lagging DOM (2 plies at once) is judged move by move
     let fen = st.fen;
     const userColor = next.orient;
-    for (const uci of path) {
+    const baseGamePly = Math.max(0, next.moves.length - path.length);
+    for (let i = 0; i < path.length; i++) {
+      const uci = path[i];
       const mover = sideOf(fen);
       const after = applyMove(fen, uci);
       ply++;
+      const gamePly = Math.max(ply, baseGamePly + i + 1);
       if (current && ply - current.ply >= MAX_AGE[current.kind]) clearVerdict();
-      judge(fen, after, uci, epoch, ply, mover, userColor);
+      judge(fen, after, uci, epoch, ply, mover, userColor, gamePly);
       fen = after;
     }
     st = next;

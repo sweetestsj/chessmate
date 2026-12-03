@@ -134,6 +134,12 @@ Hint Ladder (issue #43)
 - [ ] **`Arrow` level (`full`, default):** restores full overlay arrow, SAN heading, `WHY` explanation, `PLANTS` callout, and `MATE IN X` badge + SAN line.
 - [ ] **Zero-recompute switching, persistence & anti-flash startup:** toggling `Piece -> Idea -> Arrow -> Piece` on a turn re-renders immediately from cached analysis with zero extra Stockfish/LLM calls, persists via `chessmate.hintLevel` across page reloads and `storage.onChanged`, and never flashes the full arrow on load when `Piece` or `Idea` is stored.
 
+Post-game 3-moment recap (issue #50)
+- [ ] **Real game over (`>= 2` scored user moves):** when a played game finishes (checkmate, resignation, draw, timeout — `neg:game-over`), the panel expands a compact `POST-GAME RECAP` card showing accuracy % + estimated rating pill (`~Elo`) and up to 3 concise turning points (**Biggest blunder**, **Missed opportunity**, **Best move**, `<= 20` words each), positioned clear of chess.com's game-over modal.
+- [ ] **Fail-closed post-game invariant (`#22`):** after game over, zero Stockfish searches, zero LLM calls, zero board arrows/blunder marks, and zero live warnings run — the recap is computed purely from in-game evaluations already recorded.
+- [ ] **No fake recaps on aborts / lobby:** 0-move / 1-move aborts (`< 2` scored user moves) and direct navigation back to the lobby show NO recap card.
+- [ ] **Dismiss & reset:** clicking `×` dismisses the recap card immediately (`pointer-events: auto`), and starting a rematch/new game or clearing game-over back to the lobby clears the recap and resets the move recorder.
+
 Blunder detector (issue #18, tuned #33)
 Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *deliberately* hang a piece, e.g. as White 1.d4 e5 2.dxe5 then later put your bishop/knight/queen on an attacked square. To see an opponent blunder, play a weak bot (Beginner/Easy) and wait for it to hang a minor piece or queen. Do not use this in rated games.
 - [ ] Tuned thresholds (`blunder.js`): win-probability drop cut-offs are **10% inaccuracy / 15% mistake / 20% blunder** (under Lichess logistic `k = 0.00368208`), PLUS a centipawn-drop trigger (`lossCp >= 200`, with `drop >= 10%` and post-move eval `< +400 cp`) so hanging a bishop or knight (~250–300+ cp loss) is flagged even from slightly worse (`-150` to `-250 cp`) positions. Moves in already-decided positions (`>= +700 cp` or `<= -700 cp` both before and after) are still suppressed.
