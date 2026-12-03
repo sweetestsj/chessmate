@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay,
   drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats,
+  drawMateSequence, clearMateSequence,
   showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
 
@@ -184,6 +185,102 @@ test('overlay drawPlannedThreats/clearPlannedThreats: dashed violet style, diamo
   ctrl.drawThreats([{ kind: 'hanging', from: 'd5', to: 'e4' }]);
   ctrl.drawPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5' }]);
   assert.equal(findOverlay(board).children.length, 3);
+  ctrl.clear();
+  assert.equal(findOverlay(board), null);
+});
+
+test('overlay drawMateSequence/clearMateSequence: dimmed numbered arrows, green user vs slate dashed opp, flip-aware, reducedMotion, and 5-layer isolation', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+
+  const seq = {
+    mateIn: 3,
+    steps: [
+      { ply: 1, side: 'user', from: 'd1', to: 'd8', promotion: null, san: 'Qxd8+', uci: 'd1d8', opacity: 1 },
+      { ply: 2, side: 'opp', from: 'b8', to: 'd8', promotion: null, san: 'Qxd8', uci: 'b8d8', opacity: 0.55 },
+      { ply: 3, side: 'user', from: 'e2', to: 'e8', promotion: null, san: 'Re8+', uci: 'e2e8', opacity: 0.42 },
+      { ply: 4, side: 'opp', from: 'd8', to: 'e8', promotion: null, san: 'Qxe8', uci: 'd8e8', opacity: 0.32 },
+      { ply: 5, side: 'user', from: 'e1', to: 'e8', promotion: null, san: 'Rxe8#', uci: 'e1e8', opacity: 0.24 },
+    ],
+  };
+
+  // Coexistence of all 5 independent layers inside one <svg data-chessmate-overlay>
+  updateArrow(board, { from: 'd1', to: 'd8' }, doc);
+  showBlunderMarks(board, { kind: 'opp', square: 'b8' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  drawThreats(board, [{ kind: 'hanging', from: 'b4', to: 'c3' }], doc);
+  drawPlannedThreats(board, [{ kind: 'fork', from: 'c7', to: 'd5' }], doc);
+  const svg = drawMateSequence(board, seq, doc);
+
+  assert.equal(svg.children.length, 5, 'all 5 layers live in separate <g> elements');
+  const layer = svg.querySelector('[data-chessmate-mate-seq]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.children.length, 5);
+
+  // Step 1 renders badge '1' (no duplicate arrow) and pulses when reducedMotion is false
+  const step1 = layer.children[0];
+  assert.equal(step1.attrs['data-chessmate-mate-step'], '1');
+  assert.equal(step1.attrs['data-chessmate-mate-side'], 'user');
+  assert.equal(step1.children[0].tag, 'circle');
+  assert.equal(step1.children[0].attrs['data-chessmate-mate-circle'], '1');
+  assert.ok(step1.children[0].children.some((c) => c.tag === 'animate'), 'step 1 badge pulses when motion allowed');
+  assert.equal(step1.children[1].tag, 'text');
+  assert.equal(step1.children[1].textContent, '1');
+
+  // Step 2 (opp): dimmed slate dashed arrow + circle '2'
+  const step2 = layer.children[1];
+  assert.equal(step2.attrs['data-chessmate-mate-step'], '2');
+  assert.equal(step2.attrs['data-chessmate-mate-side'], 'opp');
+  assert.equal(step2.attrs.opacity, '0.55');
+  assert.equal(step2.children[0].tag, 'line');
+  assert.equal(step2.children[0].attrs.stroke, '#94a3b8');
+  assert.ok(step2.children[0].attrs['stroke-dasharray'], 'opponent reply arrow is dashed');
+  assert.equal(step2.children[1].tag, 'polygon');
+  assert.equal(step2.children[2].tag, 'circle');
+  assert.equal(step2.children[3].textContent, '2');
+
+  // Step 3 (user): dimmed green solid arrow + circle '3', opacity strictly dimmer than step 2
+  const step3 = layer.children[2];
+  assert.equal(step3.attrs['data-chessmate-mate-step'], '3');
+  assert.equal(step3.attrs['data-chessmate-mate-side'], 'user');
+  assert.equal(step3.attrs.opacity, '0.42');
+  assert.equal(step3.children[0].attrs.stroke, '#2f9e44');
+  assert.equal(step3.children[0].attrs['stroke-dasharray'], undefined);
+  assert.equal(step3.children[3].textContent, '3');
+
+  // Progressive dimming across plies 2..5
+  assert.ok(Number(layer.children[4].attrs.opacity) < Number(layer.children[3].attrs.opacity));
+  assert.ok(Number(layer.children[3].attrs.opacity) < Number(layer.children[2].attrs.opacity));
+  assert.ok(Number(layer.children[2].attrs.opacity) < Number(layer.children[1].attrs.opacity));
+
+  // Clearing the other 4 layers preserves mate-seq
+  removeArrow(board);
+  clearBlunderMarks(board);
+  clearThreats(board);
+  clearPlannedThreats(board);
+  assert.equal(findOverlay(board).children.length, 1);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-mate-seq]'));
+
+  // Flipped orientation & reducedMotion via createOverlayController
+  const ctrl = createOverlayController(board, doc);
+  const unflippedBadgeCy = Number(step1.children[0].attrs.cy);
+  const unflippedStep2Y1 = Number(step2.children[0].attrs.y1);
+  ctrl.drawMateSequence(seq, true, { reducedMotion: true });
+  const flippedLayer = findOverlay(board).querySelector('[data-chessmate-mate-seq]');
+  assert.notEqual(Number(flippedLayer.children[0].children[0].attrs.cy), unflippedBadgeCy);
+  assert.notEqual(Number(flippedLayer.children[1].children[0].attrs.y1), unflippedStep2Y1);
+  assert.equal(flippedLayer.children[0].children[0].children.length, 0, 'reducedMotion suppresses pulse animation');
+
+  // Empty/null clears mate-seq and removes overlay svg when last layer
+  ctrl.drawMateSequence(null);
+  assert.equal(findOverlay(board), null);
+
+  // controller.clear() wipes all 5 layers at once
+  ctrl.updateArrow({ from: 'd1', to: 'd8' });
+  ctrl.showBlunderMarks({ kind: 'opp', square: 'b8' }, { setTimer: () => 1, clearTimer: () => {} });
+  ctrl.drawThreats([{ kind: 'hanging', from: 'b4', to: 'c3' }]);
+  ctrl.drawPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5' }]);
+  ctrl.drawMateSequence(seq);
+  assert.equal(findOverlay(board).children.length, 5);
   ctrl.clear();
   assert.equal(findOverlay(board), null);
 });

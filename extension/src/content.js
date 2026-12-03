@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -11,6 +11,7 @@ import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
 } from './threats.js';
+import { buildMateSequence } from './mate.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
@@ -201,8 +202,18 @@ export function start(doc = document, opts = {}) {
   let displayedSuggestion = null;
   let lastPlannedSig = null;
   let plannedActive = false;
+  let lastMateSig = null;
+  let mateActive = false;
 
   let lastState = null;
+
+  const clearMateUi = () => {
+    lastMateSig = null;
+    if (!mateActive) return;
+    mateActive = false;
+    try { panel.setMateSequence(null); } catch { /* ignore */ }
+    if (board) { try { clearMateSequence(board); } catch { /* ignore */ } }
+  };
 
   const clearPlannedUi = () => {
     lastPlannedSig = null;
@@ -214,8 +225,36 @@ export function start(doc = document, opts = {}) {
 
   const moveUciStr = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
 
+  const syncMateSequence = (state = lastState) => {
+    if (disabled || !active || !board || !displayedSuggestion || (state && !state.userTurn)) {
+      clearMateUi();
+      return;
+    }
+    const { fen, move, pv, mate } = displayedSuggestion;
+    if (!Number.isFinite(mate) || mate <= 0) {
+      clearMateUi();
+      return;
+    }
+    const flipped = orientation(state?.className || board.className || '') === 'b';
+    const pvSig = Array.isArray(pv) ? pv.join(',') : '';
+    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}`;
+    if (sig === lastMateSig) return;
+    lastMateSig = sig;
+    const seq = buildMateSequence(fen, { mate, pv, best: move });
+    if (seq) {
+      mateActive = true;
+      panel.setMateSequence(seq);
+      drawMateSequence(board, seq, doc, { flipped });
+    } else {
+      mateActive = false;
+      panel.setMateSequence(null);
+      clearMateSequence(board);
+    }
+  };
+
   const syncPlannedThreats = (state = lastState) => {
-    if (disabled || !active || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || (state && !state.userTurn)) {
+    const hasForcedMate = Number.isFinite(displayedSuggestion?.mate) && displayedSuggestion.mate > 0;
+    if (disabled || !active || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
       clearPlannedUi();
       return;
     }
@@ -252,23 +291,31 @@ export function start(doc = document, opts = {}) {
           badge: `Book · ${book.openingLabel}`,
           text: book.note,
         });
-        displayedSuggestion = { fen, move: book.move, pv: null };
+        displayedSuggestion = { fen, move: book.move, pv: null, mate: null };
         lastPlannedSig = null;
+        lastMateSig = null;
+        syncMateSequence();
         syncPlannedThreats();
         return;
       }
       if (take) sel = take;
+      const selMatchesLine = sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
+      const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
+      const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
-      flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: sel.mate, pv: sel.pv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
-      displayedSuggestion = { fen, move: sel.move, pv: sel.pv };
+      flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
+      displayedSuggestion = { fen, move: sel.move, pv: matePv, mate: mateVal };
       lastPlannedSig = null;
+      lastMateSig = null;
+      syncMateSequence();
       syncPlannedThreats();
     },
     onClear: () => {
       displayedSuggestion = null;
+      clearMateUi();
       clearPlannedUi();
       flow.clear();
-      if (board) { removeArrow(board); clearPlannedThreats(board); }
+      if (board) { removeArrow(board); clearMateSequence(board); clearPlannedThreats(board); }
     },
     onMode: (m) => panel.setMode(m),
   });
@@ -398,12 +445,13 @@ export function start(doc = document, opts = {}) {
     syncBanner(false);
     syncLive(false);
     clearThreatUi();
+    clearMateUi();
     clearPlannedUi();
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
-    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.clear(); } catch { /* ignore */ }
+    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.setMateSequence(null); panel.clear(); } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try { panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
@@ -414,6 +462,7 @@ export function start(doc = document, opts = {}) {
       try { clearBlunderMarks(board); } catch { /* ignore */ }
       try { clearThreats(board); } catch { /* ignore */ }
       try { clearPlannedThreats(board); } catch { /* ignore */ }
+      try { clearMateSequence(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
   }
@@ -462,12 +511,14 @@ export function start(doc = document, opts = {}) {
       displayedSuggestion = null;
       lastPlannedSig = null;
       plannedActive = false;
+      lastMateSig = null;
+      mateActive = false;
       tracker.reset();
       controller.reset();
     },
     detach: (b) => {
       deactivate({ keepBar: false });
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -493,6 +544,7 @@ export function start(doc = document, opts = {}) {
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         syncThreats(lastState);
+        syncMateSequence(lastState);
         syncPlannedThreats(lastState);
         const status = lastState && !lastState.userTurn ? 'Waiting for opponent…' : (suggestions.hasResult ? '' : 'Ready');
         panel.setBarVisible(true, status);

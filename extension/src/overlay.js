@@ -74,6 +74,7 @@ const ARROW_ATTR = 'data-chessmate-arrow';
 const MARKS_ATTR = 'data-chessmate-marks';
 const THREATS_ATTR = 'data-chessmate-threats';
 const PLANNED_ATTR = 'data-chessmate-planned-threats';
+const MATE_SEQ_ATTR = 'data-chessmate-mate-seq';
 
 const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
 const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
@@ -82,7 +83,8 @@ const hasAnyLayer = (svg) => !!(
   findChild(svg, ARROW_ATTR) ||
   findChild(svg, MARKS_ATTR) ||
   findChild(svg, THREATS_ATTR) ||
-  findChild(svg, PLANNED_ATTR)
+  findChild(svg, PLANNED_ATTR) ||
+  findChild(svg, MATE_SEQ_ATTR)
 );
 
 function anim(doc, tag, attrs) {
@@ -423,7 +425,189 @@ export function drawPlannedThreats(boardEl, threats, docOrOpts = boardEl?.ownerD
   return svg;
 }
 
-/** Stateful overlay controller wrapping all four independent SVG layers (arrow, blunder marks, threats, planned threats). */
+// ---- forced mate sequence layer (issue #28) ------------------------------------------------------------------
+
+/** Remove forced-mate sequence arrows/badges. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearMateSequence(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, MATE_SEQ_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace a forced-mate continuation on an isolated <g data-chessmate-mate-seq> layer.
+ * Step 1 renders an optional numbered '1' badge (pulsing lightly unless reduced motion) without duplicating
+ * the primary green move arrow; follow-up steps (ply >= 2) render progressively dimmed numbered arrows
+ * (dimmed green for user moves, dimmed slate dashed for opponent replies). Flip-aware, pointer-events none,
+ * and completely isolated from arrow/marks/threats/planned-threats.
+ */
+export function drawMateSequence(boardEl, sequence, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  const rawSteps = Array.isArray(sequence) ? sequence : sequence?.steps;
+  if (!Array.isArray(rawSteps) || !rawSteps.length) {
+    clearMateSequence(boardEl);
+    return null;
+  }
+
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+  const fallbackOpacity = (ply) => (ply <= 1 ? 1 : Math.max(0.17, Math.round(0.55 * (0.76 ** (ply - 2)) * 100) / 100));
+
+  const items = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const s = rawSteps[i];
+    if (!s || typeof s.from !== 'string' || typeof s.to !== 'string') continue;
+    const ply = Number.isFinite(s.ply) && s.ply >= 1 ? Math.floor(s.ply) : i + 1;
+    const side = s.side === 'opp' || s.side === 'user' ? s.side : (ply % 2 === 1 ? 'user' : 'opp');
+    const isOpp = side === 'opp';
+    const geo = arrowGeometry(
+      s.from,
+      s.to,
+      orient,
+      ply === 1
+        ? { width: 2.6, headLength: 5, headWidth: 6.4, startInset: 2 }
+        : (isOpp ? { width: 1.7, headLength: 4.2, headWidth: 4.8, startInset: 2 } : { width: 1.9, headLength: 4.4, headWidth: 5.2, startInset: 2 }),
+    );
+    if (!geo) continue;
+    const rawOp = Number.isFinite(s.opacity) ? s.opacity : fallbackOpacity(ply);
+    const opacity = Math.max(0.1, Math.min(1, Math.round(rawOp * 100) / 100));
+    items.push({ ply, side, isOpp, geo, opacity });
+  }
+  if (!items.length) {
+    clearMateSequence(boardEl);
+    return null;
+  }
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, MATE_SEQ_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(MATE_SEQ_ATTR, '1');
+  g.setAttribute('pointer-events', 'none');
+
+  const placedBadges = [];
+  const pickBadgePos = (geo, defaultT) => {
+    const x1 = geo.line.x1, y1 = geo.line.y1, x2 = geo.line.x2, y2 = geo.line.y2;
+    const shaftLen = Math.hypot(x2 - x1, y2 - y1);
+    const pt = (t) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t });
+    const cands = shaftLen >= 16 ? [defaultT, 0.34, 0.66, 0.5] : [defaultT];
+    let bestPt = pt(defaultT);
+    let bestMinDist = -1;
+    for (const t of cands) {
+      const p = pt(t);
+      const minDist = placedBadges.length
+        ? Math.min(...placedBadges.map((b) => Math.hypot(b.x - p.x, b.y - p.y)))
+        : Infinity;
+      if (minDist >= 5.5) {
+        placedBadges.push(p);
+        return p;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestPt = p;
+      }
+    }
+    placedBadges.push(bestPt);
+    return bestPt;
+  };
+
+  for (const it of items) {
+    const itemG = doc.createElementNS(NS, 'g');
+    itemG.setAttribute('data-chessmate-mate-step', String(it.ply));
+    itemG.setAttribute('data-chessmate-mate-side', it.side);
+    itemG.setAttribute('opacity', String(it.opacity));
+
+    if (it.ply === 1) {
+      const bp = pickBadgePos(it.geo, 0.35);
+      const badge = doc.createElementNS(NS, 'circle');
+      badge.setAttribute('data-chessmate-mate-circle', '1');
+      badge.setAttribute('cx', String(f(bp.x)));
+      badge.setAttribute('cy', String(f(bp.y)));
+      badge.setAttribute('r', '3.1');
+      badge.setAttribute('fill', '#15803d');
+      badge.setAttribute('stroke', '#ffffff');
+      badge.setAttribute('stroke-width', '0.65');
+      if (!reduced) {
+        badge.appendChild(anim(doc, 'animate', {
+          attributeName: 'r', values: '3.0;3.6;3.0', dur: '1.4s', repeatCount: 'indefinite',
+        }));
+      }
+      const txt = doc.createElementNS(NS, 'text');
+      txt.setAttribute('x', String(f(bp.x)));
+      txt.setAttribute('y', String(f(bp.y + 1.35)));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('font-size', '3.9');
+      txt.setAttribute('font-weight', '800');
+      txt.setAttribute('fill', '#ffffff');
+      txt.setAttribute('font-family', 'system-ui, sans-serif');
+      txt.textContent = '1';
+      itemG.appendChild(badge);
+      itemG.appendChild(txt);
+      g.appendChild(itemG);
+      continue;
+    }
+
+    const strokeColor = it.isOpp ? '#94a3b8' : '#2f9e44';
+    const badgeFill = it.isOpp ? '#475569' : '#1f7a34';
+
+    const line = doc.createElementNS(NS, 'line');
+    for (const [k, v] of Object.entries(it.geo.line)) line.setAttribute(k, String(v));
+    line.setAttribute('stroke', strokeColor);
+    line.setAttribute('stroke-width', String(it.geo.strokeWidth));
+    line.setAttribute('stroke-linecap', 'round');
+    if (it.isOpp) line.setAttribute('stroke-dasharray', '3.2 2.4');
+
+    const head = doc.createElementNS(NS, 'polygon');
+    head.setAttribute('points', it.geo.headPoints);
+    head.setAttribute('fill', strokeColor);
+
+    const bp = pickBadgePos(it.geo, 0.5);
+    const badge = doc.createElementNS(NS, 'circle');
+    badge.setAttribute('data-chessmate-mate-circle', String(it.ply));
+    badge.setAttribute('cx', String(f(bp.x)));
+    badge.setAttribute('cy', String(f(bp.y)));
+    badge.setAttribute('r', '3.1');
+    badge.setAttribute('fill', badgeFill);
+    badge.setAttribute('stroke', '#ffffff');
+    badge.setAttribute('stroke-width', '0.6');
+
+    const txt = doc.createElementNS(NS, 'text');
+    txt.setAttribute('x', String(f(bp.x)));
+    txt.setAttribute('y', String(f(bp.y + 1.35)));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('font-size', '3.9');
+    txt.setAttribute('font-weight', '800');
+    txt.setAttribute('fill', '#ffffff');
+    txt.setAttribute('font-family', 'system-ui, sans-serif');
+    txt.textContent = String(it.ply);
+
+    itemG.appendChild(line);
+    itemG.appendChild(head);
+    itemG.appendChild(badge);
+    itemG.appendChild(txt);
+    g.appendChild(itemG);
+  }
+
+  svg.appendChild(g);
+  return svg;
+}
+
+/** Stateful overlay controller wrapping all five independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence). */
 export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
   return {
     updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
@@ -444,11 +628,19 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       return drawPlannedThreats(boardEl, threats, doc, o);
     },
     clearPlannedThreats: () => clearPlannedThreats(boardEl),
+    drawMateSequence: (sequence, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawMateSequence(boardEl, sequence, doc, o);
+    },
+    clearMateSequence: () => clearMateSequence(boardEl),
     clear: () => {
       removeArrow(boardEl);
       clearBlunderMarks(boardEl);
       clearThreats(boardEl);
       clearPlannedThreats(boardEl);
+      clearMateSequence(boardEl);
     },
   };
 }

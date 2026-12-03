@@ -480,3 +480,78 @@ test('panel: compact violet PLANTS callout renders 1-line note (+1 more), clears
   for (let i = 0; i < 50; i++) panel.setPlannedThreats([]);
   assert.equal(spy.queue.length, 0, 'repeated empty setPlannedThreats queues 0 DOM mutations');
 });
+
+test('panel: MATE IN X badge + SAN preview line renders cleanly, survives result(), clears on panel.clear(), is MO-idempotent, and accounts for height in place()', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  dom.body.appendChild(board);
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board });
+
+  panel.result('d1d8', { san: 'Qxd8+', text: 'Forces checkmate in 3 moves.', source: 'engine' });
+  const seq = {
+    mateIn: 3,
+    summary: 'Mate in 3',
+    lineText: '1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#',
+    steps: [
+      { ply: 1, side: 'user', from: 'd1', to: 'd8', promotion: null, san: 'Qxd8+', uci: 'd1d8', opacity: 1 },
+      { ply: 2, side: 'opp', from: 'b8', to: 'd8', promotion: null, san: 'Qxd8', uci: 'b8d8', opacity: 0.55 },
+      { ply: 3, side: 'user', from: 'e2', to: 'e8', promotion: null, san: 'Re8+', uci: 'e2e8', opacity: 0.42 },
+    ],
+  };
+  panel.setMateSequence(seq);
+
+  const root = findPanel(dom.doc);
+  const mateEl = root.querySelector('[data-chessmate-mate]');
+  const badgeEl = root.querySelector('[data-chessmate-mate-badge]');
+  const lineEl = root.querySelector('[data-chessmate-mate-line]');
+  assert.ok(mateEl && mateEl.style.display === 'flex');
+  assert.equal(mateEl.getAttribute('data-chessmate-mate'), '3');
+  assert.equal(badgeEl.textContent, 'MATE IN 3');
+  assert.ok(lineEl.textContent.includes('1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#'));
+  assert.equal(panel.getMateSequence().mateIn, 3);
+  assert.equal(panel.getMateSequence().steps.length, 3);
+
+  // Height accounted for in place() (EST_HEIGHT=190 + MATE_EST_HEIGHT=40 = 230)
+  const top = parseFloat(root.style.top);
+  assert.ok(top + 230 <= 680 - 8 + 1, `placed without clipping bottom (top=${top})`);
+
+  // Subsequent result() (async AI upgrade) preserves MATE IN X callout
+  panel.result('d1d8', { san: 'Qxd8+', text: 'Deflect the queen to force back-rank mate.', source: 'llm' });
+  assert.equal(mateEl.style.display, 'flex');
+
+  // Collapse hides mate callout, expand restores it
+  panel.setCollapsed(true);
+  assert.equal(mateEl.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(mateEl.style.display, 'flex');
+
+  // MutationObserver idempotency
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) panel.setMateSequence(seq);
+  assert.equal(spy.queue.length, 0, 'repeated identical setMateSequence queues 0 DOM mutations');
+
+  // clear() clears mate sequence while preserving sticky opponent THREAT callout
+  panel.setThreats([{ kind: 'hanging', from: 'b4', to: 'c3', text: 'Threat: bishop on b4 attacks your undefended knight on c3.' }]);
+  panel.clear();
+  assert.equal(mateEl.style.display, 'none');
+  assert.equal(panel.getMateSequence(), null);
+  assert.equal(root.querySelector('[data-chessmate-threat]').style.display, 'flex');
+  panel.setThreats([]);
+
+  // XSS stays plain text & repeated null queues 0 DOM mutations
+  panel.result('a1a8', { san: 'Ra8#', text: 'Checkmate.', source: 'engine' });
+  panel.setMateSequence({ mateIn: 1, summary: 'Mate in 1', lineText: '<img src=x> 1. Ra8#', steps: [] });
+  assert.ok(lineEl.textContent.includes('<img src=x>'));
+  assert.equal(mateEl.querySelectorAll('img').length, 0);
+
+  panel.setMateSequence(null);
+  assert.equal(mateEl.style.display, 'none');
+  assert.notEqual(root.style.display, 'none', 'active suggestion stays visible');
+  spy.queue.length = 0;
+  for (let i = 0; i < 50; i++) panel.setMateSequence(null);
+  assert.equal(spy.queue.length, 0, 'repeated null setMateSequence queues 0 DOM mutations');
+});
