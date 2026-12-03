@@ -8,6 +8,7 @@ import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, no
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { createGameRecorder, buildRecap } from './recap.js';
 import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
@@ -184,6 +185,7 @@ export function start(doc = document, opts = {}) {
     if (redraw && changed && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
     return next;
   };
+  const recorder = createGameRecorder();
   const panel = createPanel({
     doc,
     getBoard: () => board,
@@ -208,6 +210,7 @@ export function start(doc = document, opts = {}) {
       }
       saveHintLevel(id, storage);
     },
+    onRecapDismiss: () => { recorder.reset(); },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
   });
   const flow = createPanelFlow({
@@ -232,6 +235,8 @@ export function start(doc = document, opts = {}) {
   // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
+  let blunderReady = typeof storage?.get !== 'function';
+  let blunderTouched = false;
   const formatBlunderBanner = (v) => {
     if (!v) return null;
     if (v.kind === 'opp') {
@@ -242,7 +247,7 @@ export function start(doc = document, opts = {}) {
   };
   const refreshBlunderBanner = () => {
     if (disabled) return;
-    panel.setBanner(blunder && blunderOn && active ? formatBlunderBanner(blunder) : null);
+    panel.setBanner(blunder && blunderReady && blunderOn && active ? formatBlunderBanner(blunder) : null);
   };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
@@ -572,7 +577,7 @@ export function start(doc = document, opts = {}) {
   const showVerdict = (v) => {
     if (disabled) return;
     const prev = blunder;
-    blunder = v && blunderOn && active ? v : null;
+    blunder = v && blunderReady && blunderOn && active ? v : null;
     refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
@@ -581,18 +586,30 @@ export function start(doc = document, opts = {}) {
     if ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp')) suggestions.redraw(); // arrow emphasis on/off
   };
 
+  const clearBlunderUi = () => {
+    try { tracker.clearVerdict(); } catch { /* ignore */ }
+    showVerdict(null);
+  };
+
   const tracker = createBlunderTracker({
     peek: (fen) => scheduler.peek(fen),
     request: (fen) => {
-      if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      if (disabled || !active || !blunderReady || !blunderOn) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' });
     },
-    enabled: () => blunderOn && !disabled && active,
+    enabled: () => !disabled && active,
+    alertsEnabled: () => blunderReady && blunderOn,
     onVerdict: showVerdict,
+    onMoveJudged: (entry) => { if (!disabled && active) recorder.recordMove(entry); },
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
 
-  Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => { if (typeof v === 'boolean') { blunderOn = v; if (!v) tracker.reset(); } }).catch(() => {});
+  Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => {
+    blunderReady = true;
+    if (disabled) return;
+    if (!blunderTouched && typeof v === 'boolean') blunderOn = v;
+    if (!blunderOn) clearBlunderUi();
+  }).catch(() => { blunderReady = true; });
   Promise.resolve(safe(() => loadThreatAlerts(storage))).then((v) => {
     threatAlertsReady = true;
     if (disabled) return;
@@ -614,7 +631,13 @@ export function start(doc = document, opts = {}) {
     if (!disabled && threatPlannerOn && active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
-    if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
+    if (disabled || area !== 'local') return;
+    if (ch?.[BLUNDER_KEY]) {
+      blunderTouched = true;
+      blunderReady = true;
+      blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue);
+      if (!blunderOn) clearBlunderUi();
+    }
   }));
 
   const controller = createTurnController({
@@ -623,13 +646,18 @@ export function start(doc = document, opts = {}) {
       if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
     },
-    onArrow: (best, res, fen) => { if (board && !disabled && active) suggestions.setResult(res, fen); },
+    onArrow: (best, res, fen) => {
+      if (board && !disabled && active) {
+        suggestions.setResult(res, fen);
+        try { tracker.flushCached?.(); } catch { /* ignore */ }
+      }
+    },
     onClear: () => suggestions.clear(),
     onError: (e) => { if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e); },
     setTimer, clearTimer, now,
   });
 
-  function deactivate({ keepBar = false } = {}) {
+  function deactivate({ keepBar = false, keepRecap = false } = {}) {
     const myEpoch = ++activeEpoch;
     active = false;
     lastState = null;
@@ -640,11 +668,20 @@ export function start(doc = document, opts = {}) {
     clearPieceHintUi();
     clearMateUi();
     clearPlannedUi();
+    if (!keepRecap) recorder.reset();
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
-    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.setMateSequence(null); panel.clear(); } catch { /* ignore */ }
+    try {
+      panel.setWarning(null);
+      panel.setBanner(null);
+      panel.setThreats([]);
+      panel.setPlannedThreats([]);
+      panel.setMateSequence(null);
+      if (!keepRecap) panel.setRecap(null);
+      panel.clear();
+    } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try { panel.setOpeningVisible(true); panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
@@ -710,6 +747,8 @@ export function start(doc = document, opts = {}) {
       lastPieceHintSig = null;
       pieceHintActive = false;
       aiCache.clear();
+      recorder.reset();
+      try { panel.setRecap(null); } catch { /* ignore */ }
       tracker.reset();
       controller.reset();
     },
@@ -731,10 +770,27 @@ export function start(doc = document, opts = {}) {
         const ev = evaluateGameState(doc, loc, { board, win, now });
         logGameState(doc, ev);
         if (!ev.active) {
-          deactivate({ keepBar: !!board });
+          const isGameOver = Array.isArray(ev.reasons) && ev.reasons.includes('neg:game-over');
+          let nextRecap = null;
+          let keepRecap = false;
+          if (active && isGameOver && !disabled && board) {
+            nextRecap = buildRecap(recorder.snapshot());
+            keepRecap = !!nextRecap;
+          } else if (!active && isGameOver && !disabled && board && panel.getRecap?.()) {
+            keepRecap = true;
+          }
+          if (!isGameOver) recorder.reset();
+          deactivate({ keepBar: !!board, keepRecap });
+          if (nextRecap && !disabled && board) {
+            try { panel.setRecap(nextRecap); } catch { /* ignore */ }
+          }
           return;
         }
-        if (!active) activeEpoch++;
+        if (!active) {
+          activeEpoch++;
+          recorder.reset();
+          try { panel.setRecap(null); } catch { /* ignore */ }
+        }
         active = true;
         syncBanner(true);
         syncLive(true);

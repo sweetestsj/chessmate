@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel, OPENING_ROW_HEIGHT } from '../src/panel.js';
+import {
+  panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
+  OPENING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
+} from '../src/panel.js';
 import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
 
@@ -759,3 +762,108 @@ test('panel: setOpeningVisible/isOpeningVisible, place() height adjustment, coll
   p3.setOpeningVisible(false);
   assert.equal(parseFloat(findPanel(dom3.doc).style.top), emptyTopBefore, 'empty openings does not alter EST_HEIGHT');
 });
+
+test('panel: setRecap/getRecap renders POST-GAME RECAP card, handles dismiss (pointer-events auto), collapse, place() height, XSS safety, and MO idempotency (issue #50)', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 40, bottom: 320, width: 440, height: 280 });
+  dom.body.appendChild(board);
+
+  let dismissedCalls = 0;
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    getMode: () => 'orthodox',
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+    hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
+    getHintLevel: () => 'full',
+    onRecapDismiss: () => { dismissedCalls++; },
+  });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const topBefore = parseFloat(root.style.top);
+  assert.equal(panel.getRecap(), null);
+
+  const recap = {
+    accuracy: 82.4,
+    estimatedRating: 1550,
+    moveCount: 18,
+    blunders: 1,
+    mistakes: 1,
+    moments: [
+      { kind: 'blunder', title: 'Biggest blunder', moveLabel: 'Move 14: Qg5??', summary: 'Move 14: Qg5?? lost ~5.2 pawns; better was Nc6.' },
+      { kind: 'missed', title: 'Missed opportunity', moveLabel: 'Move 18: h3 (missed Bxg5)', summary: 'Move 18: Missed Bxg5 to win material.' },
+      { kind: 'best', title: 'Best move', moveLabel: 'Move 11: Nf6+', summary: 'Move 11: Nf6+ kept the initiative accurately.' },
+    ],
+  };
+
+  panel.setRecap(recap);
+  const recapEl = root.querySelector('[data-chessmate-recap]');
+  const statsEl = root.querySelector('[data-chessmate-recap-stats]');
+  const dismissBtn = root.querySelector('[data-chessmate-recap-dismiss]');
+  const rows = root.querySelectorAll('[data-chessmate-recap-row]');
+  assert.ok(recapEl && recapEl.style.display === 'flex');
+  assert.ok(recapEl.textContent.includes('POST-GAME RECAP'));
+  assert.equal(statsEl.textContent, '82% · ~1550');
+  assert.equal(dismissBtn.style.pointerEvents, 'auto');
+  assert.equal(dismissBtn.textContent, '×');
+  assert.equal(rows.filter((r) => r.style.display === 'flex').length, 3);
+  assert.equal(rows[0].getAttribute('data-chessmate-recap-kind'), 'blunder');
+  assert.equal(rows[1].getAttribute('data-chessmate-recap-kind'), 'missed');
+  assert.equal(rows[2].getAttribute('data-chessmate-recap-kind'), 'best');
+  assert.ok(rows[0].textContent.includes('Move 14: Qg5?? lost ~5.2 pawns; better was Nc6.'));
+  assert.deepEqual(panel.getRecap(), { ...recap, accuracy: 82.4 });
+
+  // Height accounted for in place() (BAR_HEIGHT + RECAP_BASE_HEIGHT + 3 * RECAP_ROW_HEIGHT)
+  const expectedRecapHeight = RECAP_BASE_HEIGHT + 3 * RECAP_ROW_HEIGHT;
+  const topWithRecap = parseFloat(root.style.top);
+  assert.ok(topWithRecap + BAR_HEIGHT + expectedRecapHeight <= 680 - 8 + 1, `recap panel top=${topWithRecap} must not clip 680px viewport`);
+  assert.ok(topWithRecap < topBefore, 'panel shifts upward to fit recap height');
+
+  // Collapse hides recap, expand restores it
+  panel.setCollapsed(true);
+  assert.equal(recapEl.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(recapEl.style.display, 'flex');
+
+  // MutationObserver idempotency: repeated identical setRecap queues 0 DOM mutations
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) panel.setRecap(recap);
+  assert.equal(spy.queue.length, 0, 'repeated identical setRecap queues 0 DOM mutations');
+
+  // Dismiss button clears recap, fires onRecapDismiss, and keeps compact bar visible
+  dismissBtn.click();
+  assert.equal(dismissedCalls, 1);
+  assert.equal(panel.getRecap(), null);
+  assert.equal(recapEl.style.display, 'none');
+  assert.equal(root.getAttribute('data-chessmate-state'), 'bar');
+  assert.equal(root.style.display, 'block');
+
+  // Repeated null setRecap queues 0 DOM mutations
+  spy.queue.length = 0;
+  for (let i = 0; i < 50; i++) panel.setRecap(null);
+  assert.equal(spy.queue.length, 0, 'repeated null setRecap queues 0 DOM mutations');
+
+  // XSS safety + 0-moments fallback message
+  panel.setRecap({
+    accuracy: 91,
+    estimatedRating: 2050,
+    moveCount: 4,
+    blunders: 0,
+    mistakes: 0,
+    moments: [{ kind: 'best', title: 'Best move', moveLabel: 'Move 2: Nf3', summary: '<img src=x onerror=alert(1)> Move 2: Nf3 accurate.' }],
+  });
+  assert.equal(recapEl.querySelectorAll('img').length, 0);
+  assert.ok(rows[0].textContent.includes('<img src=x onerror=alert(1)>'));
+
+  panel.setRecap({ accuracy: 88, estimatedRating: 1850, moveCount: 5, blunders: 0, mistakes: 0, moments: [] });
+  assert.equal(rows.filter((r) => r.style.display === 'flex').length, 0);
+  assert.ok(recapEl.textContent.includes('Clean game'));
+});
+

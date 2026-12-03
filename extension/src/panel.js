@@ -16,6 +16,8 @@ const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
 const MATE_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
+export const RECAP_BASE_HEIGHT = 48;
+export const RECAP_ROW_HEIGHT = 32;
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -207,11 +209,12 @@ export function createPanel({
   hintLevels = [],
   getHintLevel = () => 'full',
   onHintLevelChange = () => {},
+  onRecapDismiss = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true;
-  const sticky = () => !!(bannerSpec || warningText || threatList.length);
+  const sticky = () => !!(bannerSpec || warningText || threatList.length || recapSpec);
   const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
   const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
@@ -376,6 +379,7 @@ export function createPanel({
     applyThreat();
     applyMate();
     applyPlanned();
+    applyRecap();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
   }
@@ -428,6 +432,7 @@ export function createPanel({
     setStyleIfChanged(els.hintRow, 'display', hintLevels.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && plannedList.length > 0 ? 'flex' : 'none');
+    if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && recapSpec ? 'flex' : 'none');
     if (hasSuggestion) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
@@ -460,13 +465,14 @@ export function createPanel({
     opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
-  // while the banner, warning, threat, mate, or planned callout is shown the panel is a flex column and CSS `order` orders them cleanly.
+  // while the banner, warning, threat, mate, planned, or recap callout is shown the panel is a flex column and CSS `order` orders them cleanly.
   function applyLayout() {
     if (!els) return;
     const flex = useFlex();
     setStyleIfChanged(root, 'flexDirection', flex ? 'column' : '');
     if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
     setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
+    if (els.recap) setStyleIfChanged(els.recap, 'order', flex ? '1' : '');
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
     setStyleIfChanged(els.body, 'order', flex ? '3' : '');
@@ -762,6 +768,185 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  const RECAP_BADGES = {
+    blunder: { label: 'BLUNDER', bg: 'rgba(239,68,68,0.22)', color: '#fca5a5', border: 'rgba(239,68,68,0.45)' },
+    missed: { label: 'MISSED', bg: 'rgba(245,158,11,0.22)', color: '#fde68a', border: 'rgba(245,158,11,0.45)' },
+    best: { label: 'BEST', bg: 'rgba(34,197,94,0.22)', color: '#86efac', border: 'rgba(34,197,94,0.45)' },
+  };
+  const normalizeRecap = (recap) => {
+    if (!recap || typeof recap !== 'object') return null;
+    const accuracy = Number.isFinite(recap.accuracy) ? Math.max(0, Math.min(100, Math.round(recap.accuracy * 10) / 10)) : null;
+    const estimatedRating = Number.isFinite(recap.estimatedRating) ? Math.round(recap.estimatedRating) : null;
+    const moveCount = Number.isFinite(recap.moveCount) ? Math.max(0, Math.floor(recap.moveCount)) : 0;
+    const blunders = Number.isFinite(recap.blunders) ? Math.max(0, Math.floor(recap.blunders)) : 0;
+    const mistakes = Number.isFinite(recap.mistakes) ? Math.max(0, Math.floor(recap.mistakes)) : 0;
+    const moments = Array.isArray(recap.moments)
+      ? recap.moments
+          .filter((m) => m && typeof m === 'object' && typeof m.summary === 'string' && m.summary.trim())
+          .slice(0, 3)
+          .map((m) => ({
+            kind: m.kind === 'blunder' || m.kind === 'missed' || m.kind === 'best' ? m.kind : 'best',
+            title: typeof m.title === 'string' ? m.title.trim() : '',
+            moveLabel: typeof m.moveLabel === 'string' ? m.moveLabel.trim() : '',
+            summary: String(m.summary).trim(),
+          }))
+      : [];
+    if (accuracy == null && !moments.length) return null;
+    return { accuracy, estimatedRating, moveCount, blunders, mistakes, moments };
+  };
+  const recapSig = (r) => (
+    r
+      ? `${r.accuracy ?? ''}|${r.estimatedRating ?? ''}|${r.moveCount}|${r.blunders}|${r.mistakes}|${r.moments.map((m) => `${m.kind}:${m.title}:${m.moveLabel}:${m.summary}`).join(';')}`
+      : ''
+  );
+
+  function applyRecap() {
+    if (!els) return;
+    const has = !!recapSpec;
+    if (!els.recap) {
+      if (!has) { applyLayout(); return; }
+      els.recap = doc.createElement('div');
+      els.recap.setAttribute('data-chessmate-recap', '');
+      els.recap.setAttribute('role', 'region');
+      els.recap.setAttribute('aria-label', 'Post-game recap');
+      Object.assign(els.recap.style, {
+        display: 'none', flexDirection: 'column', gap: '5px',
+        margin: '6px 0 2px', padding: '7px 8px', borderRadius: '6px',
+        background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(129,182,76,0.45)',
+        borderLeft: '3px solid #81b64c', color: '#f4f4f4', fontSize: '11px', lineHeight: '1.35',
+        order: '1',
+      });
+      els.recapHead = doc.createElement('div');
+      Object.assign(els.recapHead.style, {
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px',
+      });
+      els.recapTitle = doc.createElement('span');
+      Object.assign(els.recapTitle.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        color: '#a9df75', whiteSpace: 'nowrap',
+      });
+      els.recapTitle.textContent = 'POST-GAME RECAP';
+      els.recapMeta = doc.createElement('div');
+      Object.assign(els.recapMeta.style, { display: 'flex', alignItems: 'center', gap: '5px', minWidth: '0' });
+      els.recapStats = doc.createElement('span');
+      els.recapStats.setAttribute('data-chessmate-recap-stats', '');
+      Object.assign(els.recapStats.style, {
+        display: 'none', fontSize: '10px', fontWeight: '700', padding: '1px 5px', borderRadius: '999px',
+        background: 'rgba(129,182,76,0.20)', color: '#dcfce7', border: '1px solid rgba(129,182,76,0.45)',
+        whiteSpace: 'nowrap',
+      });
+      els.recapDismiss = doc.createElement('button');
+      els.recapDismiss.setAttribute('type', 'button');
+      els.recapDismiss.setAttribute('data-chessmate-recap-dismiss', '');
+      els.recapDismiss.setAttribute('aria-label', 'Dismiss post-game recap');
+      els.recapDismiss.setAttribute('title', 'Dismiss');
+      Object.assign(els.recapDismiss.style, {
+        pointerEvents: 'auto', cursor: 'pointer', width: '18px', height: '18px', padding: '0',
+        lineHeight: '16px', textAlign: 'center', borderRadius: '4px', flexShrink: '0',
+        background: 'rgba(255,255,255,0.10)', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.18)',
+        fontSize: '13px', fontWeight: '700', userSelect: 'none',
+      });
+      els.recapDismiss.textContent = '×';
+      const dismissHandler = (e) => {
+        e?.preventDefault?.();
+        e?.stopPropagation?.();
+        setRecap(null);
+        try { onRecapDismiss(); } catch { /* ignore */ }
+      };
+      els.recapDismiss.addEventListener('click', dismissHandler);
+      els.recapMeta.append(els.recapStats, els.recapDismiss);
+      els.recapHead.append(els.recapTitle, els.recapMeta);
+
+      els.recapList = doc.createElement('div');
+      Object.assign(els.recapList.style, { display: 'flex', flexDirection: 'column', gap: '4px' });
+      els.recapRows = [];
+      for (let i = 0; i < 3; i++) {
+        const wrap = doc.createElement('div');
+        wrap.setAttribute('data-chessmate-recap-row', String(i));
+        Object.assign(wrap.style, { display: 'none', alignItems: 'baseline', gap: '5px', fontSize: '11px', lineHeight: '1.3' });
+        const badge = doc.createElement('span');
+        Object.assign(badge.style, {
+          fontSize: '9px', fontWeight: '800', letterSpacing: '0.03em', textTransform: 'uppercase',
+          padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+        });
+        const text = doc.createElement('span');
+        Object.assign(text.style, { minWidth: '0', color: '#f4f4f4', wordBreak: 'break-word' });
+        wrap.append(badge, text);
+        els.recapList.appendChild(wrap);
+        els.recapRows.push({ wrap, badge, text });
+      }
+      els.recapEmpty = doc.createElement('div');
+      Object.assign(els.recapEmpty.style, { display: 'none', fontSize: '11px', color: 'rgba(244,244,244,0.75)' });
+      els.recapList.appendChild(els.recapEmpty);
+      els.recap.append(els.recapHead, els.recapList);
+      root.appendChild(els.recap);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.recap, 'display', 'none');
+      setTextIfChanged(els.recapStats, '');
+      setStyleIfChanged(els.recapStats, 'display', 'none');
+      setStyleIfChanged(els.recapEmpty, 'display', 'none');
+      setTextIfChanged(els.recapEmpty, '');
+      for (const r of els.recapRows) {
+        setStyleIfChanged(r.wrap, 'display', 'none');
+        setTextIfChanged(r.badge, '');
+        setTextIfChanged(r.text, '');
+        setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
+      }
+      return;
+    }
+    const accTxt = recapSpec.accuracy != null ? `${Math.round(recapSpec.accuracy)}%` : '';
+    const ratTxt = recapSpec.estimatedRating != null ? `~${recapSpec.estimatedRating}` : '';
+    const statsTxt = [accTxt, ratTxt].filter(Boolean).join(' · ');
+    setTextIfChanged(els.recapStats, statsTxt);
+    setStyleIfChanged(els.recapStats, 'display', statsTxt ? 'inline-block' : 'none');
+    for (let i = 0; i < els.recapRows.length; i++) {
+      const r = els.recapRows[i];
+      const m = recapSpec.moments[i];
+      if (!m) {
+        setStyleIfChanged(r.wrap, 'display', 'none');
+        setTextIfChanged(r.badge, '');
+        setTextIfChanged(r.text, '');
+        setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
+        continue;
+      }
+      const st = RECAP_BADGES[m.kind] || RECAP_BADGES.best;
+      setTextIfChanged(r.badge, st.label);
+      setStyleIfChanged(r.badge, 'background', st.bg);
+      setStyleIfChanged(r.badge, 'color', st.color);
+      setStyleIfChanged(r.badge, 'border', `1px solid ${st.border}`);
+      setTextIfChanged(r.text, m.summary);
+      setStyleIfChanged(r.wrap, 'display', 'flex');
+      setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', m.kind);
+    }
+    if (recapSpec.moments.length === 0) {
+      setTextIfChanged(els.recapEmpty, 'Clean game — no major turning points.');
+      setStyleIfChanged(els.recapEmpty, 'display', 'block');
+    } else {
+      setStyleIfChanged(els.recapEmpty, 'display', 'none');
+      setTextIfChanged(els.recapEmpty, '');
+    }
+    setStyleIfChanged(els.recap, 'display', collapsed ? 'none' : 'flex');
+  }
+
+  function setRecap(recap) {
+    const next = normalizeRecap(recap);
+    const nextSig = recapSig(next);
+    const curSig = recapSig(recapSpec);
+    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && (!next ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    recapSpec = next;
+    if (recapSpec && !root) build();
+    if (!root) return;
+    if (recapSpec) show();
+    applyRecap();
+    applyCollapsed();
+    if (!recapSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
   function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
 
   function setOpeningVisible(visible) {
@@ -802,11 +987,15 @@ export function createPanel({
       ? 42
       : (BAR_BASE_HEIGHT + (openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0) + (hintLevels.length ? HINT_ROW_HEIGHT : 0));
     const sugHeight = EST_HEIGHT + (hintLevels.length ? HINT_ROW_HEIGHT : 0) - (openings.length && !openingVisible ? OPENING_ROW_HEIGHT : 0);
+    const recapHeight = recapSpec && !collapsed
+      ? RECAP_BASE_HEIGHT + Math.max(1, recapSpec.moments.length) * RECAP_ROW_HEIGHT
+      : 0;
     const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
       + (bannerSpec ? BANNER_EST_HEIGHT : 0)
       + (threatList.length ? THREAT_EST_HEIGHT : 0)
       + (mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
-      + (plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0);
+      + (plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
+      + recapHeight;
     const estHeight = (hasSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !hasSuggestion
@@ -870,11 +1059,13 @@ export function createPanel({
     setThreats,
     setPlannedThreats,
     setMateSequence,
+    setRecap,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
     getThreats: () => threatList.map((t) => ({ ...t })),
     getPlannedThreats: () => plannedList.map((t) => ({ ...t })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
+    getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
