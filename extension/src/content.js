@@ -4,7 +4,7 @@ import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import { maybeShowBanner, findBanner } from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
-import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
+import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
@@ -646,9 +646,9 @@ export function start(doc = document, opts = {}) {
     try { flow.clear(); } catch { /* ignore */ }
     try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.setMateSequence(null); panel.clear(); } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
-      try { panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
+      try { panel.setOpeningVisible(true); panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
-      try { panel.setBarVisible(false); } catch { /* ignore */ }
+      try { panel.setBarVisible(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
     }
     if (board) {
       try { removeArrow(board); } catch { /* ignore */ }
@@ -739,7 +739,10 @@ export function start(doc = document, opts = {}) {
         syncBanner(true);
         syncLive(true);
         controller.notify();
-        if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        if (lastState) {
+          tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+          panel.setOpeningVisible(isOpeningPhase(lastState.fen, lastState.moves?.length));
+        }
         syncThreats(lastState);
         syncPieceHint(lastState);
         syncMateSequence(lastState);

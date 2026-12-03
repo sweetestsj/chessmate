@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel } from '../src/panel.js';
+import { panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel, OPENING_ROW_HEIGHT } from '../src/panel.js';
 import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
 
@@ -659,4 +659,103 @@ test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT pl
     }, { hideLine: true });
   }
   assert.equal(spy.queue.length, 0, 'repeated setHintLevel & setMateSequence(hideLine) queue 0 DOM mutations');
+});
+
+test('panel: setOpeningVisible/isOpeningVisible, place() height adjustment, collapse interaction, and MO idempotency (issue #44)', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 400;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom.body.appendChild(board);
+
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    getMode: () => 'orthodox',
+    openings: [
+      { id: 'any', label: 'Any (Engine)', group: null },
+      { id: 'italian', label: 'Italian Game', group: 'White' },
+    ],
+    getOpening: () => 'italian',
+    hintLevels: [
+      { id: 'piece', label: 'Piece' },
+      { id: 'principle', label: 'Idea' },
+      { id: 'full', label: 'Arrow' },
+    ],
+    getHintLevel: () => 'full',
+  });
+
+  // Default is true
+  assert.equal(panel.isOpeningVisible(), true);
+
+  // Bar mode visible -> check openingRow display & place() bottom-corner top
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const openingRow = root.querySelector('[data-chessmate-opening-row]');
+  assert.equal(openingRow.style.display, 'flex');
+  const barTopVisible = parseFloat(root.style.top); // 400 - 158 - 16 = 226
+
+  // Hide opening row in bar mode -> display becomes none and place() shifts down by OPENING_ROW_HEIGHT (32px)
+  panel.setOpeningVisible(false);
+  assert.equal(panel.isOpeningVisible(), false);
+  assert.equal(openingRow.style.display, 'none');
+  const barTopHidden = parseFloat(root.style.top); // 400 - (158 - 32) - 16 = 258
+  assert.equal(barTopHidden - barTopVisible, OPENING_ROW_HEIGHT, 'bar mode place() subtracts OPENING_ROW_HEIGHT when opening hidden');
+
+  // Collapse & expand preserves openingVisible === false
+  panel.setCollapsed(true);
+  assert.equal(openingRow.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(openingRow.style.display, 'none');
+  assert.equal(panel.isOpeningVisible(), false);
+
+  // Suggestion mode -> place() also accounts for OPENING_ROW_HEIGHT
+  panel.result('e2e4', { san: 'e4', text: 'Control the center.', source: 'engine' });
+  assert.equal(openingRow.style.display, 'none');
+  const sugTopHidden = parseFloat(root.style.top); // 400 - (190 + 30 - 32) - 16 = 196
+  panel.setOpeningVisible(true);
+  assert.equal(panel.isOpeningVisible(), true);
+  assert.equal(openingRow.style.display, 'flex');
+  const sugTopVisible = parseFloat(root.style.top); // 400 - (190 + 30) - 16 = 164
+  assert.equal(sugTopHidden - sugTopVisible, OPENING_ROW_HEIGHT, 'suggestion mode place() adjusts by OPENING_ROW_HEIGHT');
+
+  // MutationObserver idempotency: repeated same-value calls queue 0 DOM mutations
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) panel.setOpeningVisible(true);
+  assert.equal(spy.queue.length, 0, 'repeated setOpeningVisible(true) queues 0 DOM mutations');
+
+  panel.setOpeningVisible(false);
+  spy.queue.length = 0;
+  for (let i = 0; i < 50; i++) panel.setOpeningVisible(false);
+  assert.equal(spy.queue.length, 0, 'repeated setOpeningVisible(false) queues 0 DOM mutations');
+
+  // Calling setOpeningVisible(false) before build() starts with openingRow hidden once built
+  const dom2 = createDom();
+  const b2 = dom2.makeBoard();
+  dom2.body.appendChild(b2);
+  const p2 = createPanel({
+    doc: dom2.doc,
+    getBoard: () => b2,
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+  });
+  p2.setOpeningVisible(false);
+  p2.setBarVisible(true, 'Ready');
+  assert.equal(findPanel(dom2.doc).querySelector('[data-chessmate-opening-row]').style.display, 'none');
+
+  // Empty openings array: setOpeningVisible(false) does not double-subtract OPENING_ROW_HEIGHT
+  const dom3 = createDom();
+  dom3.doc.defaultView.innerWidth = 500;
+  dom3.doc.defaultView.innerHeight = 400;
+  const b3 = dom3.makeBoard();
+  dom3.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom3.body.appendChild(b3);
+  const p3 = createPanel({ doc: dom3.doc, getBoard: () => b3 });
+  p3.result('e2e4', { san: 'e4', text: 'Push center.', source: 'engine' });
+  const emptyTopBefore = parseFloat(findPanel(dom3.doc).style.top);
+  p3.setOpeningVisible(false);
+  assert.equal(parseFloat(findPanel(dom3.doc).style.top), emptyTopBefore, 'empty openings does not alter EST_HEIGHT');
 });

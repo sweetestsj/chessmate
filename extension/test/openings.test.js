@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   OPENING_KEY, DEFAULT_OPENING, START_FEN, OPENINGS,
-  normalizeOpening, openingList, lookupOpeningMove, loadOpening, saveOpening,
+  normalizeOpening, openingList, lookupOpeningMove, isOpeningPhase, loadOpening, saveOpening,
 } from '../src/openings.js';
 import { applyMove, legalMoves, moveFacts, positionKey } from '../src/san.js';
 import { sanitize, MAX_WORDS, MAX_CHARS } from '../src/explainer.js';
@@ -595,6 +595,241 @@ test('content.js: color mismatch falls back to Vibe, stale in-flight LLM never o
     await settle(clock, 300);
     assert.ok(bodyOf(dom).textContent.includes('Source: Opening Book'));
     assert.doesNotMatch(bodyOf(dom).textContent, /STALE LLM TEXT/);
+    assert.equal(dom.runaway, false);
+
+    watcher.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+// ---- 5. Auto-hide phase detection & content.js lifecycle (issue #44) ----
+test('isOpeningPhase: pure phase detection across early opening, deep book, middlegame, <24 pieces, and bad FENs', () => {
+  // Null / garbage / empty FENs never throw and return false
+  for (const bad of [null, undefined, '', 0, 42, {}, [], 'garbage', '8/8/8/8/8/8/8/8 w - - 0 1']) {
+    assert.doesNotThrow(() => isOpeningPhase(bad));
+    assert.doesNotThrow(() => isOpeningPhase(bad, 0));
+    assert.equal(isOpeningPhase(bad), false, `bad FEN without movesCount: ${String(bad)}`);
+    assert.equal(isOpeningPhase(bad, 0), false, `bad FEN with movesCount=0: ${String(bad)}`);
+  }
+
+  // Starting position and all compiled book entries are in opening phase
+  assert.equal(isOpeningPhase(START_FEN, 0), true);
+  assert.equal(isOpeningPhase(START_FEN), true);
+  for (const [id, def] of Object.entries(OPENINGS)) {
+    if (id === 'any') continue;
+    for (const line of def.lines) {
+      let fen = START_FEN;
+      for (let ply = 0; ply < line.moves.length; ply++) {
+        assert.equal(isOpeningPhase(fen, ply), true, `${id} ply ${ply} should be opening phase`);
+        fen = applyMove(fen, line.moves[ply]);
+      }
+    }
+  }
+
+  // Early opening (moves 1-5, movesCount < 10) stays true even when out of book
+  const oddEarly = play(['e2e4', 'a7a6', 'd2d4', 'h7h6', 'g1f3', 'a6a5', 'b1c3', 'h6h5', 'f1c4']); // 9 plies, out of book
+  assert.equal(isOpeningPhase(oddEarly, 9), true, 'ply 9 (move 5 White) still in early opening');
+
+  // At ply 10 (movesCount >= 10) and out of book -> false
+  const pastFiveOutOfBook = play(['e2e4', 'a7a6', 'd2d4', 'h7h6', 'g1f3', 'a6a5', 'b1c3', 'h6h5', 'f1c4', 'c7c6']); // 10 plies
+  assert.equal(isOpeningPhase(pastFiveOutOfBook, 10), false, 'ply 10 out of book hides opening selector');
+  assert.equal(isOpeningPhase(pastFiveOutOfBook, 14), false, 'ply 14 out of book hides opening selector');
+
+  // Deep in-book line (Fried Liver at ply 10 before 6. Nxf7) stays visible even with movesCount >= 10 or fullmove > 6
+  const friedLiverMove6 = play(['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'f3g5', 'd7d5', 'e4d5', 'f6d5']);
+  assert.equal(isOpeningPhase(friedLiverMove6, 10), true, 'deep in-book Fried Liver at ply 10 stays visible');
+  assert.equal(isOpeningPhase(friedLiverMove6.replace(/ 0 1$/, ' 0 10')), true, 'in-book position stays visible even at fullmove 10');
+
+  // Once past the end of Fried Liver book (after 6. Nxf7, ply 11, out of book) -> false
+  const afterFriedLiverBook = applyMove(friedLiverMove6, 'g5f7');
+  assert.equal(isOpeningPhase(afterFriedLiverBook, 11), false, 'past end of Fried Liver book at ply 11 hides');
+
+  // When movesCount is omitted (or null/NaN/negative), falls back to FEN fullmove > 6
+  const fenMove6 = pastFiveOutOfBook.replace(/ 0 1$/, ' 0 6');
+  const fenMove7 = pastFiveOutOfBook.replace(/ 0 1$/, ' 0 7');
+  assert.equal(isOpeningPhase(fenMove6), true, 'fullmove 6 without movesCount stays visible');
+  assert.equal(isOpeningPhase(fenMove7), false, 'fullmove 7 without movesCount and out of book hides');
+  assert.equal(isOpeningPhase(fenMove7, null), false, 'null movesCount falls back to fullmove > 6');
+  assert.equal(isOpeningPhase(fenMove7, NaN), false, 'NaN movesCount falls back to fullmove > 6');
+  assert.equal(isOpeningPhase(fenMove7, -1), false, 'negative movesCount falls back to fullmove > 6');
+
+  // Fewer than 24 pieces (endgame / heavily simplified position) always returns false, even with movesCount=0 or fullmove=1
+  const endgameFen = '4k3/8/8/8/8/8/8/4K2R w K - 0 1';
+  assert.equal(isOpeningPhase(endgameFen), false, 'endgame with 3 pieces hides');
+  assert.equal(isOpeningPhase(endgameFen, 0), false, 'endgame with movesCount=0 hides');
+  // Boundary: 23 pieces -> false; 24 pieces early -> true; 24 pieces ply >= 10 out of book -> false
+  const exact23 = 'rnbqkbnr/ppp5/8/8/8/8/PPPP4/RNBQKBNR w KQkq - 0 1'; // 8+3 + 4+8 = 23
+  const exact24 = 'rnbqkbnr/pppp4/8/8/8/8/PPPP4/RNBQKBNR w KQkq - 0 1'; // 8+4 + 4+8 = 24
+  assert.equal(isOpeningPhase(exact23, 2), false, '23 pieces (< 24) returns false');
+  assert.equal(isOpeningPhase(exact24, 4), true, '24 pieces in early opening returns true');
+  assert.equal(isOpeningPhase(exact24, 10), false, '24 pieces past move 5 and out of book returns false');
+});
+
+test('content.js auto-hides Opening selector past opening phase and re-shows on game-over / lobby / new game (issue #44)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  const store = { [OPENING_KEY]: 'fried-liver', 'chessmate.settings': { useAi: false } };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: {
+      local: { get: async (k) => (typeof k === 'string' && k in store ? { [k]: store[k] } : {}), set: async (o) => Object.assign(store, o) },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('go')) {
+        say('info depth 10 multipv 1 score cp 35 pv e2e4 e7e5');
+        say('bestmove e2e4');
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  content.__resetEngine();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+
+  const openingRowOf = (d) => panelOf(d)?.querySelector?.('[data-chessmate-opening-row]') || null;
+  const capMove = (from, to) => {
+    if (dom.pieces[to]) dom.pieces[to].remove();
+    dom.movePiece(from, to);
+  };
+
+  try {
+    const loc = { pathname: '/play/online' };
+    const win = {
+      innerWidth: 1400, innerHeight: 900,
+      _ls: new Map(),
+      history: { pushState(_s, _t, u) { loc.pathname = u; }, replaceState(_s, _t, u) { loc.pathname = u; } },
+      addEventListener(t, f) { (this._ls.get(t) || this._ls.set(t, new Set()).get(t)).add(f); },
+      removeEventListener(t, f) { this._ls.get(t)?.delete(f); },
+    };
+    dom.doc.defaultView = win;
+
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    const lobby = el(dom, 'div', 'sidebar-play-component new-game-index-component');
+    lobby.append(el(dom, 'button', 'cc-button-primary', 'Start Game'));
+    dom.body.appendChild(lobby);
+
+    const watcher = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc, win, chromeApi: api, storage: api.storage.local,
+    });
+    await settle(clock, 500);
+
+    // 1. Pre-game lobby: Opening selector visible
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'pre-game lobby shows Opening selector');
+
+    // 2. Start live game -> play Fried Liver sequence up to ply 10 (deep in-book move 6: Nxf7)
+    lobby.remove();
+    const abortBtn = el(dom, 'button', 'abort-button', 'Abort');
+    dom.body.appendChild(abortBtn);
+    win.history.pushState({}, '', '/game/live/4401');
+    await tick();
+    await settle(clock, 600);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'move 0 shows Opening selector');
+
+    const friedLiverSteps = [
+      ['e2', 'e4', 'e4'],
+      ['e7', 'e5', 'e5'],
+      ['g1', 'f3', 'Nf3'],
+      ['b8', 'c6', 'Nc6'],
+      ['f1', 'c4', 'Bc4'],
+      ['g8', 'f6', 'Nf6'],
+      ['f3', 'g5', 'Ng5'],
+      ['d7', 'd5', 'd5'],
+      ['e4', 'd5', 'exd5'],
+    ];
+    for (const [f, t, san] of friedLiverSteps) {
+      capMove(f, t);
+      page.addMove(san);
+      await tick();
+      await settle(clock, 300);
+      assert.equal(openingRowOf(dom)?.style.display, 'flex', `early/in-book move ${san} keeps Opening selector visible`);
+    }
+
+    // Ply 10: 5...Nxd5 -> still in Fried Liver book for 6. Nxf7 -> MUST stay visible!
+    capMove('f6', 'd5');
+    page.addMove('Nxd5');
+    await tick();
+    await settle(clock, 800);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'deep in-book position at ply 10 keeps Opening selector visible');
+
+    // Ply 11: 6. Nxf7 (opponent's turn, past end of book) -> auto-hides immediately on opponent's turn!
+    capMove('g5', 'f7');
+    page.addMove('Nxf7');
+    await tick();
+    await settle(clock, 300);
+    assert.equal(openingRowOf(dom)?.style.display, 'none', 'hides immediately on opponent turn once past opening book');
+
+    // Ply 12: 6...Kxf7 (user's turn, out of book) -> stays hidden on user's turn!
+    capMove('e8', 'f7');
+    page.addMove('Kxf7');
+    await tick();
+    await settle(clock, 800);
+    assert.equal(openingRowOf(dom)?.style.display, 'none', 'stays hidden in middlegame on user turn');
+    assert.equal(dom.runaway, false, 'no MO feedback loop when opening row hides');
+
+    // 3. Game-over modal appears -> deactivates with keepBar=true -> re-shows Opening selector on Ready bar!
+    const gameOver = el(dom, 'div', 'game-over-modal-component', 'Checkmate');
+    dom.body.appendChild(gameOver);
+    await tick();
+    await settle(clock, 300);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'game-over modal re-shows Opening selector for next game');
+
+    // 4. Return to lobby, then start a fresh live game -> Opening selector visible
+    gameOver.remove();
+    abortBtn.remove();
+    dom.body.appendChild(lobby);
+    win.history.pushState({}, '', '/play/online');
+    await tick();
+    await settle(clock, 300);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'lobby re-shows Opening selector');
+
+    lobby.remove();
+    for (const c of [...page.ml.children]) c.remove();
+    for (const c of [...page.board.children]) c.remove();
+    const resetBoard = dom.makeBoard();
+    for (const c of [...resetBoard.children]) page.board.appendChild(c);
+    dom.body.appendChild(abortBtn);
+    win.history.pushState({}, '', '/game/live/4402');
+    await tick();
+    await settle(clock, 400);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'new live game at move 0 keeps Opening selector visible');
+
+    // 5. Endgame board (< 24 pieces) even at moves=[] on /analysis hides Opening selector, then reset to 32 pieces re-shows it
+    abortBtn.remove();
+    for (const sq of ['a7', 'b7', 'c7', 'd7', 'f7', 'g7', 'h7', 'a2', 'b2', 'c2']) {
+      if (dom.pieces[sq]) { dom.pieces[sq].remove(); delete dom.pieces[sq]; }
+    }
+    win.history.pushState({}, '', '/analysis');
+    await tick();
+    await settle(clock, 300);
+    assert.equal(openingRowOf(dom)?.style.display, 'none', 'endgame (< 24 pieces) hides Opening selector even with 0 moves');
+
+    // Restore 32 pieces (analysis board reset) -> re-shows Opening selector
+    for (const c of [...page.board.children]) c.remove();
+    const freshBoard = dom.makeBoard();
+    for (const c of [...freshBoard.children]) page.board.appendChild(c);
+    await tick();
+    await settle(clock, 300);
+    assert.equal(openingRowOf(dom)?.style.display, 'flex', 'analysis reset to full board re-shows Opening selector');
     assert.equal(dom.runaway, false);
 
     watcher.stop();

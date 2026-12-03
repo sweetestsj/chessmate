@@ -1162,6 +1162,11 @@ export const OPENINGS = Object.freeze(
   Object.fromEntries(RAW_OPENINGS.map((raw) => [raw.id, compileOpening(raw)])),
 );
 
+const ALL_BOOK_KEYS = new Set();
+for (const def of Object.values(OPENINGS)) {
+  for (const key of def.book.keys()) ALL_BOOK_KEYS.add(key);
+}
+
 export const normalizeOpening = (id) => (typeof id === 'string' && Object.hasOwn(OPENINGS, id) ? id : DEFAULT_OPENING);
 
 export const openingList = () => Object.values(OPENINGS).map(({ id, label, side, group, title }) => ({
@@ -1233,6 +1238,44 @@ export function lookupOpeningMove(openingId, fen, analysisLines = null) {
     },
     outOfBook: false,
   };
+}
+
+/**
+ * Whether the Opening selector is still relevant during an active game.
+ * Pure and never throws on null/bad FEN:
+ *  - Returns `false` on null/invalid FEN or fewer than 24 pieces on the board (endgame / simplified position).
+ *  - Returns `true` if ANY opening in `OPENINGS` has a book entry for `fen`'s normalized `positionKey`,
+ *    OR if `movesCount` is provided (`< 10`, moves 1–5), OR if `movesCount` is omitted and FEN `fullmove <= 6`.
+ *  - Returns `false` once past opening phase (`movesCount >= 10` or `fullmove > 6` with no matching book entry).
+ */
+export function isOpeningPhase(fen, movesCount) {
+  try {
+    const pos = parseFen(fen);
+    const key = positionKey(fen);
+    if (!pos || !key) return false;
+
+    let pieceCount = 0;
+    for (let r = 0; r < 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        if (pos.board[r][f]) pieceCount++;
+      }
+    }
+    if (pieceCount < 24) return false;
+
+    if (ALL_BOOK_KEYS.has(key)) return true;
+
+    if (typeof movesCount === 'number' && Number.isFinite(movesCount) && movesCount >= 0) {
+      return movesCount < 10;
+    }
+
+    const parts = fen.trim().split(/\s+/);
+    const fullmove = parts.length >= 6 && /^[1-9]\d*$/.test(parts[5]) ? Number(parts[5]) : null;
+    if (fullmove !== null && fullmove > 6) return false;
+
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---- persistence (chrome.storage.local, key chessmate.opening) ----

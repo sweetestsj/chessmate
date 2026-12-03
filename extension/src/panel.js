@@ -8,7 +8,7 @@ export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
 const BAR_BASE_HEIGHT = 96;  // compact bar height without opening/hint rows (backwards compatible)
-const OPENING_ROW_HEIGHT = 32;
+export const OPENING_ROW_HEIGHT = 32;
 const HINT_ROW_HEIGHT = 30;
 export const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row + hint row)
 const WARN_EST_HEIGHT = 56;
@@ -210,7 +210,7 @@ export function createPanel({
 } = {}) {
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, animKey = null;
-  let barVisible = false, barStatus = '';
+  let barVisible = false, barStatus = '', openingVisible = true;
   const sticky = () => !!(bannerSpec || warningText || threatList.length);
   const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
   const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
@@ -287,7 +287,7 @@ export function createPanel({
 
     // compact Opening selector row: outside the collapsible body (index 4)
     els.openingRow = add(root, 'div', {
-      display: openings.length ? 'flex' : 'none', alignItems: 'center', gap: '6px',
+      display: openings.length && openingVisible ? 'flex' : 'none', alignItems: 'center', gap: '6px',
       margin: '6px 0 0', pointerEvents: 'auto',
     });
     els.openingRow.setAttribute('data-chessmate-opening-row', '');
@@ -424,7 +424,7 @@ export function createPanel({
     setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion || bodyHidden ? 'none' : 'block');
     setStyleIfChanged(els.move, 'display', hasSuggestion ? 'flex' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
-    setStyleIfChanged(els.openingRow, 'display', openings.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     setStyleIfChanged(els.hintRow, 'display', hintLevels.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && plannedList.length > 0 ? 'flex' : 'none');
@@ -764,6 +764,15 @@ export function createPanel({
 
   function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
 
+  function setOpeningVisible(visible) {
+    const next = !!visible;
+    if (next === openingVisible) return;
+    openingVisible = next;
+    if (!root || !els) return;
+    applyCollapsed();
+    if (root.style.display !== 'none') place();
+  }
+
   function setBarVisible(visible, status = '') {
     const v = !!visible;
     const s = status ? String(status) : '';
@@ -791,8 +800,8 @@ export function createPanel({
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
     const baseBarHeight = collapsed
       ? 42
-      : (BAR_BASE_HEIGHT + (openings.length ? OPENING_ROW_HEIGHT : 0) + (hintLevels.length ? HINT_ROW_HEIGHT : 0));
-    const sugHeight = EST_HEIGHT + (hintLevels.length ? HINT_ROW_HEIGHT : 0);
+      : (BAR_BASE_HEIGHT + (openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0) + (hintLevels.length ? HINT_ROW_HEIGHT : 0));
+    const sugHeight = EST_HEIGHT + (hintLevels.length ? HINT_ROW_HEIGHT : 0) - (openings.length && !openingVisible ? OPENING_ROW_HEIGHT : 0);
     const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
       + (bannerSpec ? BANNER_EST_HEIGHT : 0)
       + (threatList.length ? THREAT_EST_HEIGHT : 0)
@@ -851,6 +860,8 @@ export function createPanel({
     },
     setMode(id) { applyMode(id); },
     setOpening(id) { applyOpening(id); },
+    setOpeningVisible,
+    isOpeningVisible: () => openingVisible,
     setHintLevel(id) { applyHintLevel(id); },
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setBarVisible,
