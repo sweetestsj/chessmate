@@ -1176,7 +1176,8 @@ export const openingList = () => Object.values(OPENINGS).map(({ id, label, side,
  * Look up a book move for `openingId` in `fen`.
  *  - Returns `null` for `'any'`, invalid FEN, side-to-move mismatch, out-of-book position, or illegal book move.
  *  - When Stockfish MultiPV `analysisLines` is supplied: if rank-1 is a forced mate (`mate > 0`), or the book move
- *    appears in `analysisLines` with `mate <= 0` or `> 150 cp` below rank-1, returns `{ outOfBook: true, reason: 'tactical-override' }`.
+ *    appears in `analysisLines` with `mate <= 0` or `> 150 cp` below rank-1, or `>= 5` scored lines omit the book
+ *    move and the tail line already has `mate <= 0` or drops `> 150 cp` below rank-1, returns `{ outOfBook: true, reason: 'tactical-override' }`.
  *  - Otherwise returns `{ uci, san, note, openingId, openingLabel, side, move: { from, to, promotion }, outOfBook: false }`.
  */
 export function lookupOpeningMove(openingId, fen, analysisLines = null) {
@@ -1210,6 +1211,14 @@ export function lookupOpeningMove(openingId, fen, analysisLines = null) {
         if (top.evalCp - bookLine.evalCp > 150) {
           return { outOfBook: true, reason: 'tactical-override' };
         }
+      }
+    } else if (rawTop && rawTop === top && scored.length >= 5) {
+      const tail = scored[scored.length - 1];
+      if (
+        (Number.isFinite(tail.mate) && tail.mate <= 0)
+        || (Number.isFinite(top.evalCp) && Number.isFinite(tail.evalCp) && top.evalCp - tail.evalCp > 150)
+      ) {
+        return { outOfBook: true, reason: 'tactical-override' };
       }
     }
   }

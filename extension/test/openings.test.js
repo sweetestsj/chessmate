@@ -179,21 +179,72 @@ test('lookupOpeningMove: Stockfish safety guard overrides forced mates, mate tra
   assert.equal(edgeLoss.uci, 'f1c4');
   assert.equal(edgeLoss.outOfBook, false);
 
-  // 5. Book move absent from MultiPV=5 (e.g. gambit) stays in book
+  // 5. Book move absent from < 5 MultiPV lines stays in book
   const gambitFen = play(['e2e4', 'e7e5']);
-  const kg = lookupOpeningMove('kings-gambit', gambitFen, [
-    { best: mv('g1f3'), evalCp: 30, mate: null, multipv: 1 },
+  const kgShort = lookupOpeningMove('kings-gambit', gambitFen, [
+    { best: mv('g1f3'), evalCp: 300, mate: null, multipv: 1 },
     { best: mv('f1c4'), evalCp: 20, mate: null, multipv: 2 },
   ]);
-  assert.equal(kg.uci, 'f2f4');
-  assert.equal(kg.outOfBook, false);
+  assert.equal(kgShort.uci, 'f2f4');
+  assert.equal(kgShort.outOfBook, false);
 
-  // 6. Non-finite rank-1 evalCp does not crash or false-trigger
+  // 6. Book move absent from 5 MultiPV lines when top.evalCp - tail.evalCp > 150 -> tactical-override
+  const absentBigLoss = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('f3e5'), evalCp: 350, mate: null, multipv: 1 },
+    { best: mv('d2d4'), evalCp: 40, mate: null, multipv: 2 },
+    { best: mv('f1b5'), evalCp: 30, mate: null, multipv: 3 },
+    { best: mv('b1c3'), evalCp: 20, mate: null, multipv: 4 },
+    { best: mv('d2d3'), evalCp: 10, mate: null, multipv: 5 }, // 350 - 10 = 340 > 150
+  ]);
+  assert.deepEqual(absentBigLoss, { outOfBook: true, reason: 'tactical-override' });
+
+  // 7. Book move absent from 5 MultiPV lines when tail.mate <= 0 -> tactical-override
+  const absentTailMate = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('d2d4'), evalCp: 20, mate: null, multipv: 1 },
+    { best: mv('b1c3'), evalCp: 10, mate: null, multipv: 2 },
+    { best: mv('d2d3'), evalCp: 0, mate: null, multipv: 3 },
+    { best: mv('a2a3'), evalCp: -50, mate: null, multipv: 4 },
+    { best: mv('h2h3'), evalCp: null, mate: -2, multipv: 5 },
+  ]);
+  assert.deepEqual(absentTailMate, { outOfBook: true, reason: 'tactical-override' });
+
+  // 8. Book move absent from 5 MultiPV lines when top.evalCp - tail.evalCp <= 150 stays in book (sound gambit/system)
+  const londonFen = play(['d2d4', 'd7d5']);
+  const londonAbsentSound = lookupOpeningMove('london', londonFen, [
+    { best: mv('c2c4'), evalCp: 35, mate: null, multipv: 1 },
+    { best: mv('g1f3'), evalCp: 25, mate: null, multipv: 2 },
+    { best: mv('e2e3'), evalCp: 15, mate: null, multipv: 3 },
+    { best: mv('b1c3'), evalCp: 5, mate: null, multipv: 4 },
+    { best: mv('c2c3'), evalCp: -10, mate: null, multipv: 5 }, // 35 - (-10) = 45 <= 150
+  ]);
+  assert.equal(londonAbsentSound.uci, 'c1f4');
+  assert.equal(londonAbsentSound.outOfBook, false);
+
+  const kgExactEdge = lookupOpeningMove('kings-gambit', gambitFen, [
+    { best: mv('g1f3'), evalCp: 40, mate: null, multipv: 1 },
+    { best: mv('f1c4'), evalCp: 20, mate: null, multipv: 2 },
+    { best: mv('b1c3'), evalCp: 10, mate: null, multipv: 3 },
+    { best: mv('d2d4'), evalCp: 0, mate: null, multipv: 4 },
+    { best: mv('a2a3'), evalCp: -110, mate: null, multipv: 5 }, // 40 - (-110) = 150 <= 150
+  ]);
+  assert.equal(kgExactEdge.uci, 'f2f4');
+  assert.equal(kgExactEdge.outOfBook, false);
+
+  // 9. Non-finite rank-1 evalCp does not crash or false-trigger (neither when present nor when absent)
   const nanTop = lookupOpeningMove('italian', italianNc6, [
     { best: mv('d2d4'), evalCp: NaN, mate: null, multipv: 1 },
     { best: mv('f1c4'), evalCp: -200, mate: null, multipv: 2 },
   ]);
   assert.equal(nanTop.uci, 'f1c4');
+  const nanTopAbsent = lookupOpeningMove('italian', italianNc6, [
+    { best: mv('f3e5'), evalCp: NaN, mate: null, multipv: 1 },
+    { best: mv('d2d4'), evalCp: 350, mate: null, multipv: 2 },
+    { best: mv('f1b5'), evalCp: 30, mate: null, multipv: 3 },
+    { best: mv('b1c3'), evalCp: 20, mate: null, multipv: 4 },
+    { best: mv('d2d3'), evalCp: 10, mate: null, multipv: 5 },
+    { best: mv('a2a3'), evalCp: 0, mate: null, multipv: 6 },
+  ]);
+  assert.equal(nanTopAbsent.uci, 'f1c4');
 });
 
 // ---- 3. Persistence ----
