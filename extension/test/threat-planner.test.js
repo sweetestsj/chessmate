@@ -107,15 +107,24 @@ test('detectPlantedThreats: knight jump planting fork (undefended & defended tar
   assert.deepEqual(f2[0].targets, ['d5', 'a8']);
   assertCrisp(f2, 'defended-fork');
 
-  // Pawn promotion c7c8q forks Qd7 and Ra8
-  const promoForkFen = 'r4k2/2Pq4/8/8/8/8/8/6K1 w - - 0 1';
-  const f3 = detectPlantedThreats(promoForkFen, 'c7c8q');
+  // Pawn promotion c7c8n forks Qd6 and Ra7, and c7c8q forks Rd7 and Bc5 (with promoted attacker safe from immediate capture)
+  const promoForkFen = '5k2/r1P5/3q4/8/8/8/8/6K1 w - - 0 1';
+  const f3 = detectPlantedThreats(promoForkFen, 'c7c8n');
   assert.equal(f3.length, 1);
   assert.equal(f3[0].kind, 'fork');
   assert.equal(f3[0].from, 'c8');
-  assert.equal(f3[0].to, 'd7');
-  assert.deepEqual(f3[0].targets, ['d7', 'a8']);
-  assertCrisp(f3, 'promo-fork');
+  assert.equal(f3[0].to, 'd6');
+  assert.deepEqual(f3[0].targets, ['d6', 'a7']);
+  assertCrisp(f3, 'promo-fork-knight');
+
+  const promoQueenForkFen = '8/2Pr4/5k2/8/2b5/8/8/6K1 w - - 0 1';
+  const f4 = detectPlantedThreats(promoQueenForkFen, 'c7c8q');
+  assert.equal(f4.length, 1);
+  assert.equal(f4[0].kind, 'fork');
+  assert.equal(f4[0].from, 'c8');
+  assert.equal(f4[0].to, 'd7');
+  assert.deepEqual(f4[0].targets, ['d7', 'c4']);
+  assertCrisp(f4, 'promo-fork-queen');
 });
 
 // ---- 3. Planted captures, discovered attacks, castling & removal of defender ----
@@ -142,8 +151,8 @@ test('detectPlantedThreats: knight targeting rook/queen, discovered bishop/rook 
   assert.equal(c2[0].text, 'Targets the queen on e7.');
   assertCrisp(c2, 'defQueen');
 
-  // Discovered rook attack: Na3 -> Nc2 unblocks Ra1 -> Ra7
-  const discRookFen = '6k1/r7/8/8/8/N7/8/R5K1 w - - 0 1';
+  // Discovered rook attack: Na3 -> Nc2 unblocks Ra1 -> Ba7 (and Na3 -> Nc4+ checks Ke5 so Ra1 -> Ra7 is not capturable)
+  const discRookFen = '6k1/b7/8/8/8/N7/8/R6K w - - 0 1';
   const c3 = detectPlantedThreats(discRookFen, 'a3c2');
   assert.equal(c3.length, 1);
   assert.equal(c3[0].kind, 'hanging');
@@ -152,8 +161,17 @@ test('detectPlantedThreats: knight targeting rook/queen, discovered bishop/rook 
   assert.equal(c3[0].san, 'Rxa7');
   assertCrisp(c3, 'discRook');
 
-  // Discovered bishop attack: d2 -> d4 unblocks Bc1 -> Qg5 (Kh1 stays off g-file)
-  const discBishopFen = '6k1/8/8/6q1/8/8/3P4/2B4K w - - 0 1';
+  const discRookCheckFen = '8/r7/8/4k3/8/N7/8/R5K1 w - - 0 1';
+  const c3b = detectPlantedThreats(discRookCheckFen, 'a3c4');
+  assert.equal(c3b.length, 1);
+  assert.equal(c3b[0].kind, 'hanging');
+  assert.equal(c3b[0].from, 'a1');
+  assert.equal(c3b[0].to, 'a7');
+  assert.equal(c3b[0].san, 'Rxa7+');
+  assertCrisp(c3b, 'discRookCheck');
+
+  // Discovered bishop attack: d2 -> d4 unblocks Bc1 -> Rg5 (Kh1 stays off g-file, Rg5 cannot capture Bc1)
+  const discBishopFen = '6k1/8/8/6r1/8/8/3P4/2B4K w - - 0 1';
   const c4 = detectPlantedThreats(discBishopFen, 'd2d4');
   assert.equal(c4.length, 1);
   assert.equal(c4[0].kind, 'hanging');
@@ -162,14 +180,14 @@ test('detectPlantedThreats: knight targeting rook/queen, discovered bishop/rook 
   assert.equal(c4[0].san, 'Bxg5');
   assertCrisp(c4, 'discBishop');
 
-  // Discovered fork: Bd4 already eyed Ra7; Pe5 -> Pe6 unblocks Bd4 -> Qg7 creating a fork (Kh1 stays off g-file)
-  const discForkFen = '6k1/r5q1/8/4P3/3B4/8/8/7K w - - 0 1';
+  // Discovered fork: Bd4 already eyed Ra7; Pe5 -> Pe6 unblocks Bd4 -> Rg7 creating a fork (neither rook captures Bd4)
+  const discForkFen = '6k1/r5r1/8/4P3/3B4/8/8/7K w - - 0 1';
   const c5 = detectPlantedThreats(discForkFen, 'e5e6');
   assert.equal(c5.length, 1);
   assert.equal(c5[0].kind, 'fork');
   assert.equal(c5[0].from, 'd4');
-  assert.equal(c5[0].to, 'g7');
-  assert.deepEqual(c5[0].targets, ['g7', 'a7']);
+  assert.equal(c5[0].to, 'a7');
+  assert.deepEqual(c5[0].targets, ['a7', 'g7']);
   assertCrisp(c5, 'discFork');
 
   // Castling O-O puts rook on f1 targeting undefended Nf7 (Ka8 does not defend f7)
@@ -247,8 +265,8 @@ test('detectPlantedThreats: suppresses pre-existing attacks, immediate mates, qu
   assert.equal(b2[0].from, 'c2');
   assert.deepEqual(b2[0].targets, ['d4', 'a1']);
 
-  // Tie-breaking with pv[2] and max capping (Ne5->c4 uncovers both Ra5->Rh5 and Re1->Re8)
-  const tieFen = '4r3/7k/8/R3N2r/8/8/8/4R1K1 w - - 0 1';
+  // Tie-breaking with pv[2] and max capping (Ne5->c4 uncovers both Ra5->Nh5 and Re1->Ne8)
+  const tieFen = '4n3/7k/8/R3N2n/8/8/8/4R1K1 w - - 0 1';
   const tDefault = detectPlantedThreats(tieFen, 'e5c4', { max: 2 });
   assert.equal(tDefault.length, 2);
   const tPvA5 = detectPlantedThreats(tieFen, 'e5c4', { max: 1, pv: ['e5c4', 'h7g7', 'a5h5'] });
@@ -286,11 +304,11 @@ test('detectPlantedThreats: suppresses pre-existing attacks, immediate mates, qu
 });
 
 test('regression (PR #41 QA): checking follow-up captures, pinned defenders, and oppAlreadyInCheck king/pin legality', () => {
-  // Repro 2a: Qd4 attacks hanging Rd6; Qxf6/Qxd6+ gives check and Pc5 covers d6 so Ke7 cannot legally recapture
-  const r2a = detectPlantedThreats('8/4k3/3r4/2P5/Q7/8/8/6K1 w - - 0 1', 'a4d4');
+  // Repro 2a: Qf4 attacks hanging Rd6; Qxd6+ gives check and Pc5 covers d6 so Ke7 cannot legally recapture (Rd6 cannot capture Qf4)
+  const r2a = detectPlantedThreats('8/4k3/3r4/2P5/Q7/8/8/6K1 w - - 0 1', 'a4f4');
   assert.equal(r2a.length, 1);
   assert.equal(r2a[0].kind, 'hanging');
-  assert.equal(r2a[0].from, 'd4');
+  assert.equal(r2a[0].from, 'f4');
   assert.equal(r2a[0].to, 'd6');
   assert.equal(r2a[0].san, 'Qxd6+');
   assertCrisp(r2a, 'repro-2a');
@@ -306,13 +324,13 @@ test('regression (PR #41 QA): checking follow-up captures, pinned defenders, and
   // Note: when Be6 sits between Bc4 and Rf7, Kxf7 IS legal so Rf7 is defended (not a false hanging flag)
   assert.deepEqual(detectPlantedThreats('4k3/5r2/4b3/8/2B5/8/8/3QR1K1 w - - 0 1', 'd1h5'), []);
 
-  // Repro 2c (oppAlreadyInCheck=true): Nf6+ checks Ke7 and uncovers Rd1->Rd8; Pc7 covers d8 so Ke7 cannot recapture
-  const r2c = detectPlantedThreats('3r4/2P1k3/8/3N4/8/8/8/3R2K1 w - - 0 1', 'd5f6');
+  // Repro 2c (oppAlreadyInCheck=true): Nf5+ checks Ke7 and uncovers Rd1->Rd8; Pc7 covers d8 so Ke7 cannot recapture
+  const r2c = detectPlantedThreats('3r4/2P1k3/8/8/3N4/8/8/3R2K1 w - - 0 1', 'd4f5');
   assert.equal(r2c.length, 1);
   assert.equal(r2c[0].kind, 'hanging');
   assert.equal(r2c[0].from, 'd1');
   assert.equal(r2c[0].to, 'd8');
-  assert.equal(r2c[0].san, 'Rxd8');
+  assert.equal(r2c[0].san, 'Rxd8+');
   assertCrisp(r2c, 'repro-2c');
   // Knight check + newly covered square variant (Nd4->e6+ checks Kc7, covers d8, and uncovers Rd1->Rd8)
   const r2cAlt = detectPlantedThreats('3r4/2k5/8/8/3N4/8/8/3R2K1 w - - 0 1', 'd4e6');
@@ -332,7 +350,97 @@ test('regression (PR #41 QA): checking follow-up captures, pinned defenders, and
   const r2d = detectPlantedThreats('4k3/5r2/4b3/5NN1/8/5Q2/8/4R1K1 w - - 0 1', 'f5g7');
   assert.ok(r2d.some((t) => t.kind === 'hanging' && t.from === 'f3' && t.to === 'f7'));
   // Conversely, oppAlreadyInCheck=true + REAL unpinned defender (Ra8 defends Rd8) is NOT falsely flagged hanging
-  assert.deepEqual(detectPlantedThreats('r2r4/2P1k3/8/3N4/8/8/8/3R2K1 w - - 0 1', 'd5f6'), []);
+  assert.deepEqual(detectPlantedThreats('r2r4/2P1k3/8/8/3N4/8/8/3R2K1 w - - 0 1', 'd4f5'), []);
+});
+
+test('regression (issue #45): suppresses threats from en-prise/recapturable attackers while preserving genuine defended/unstoppable threats', () => {
+  // 1. Exact screenshot repro after 10...Bb7, White plays 11. Bxc6:
+  //    Black immediately recaptures 11...Bxc6 or 11...dxc6 (or 11...Nxc6), so Bc6 -> Bb7 must NOT be flagged!
+  const screenshotFen = 'r2qk2r/pbppnp1p/1pn1p3/1B4BQ/4P3/2P2N2/PP3PP1/R3K2R w KQkq - 1 11';
+  assert.deepEqual(detectPlantedThreats(screenshotFen, 'b5c6'), []);
+  assert.deepEqual(detectPlantedThreats(screenshotFen, { from: 'b5', to: 'c6', promotion: null }), []);
+
+  // 2. Pawn, equal-value piece, or en passant recapturing move.to (even when move.to is defended) -> suppressed
+  //    a) Pawn recapturing defended knight on e5 (d6xe5 wins knight for pawn)
+  assert.deepEqual(detectPlantedThreats('6k1/5r2/3p4/8/3P4/5N2/8/6K1 w - - 0 1', 'f3e5'), []);
+  //    b) Equal-value target bishop recapturing defended bishop on c6 (1...Bxc6 2. bxc6)
+  assert.deepEqual(detectPlantedThreats('6k1/1b6/8/1P6/4B3/8/8/6K1 w - - 0 1', 'e4c6'), []);
+  //    c) Equal-value non-target piece recapturing defended bishop on c6 (1...Nxc6 2. bxc6)
+  assert.deepEqual(detectPlantedThreats('r5k1/4n3/8/1P6/4B3/8/8/6K1 w - - 0 1', 'e4c6'), []);
+  //    d) En passant capture of pawn attacking Nd5 (c2c4 attacked by d4 pawn -> dxc3 e.p.)
+  assert.deepEqual(detectPlantedThreats('6k1/8/8/3n4/3p4/8/2P5/6K1 w - - 0 1', 'c2c4'), []);
+
+  // 3. Undefended attacker capturable by opponent (incl. higher-value opponent piece, forks, discovered, promotion, mate stopped by capture) -> suppressed
+  //    a) Undefended Pc5 attacking Qd6 -> Black plays Qxc5 winning a free pawn
+  assert.deepEqual(detectPlantedThreats('6k1/8/3q4/8/2P5/8/8/6K1 w - - 0 1', 'c4c5'), []);
+  //    b) Undefended Nc7 forking Qd8 + Ra8 -> Black plays Qxc7 winning a free knight
+  assert.deepEqual(detectPlantedThreats('r2qk3/8/8/1N6/8/8/8/4K3 w - - 0 1', 'b5c7'), []);
+  //    c) En-prise promotion/discovered/check attackers are also suppressed
+  assert.deepEqual(detectPlantedThreats('r4k2/2Pq4/8/8/8/8/8/6K1 w - - 0 1', 'c7c8q'), []); // Rxc8 / Qxc8
+  assert.deepEqual(detectPlantedThreats('6k1/r7/8/8/8/N7/8/R5K1 w - - 0 1', 'a3c2'), []); // Rxa1+
+  assert.deepEqual(detectPlantedThreats('6k1/8/8/6q1/8/8/3P4/2B4K w - - 0 1', 'd2d4'), []); // Qxc1#
+  assert.deepEqual(detectPlantedThreats('6k1/r5q1/8/4P3/3B4/8/8/7K w - - 0 1', 'e5e6'), []); // Qxd4
+  assert.deepEqual(detectPlantedThreats('8/4k3/3r4/2P5/Q7/8/8/6K1 w - - 0 1', 'a4d4'), []); // Rxd4
+  //    d) Mate threats where capturing `from` profitably/neutrally prevents mate -> suppressed
+  assert.deepEqual(detectPlantedThreats('6k1/5ppp/8/q7/8/8/5PPP/5RK1 w - - 0 1', 'f1e1'), []); // undefended Re1 taken by Qxe1
+  assert.deepEqual(detectPlantedThreats('r1b1kbnr/pppp1ppp/2n5/4p1q1/2B1P1P1/8/PPPP1P1P/RNBQK1NR w KQkq - 0 3', 'd1h5'), []); // Qxh5 stops Qxf7#
+  const scholarsVsNf6 = detectPlantedThreats('r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 4 3', 'd1h5');
+  assert.equal(scholarsVsNf6.some((t) => t.kind === 'mate'), false, 'Nxh5 stops Qxf7# mate');
+  //    e) Overloaded high-value defender fails SEE (Pc5 defended only by Qd4 against Ba7 + Bb6) -> suppressed
+  assert.deepEqual(detectPlantedThreats('6k1/b7/1b1q4/8/2PQ4/8/8/6K1 w - - 0 1', 'c4c5'), []);
+  //    f) Black-to-move symmetry: 11...Bxc3 recapturable by b2xc3 or Bb2xc3 -> []
+  assert.deepEqual(detectPlantedThreats('r3k2r/pp3ppp/2p2n2/4p3/1b4bq/1PN1P3/PBPPNP1P/R2QK2R b KQkq - 1 11', 'b4c3'), []);
+
+  // 4. Genuine defended lower-value attacker & unstoppable threats -> STILL reported!
+  //    a) c5 pawn defended by b4, attacking undefended Qd6 (Qxc5 loses the queen to bxc5!)
+  const defPawnUndefQ = detectPlantedThreats('6k1/8/3q4/8/1PP5/8/8/6K1 w - - 0 1', 'c4c5');
+  assert.equal(defPawnUndefQ.length, 1);
+  assert.equal(defPawnUndefQ[0].kind, 'hanging');
+  assert.equal(defPawnUndefQ[0].from, 'c5');
+  assert.equal(defPawnUndefQ[0].to, 'd6');
+  assert.equal(defPawnUndefQ[0].san, 'cxd6');
+  assertCrisp(defPawnUndefQ, 'defended-c5-undef-Qd6');
+
+  //    b) c5 pawn defended by b4, attacking defended Qd6 -> still reported as 'capture'
+  const defPawnDefQ = detectPlantedThreats('6k1/4p3/3q4/8/1PP5/8/8/6K1 w - - 0 1', 'c4c5');
+  assert.equal(defPawnDefQ.length, 1);
+  assert.equal(defPawnDefQ[0].kind, 'capture');
+  assert.equal(defPawnDefQ[0].from, 'c5');
+  assert.equal(defPawnDefQ[0].to, 'd6');
+  assertCrisp(defPawnDefQ, 'defended-c5-def-Qd6');
+
+  //    c) Defended Bc5 (by b4) attacking Qd6 -> still reported (Qxc5 loses queen for bishop)
+  const defBishopQ = detectPlantedThreats('6k1/8/3q4/8/1P6/4B3/8/6K1 w - - 0 1', 'e3c5');
+  assert.equal(defBishopQ.length, 1);
+  assert.equal(defBishopQ[0].from, 'c5');
+  assert.equal(defBishopQ[0].to, 'd6');
+
+  //    d) Defended Re1 (by Qd1) threatening Re8# when Black only has Qxe1 (loses Q for R) -> mate still reported
+  const defRookMate = detectPlantedThreats('6k1/5ppp/8/q7/8/8/5PPP/3Q1RK1 w - - 0 1', 'f1e1');
+  assert.equal(defRookMate.length, 1);
+  assert.equal(defRookMate[0].kind, 'mate');
+  assert.equal(defRookMate[0].san, 'Re8#');
+
+  //    e) Mate threat where capturing `from` does NOT prevent mate: Re8 threatens Rxf8#, and 1...Rxe8 allows 2. Qxe8#
+  const unstoppableMate = detectPlantedThreats('5r1k/5ppp/8/8/Q7/8/8/4R2K w - - 0 1', 'e1e8');
+  assert.equal(unstoppableMate.length, 1);
+  assert.equal(unstoppableMate[0].kind, 'mate');
+  assert.equal(unstoppableMate[0].from, 'e8');
+  assert.equal(unstoppableMate[0].to, 'f8');
+  assert.equal(unstoppableMate[0].san, 'Rxf8#');
+
+  //    f) Pinned opponent piece cannot legally capture `from`: Re1 pins Ne7 to Ke8, so Bc6 attacking Ra8 is safe!
+  const pinnedCap = detectPlantedThreats('r3k3/4n3/8/1B6/8/8/8/4R1K1 w - - 0 1', 'b5c6');
+  assert.equal(pinnedCap.length, 1);
+  assert.equal(pinnedCap[0].kind, 'hanging');
+  assert.equal(pinnedCap[0].from, 'c6');
+  assert.equal(pinnedCap[0].to, 'a8');
+
+  // 5. Warm latency on complex middlegame screenshot position stays < 10 ms/call
+  detectPlantedThreats(screenshotFen, 'b5c6');
+  const t1 = performance.now();
+  for (let i = 0; i < 20; i++) detectPlantedThreats(screenshotFen, 'b5c6');
+  assert.ok((performance.now() - t1) / 20 < 10, 'complex middlegame en-prise filter < 10ms/call');
 });
 
 // ---- 5. Settings persistence & Options UI ----
