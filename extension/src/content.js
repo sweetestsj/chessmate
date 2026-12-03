@@ -1,5 +1,5 @@
 import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawPieceHint, clearPieceHint } from './overlay.js';
-import { createPanel, createPanelFlow, requestRationale } from './panel.js';
+import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import { maybeShowBanner, findBanner } from './fairplay.js';
@@ -9,6 +9,10 @@ import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveH
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import { createGameRecorder, buildRecap } from './recap.js';
+import {
+  FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode, loadFeedbackMode, saveFeedbackMode,
+  buildGamePositions, analyzeCompletedGame, buildEngineTakeaway,
+} from './feedback.js';
 import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
@@ -127,8 +131,18 @@ export function start(doc = document, opts = {}) {
   let bannerGen = 0;
   let activeEpoch = 0;
 
+  let feedbackMode = DEFAULT_FEEDBACK_MODE;
+  let feedbackModeReady = typeof storage?.get !== 'function';
+  let feedbackModeTouched = false;
+  let recordedMoves = [];
+  let recordedOrient = 'w';
+  let postGameEpoch = 0;
+  let postGameActive = false;
+
+  const isLiveAssistAllowed = () => !disabled && active && feedbackModeReady && !feedbackMode;
+
   const syncBanner = (isActive) => {
-    if (!isActive || disabled) {
+    if (!isActive || disabled || !feedbackModeReady || feedbackMode) {
       bannerGen++;
       const b = findBanner(doc);
       if (b) { try { b.remove(); } catch { /* ignore */ } }
@@ -139,7 +153,7 @@ export function start(doc = document, opts = {}) {
     bannerAttempted = true;
     const my = ++bannerGen;
     Promise.resolve(maybeShowBanner({ doc, storage })).then((b) => {
-      if (b && (disabled || !active || my !== bannerGen)) {
+      if (b && (!isLiveAssistAllowed() || my !== bannerGen)) {
         try { b.remove(); } catch { /* ignore */ }
       }
     }).catch(() => {});
@@ -173,7 +187,7 @@ export function start(doc = document, opts = {}) {
     if (o === currentOpening) return o;
     currentOpening = o;
     panel.setOpening(o);
-    suggestions?.redraw();
+    if (isLiveAssistAllowed()) suggestions?.redraw();
     return o;
   };
   const setHintLevel = (lvl, { redraw = true } = {}) => {
@@ -182,8 +196,19 @@ export function start(doc = document, opts = {}) {
     hintLevel = next;
     panel.setHintLevel(next);
     if (changed) refreshBlunderBanner();
-    if (redraw && changed && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+    if (redraw && changed && isLiveAssistAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
     return next;
+  };
+  const cancelPostGame = ({ clearUi = false } = {}) => {
+    postGameEpoch++;
+    const wasRunning = postGameActive;
+    postGameActive = false;
+    if (clearUi) {
+      try { panel.setRecap(null); } catch { /* ignore */ }
+    }
+    if (wasRunning) {
+      stopLoadedEngine(() => disabled || (!active && !postGameActive));
+    }
   };
   const recorder = createGameRecorder();
   const panel = createPanel({
@@ -206,17 +231,26 @@ export function start(doc = document, opts = {}) {
       const next = setHintLevel(id, { redraw: true });
       if (!wasReady && next === prev) {
         refreshBlunderBanner();
-        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+        if (isLiveAssistAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
       }
       saveHintLevel(id, storage);
     },
-    onRecapDismiss: () => { recorder.reset(); },
+    getFeedbackMode: () => feedbackMode,
+    onFeedbackModeChange: (enabled) => {
+      if (disabled) return;
+      feedbackModeTouched = true;
+      feedbackModeReady = true;
+      const next = normalizeFeedbackMode(enabled);
+      applyFeedbackSetting(next);
+      saveFeedbackMode(next, storage);
+    },
+    onRecapDismiss: () => { recorder.reset(); cancelPostGame({ clearUi: false }); },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
   });
   const flow = createPanelFlow({
     panel,
     instantExplain: explainMove,
-    shouldUseAi: () => useAi,
+    shouldUseAi: () => useAi && !feedbackMode && feedbackModeReady,
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
   });
 
@@ -224,7 +258,7 @@ export function start(doc = document, opts = {}) {
   let liveShown = null;
   const syncLive = (isActive = active) => {
     let live = false;
-    if (isActive && !disabled) {
+    if (isActive && !disabled && feedbackModeReady && !feedbackMode) {
       try { live = isLiveGameVsPerson(loc); } catch { /* unknown location: no warning */ }
     }
     if (live === liveShown) return;
@@ -247,7 +281,7 @@ export function start(doc = document, opts = {}) {
   };
   const refreshBlunderBanner = () => {
     if (disabled) return;
-    panel.setBanner(blunder && blunderReady && blunderOn && active ? formatBlunderBanner(blunder) : null);
+    panel.setBanner(blunder && blunderReady && blunderOn && isLiveAssistAllowed() ? formatBlunderBanner(blunder) : null);
   };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
@@ -294,7 +328,7 @@ export function start(doc = document, opts = {}) {
   const moveUciStr = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
 
   const syncPieceHint = (state = lastState) => {
-    if (disabled || !active || !hintLevelReady || hintLevel !== 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
+    if (!isLiveAssistAllowed() || !hintLevelReady || hintLevel !== 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
       clearPieceHintUi();
       return;
     }
@@ -313,7 +347,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncMateSequence = (state = lastState) => {
-    if (disabled || !active || !hintLevelReady || hintLevel === 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
+    if (!isLiveAssistAllowed() || !hintLevelReady || hintLevel === 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
       clearMateUi();
       return;
     }
@@ -348,7 +382,7 @@ export function start(doc = document, opts = {}) {
 
   const syncPlannedThreats = (state = lastState) => {
     const hasForcedMate = Number.isFinite(displayedSuggestion?.mate) && displayedSuggestion.mate > 0;
-    if (disabled || !active || !hintLevelReady || hintLevel !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
+    if (!isLiveAssistAllowed() || !hintLevelReady || hintLevel !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
       clearPlannedUi();
       return;
     }
@@ -371,7 +405,7 @@ export function start(doc = document, opts = {}) {
 
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
-      if (!board || disabled || !active || !hintLevelReady) return;
+      if (!board || !isLiveAssistAllowed() || !hintLevelReady) return;
       // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
       const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
         ? applyMode('orthodox', res, fen) : null;
@@ -495,7 +529,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncThreats = (state = lastState) => {
-    if (disabled || !active || !threatAlertsReady || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
+    if (!isLiveAssistAllowed() || !threatAlertsReady || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
       clearThreatUi();
       return;
     }
@@ -527,7 +561,7 @@ export function start(doc = document, opts = {}) {
     if (disabled) return;
     if (!hintLevelTouched && lvl) setHintLevel(lvl, { redraw: false });
     if (!wasReady || hintLevel !== prev) refreshBlunderBanner();
-    if (active && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
+    if (isLiveAssistAllowed() && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
       suggestions?.redraw();
       if (suggestions.hasResult) panel.setBarVisible(true, '');
     }
@@ -535,7 +569,7 @@ export function start(doc = document, opts = {}) {
     const wasReady = hintLevelReady;
     hintLevelReady = true;
     if (!disabled && !wasReady) refreshBlunderBanner();
-    if (!disabled && active && (!lastState || lastState.userTurn) && !wasReady) {
+    if (!disabled && isLiveAssistAllowed() && (!lastState || lastState.userTurn) && !wasReady) {
       suggestions?.redraw();
       if (suggestions.hasResult) panel.setBarVisible(true, '');
     }
@@ -554,7 +588,7 @@ export function start(doc = document, opts = {}) {
       const next = setHintLevel(normalizeHintLevel(ch[HINT_LEVEL_KEY].newValue), { redraw: true });
       if (!wasReady && next === prev) {
         refreshBlunderBanner();
-        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+        if (isLiveAssistAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
       }
     });
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); aiCache.clear(); });
@@ -563,27 +597,32 @@ export function start(doc = document, opts = {}) {
       threatAlertsReady = true;
       threatAlertsOn = normalizeThreatAlerts(ch[THREAT_ALERTS_KEY].newValue);
       if (!threatAlertsOn) clearThreatUi();
-      else if (active && lastState && lastState.userTurn) syncThreats(lastState);
+      else if (isLiveAssistAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
     });
     if (ch?.[THREAT_PLANNER_KEY]) safe(() => {
       plannerTouched = true;
       threatPlannerReady = true;
       threatPlannerOn = normalizeThreatPlanner(ch[THREAT_PLANNER_KEY].newValue);
       if (!threatPlannerOn) clearPlannedUi();
-      else if (active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+      else if (isLiveAssistAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    });
+    if (ch?.[FEEDBACK_MODE_KEY]) safe(() => {
+      feedbackModeTouched = true;
+      feedbackModeReady = true;
+      applyFeedbackSetting(normalizeFeedbackMode(ch[FEEDBACK_MODE_KEY].newValue));
     });
   }));
 
   const showVerdict = (v) => {
     if (disabled) return;
     const prev = blunder;
-    blunder = v && blunderReady && blunderOn && active ? v : null;
+    blunder = v && blunderReady && blunderOn && isLiveAssistAllowed() ? v : null;
     refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
       else clearBlunderMarks(board);
     }
-    if ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp')) suggestions.redraw(); // arrow emphasis on/off
+    if (isLiveAssistAllowed() && ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp'))) suggestions.redraw(); // arrow emphasis on/off
   };
 
   const clearBlunderUi = () => {
@@ -594,13 +633,13 @@ export function start(doc = document, opts = {}) {
   const tracker = createBlunderTracker({
     peek: (fen) => scheduler.peek(fen),
     request: (fen) => {
-      if (disabled || !active || !blunderReady || !blunderOn) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      if (!isLiveAssistAllowed() || !blunderReady || !blunderOn) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' });
     },
-    enabled: () => !disabled && active,
-    alertsEnabled: () => blunderReady && blunderOn,
+    enabled: () => isLiveAssistAllowed(),
+    alertsEnabled: () => isLiveAssistAllowed() && blunderReady && blunderOn,
     onVerdict: showVerdict,
-    onMoveJudged: (entry) => { if (!disabled && active) recorder.recordMove(entry); },
+    onMoveJudged: (entry) => { if (isLiveAssistAllowed()) recorder.recordMove(entry); },
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
 
@@ -615,20 +654,20 @@ export function start(doc = document, opts = {}) {
     if (disabled) return;
     if (!threatTouched && typeof v === 'boolean') threatAlertsOn = v;
     if (!threatAlertsOn) clearThreatUi();
-    else if (active && lastState && lastState.userTurn) syncThreats(lastState);
+    else if (isLiveAssistAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
   }).catch(() => {
     threatAlertsReady = true;
-    if (!disabled && threatAlertsOn && active && lastState && lastState.userTurn) syncThreats(lastState);
+    if (!disabled && threatAlertsOn && isLiveAssistAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
   });
   Promise.resolve(safe(() => loadThreatPlanner(storage))).then((v) => {
     threatPlannerReady = true;
     if (disabled) return;
     if (!plannerTouched && typeof v === 'boolean') threatPlannerOn = v;
     if (!threatPlannerOn) clearPlannedUi();
-    else if (active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    else if (isLiveAssistAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   }).catch(() => {
     threatPlannerReady = true;
-    if (!disabled && threatPlannerOn && active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    if (!disabled && threatPlannerOn && isLiveAssistAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
@@ -643,11 +682,11 @@ export function start(doc = document, opts = {}) {
   const controller = createTurnController({
     getState: () => (lastState = readState(board, doc)),
     analyze: (fen) => {
-      if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      if (!isLiveAssistAllowed()) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
     },
     onArrow: (best, res, fen) => {
-      if (board && !disabled && active) {
+      if (board && isLiveAssistAllowed()) {
         suggestions.setResult(res, fen);
         try { tracker.flushCached?.(); } catch { /* ignore */ }
       }
@@ -656,6 +695,172 @@ export function start(doc = document, opts = {}) {
     onError: (e) => { if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e); },
     setTimer, clearTimer, now,
   });
+
+  function clearLiveAssistForSelfPlay() {
+    displayedSuggestion = null;
+    syncBanner(false);
+    syncLive(false);
+    clearThreatUi();
+    clearPieceHintUi();
+    clearMateUi();
+    clearPlannedUi();
+    try { controller.reset(); } catch { /* ignore */ }
+    try { tracker.reset(); } catch { /* ignore */ }
+    try { scheduler.clear(); } catch { /* ignore */ }
+    try { flow.clear(); } catch { /* ignore */ }
+    try {
+      panel.setWarning(null);
+      panel.setBanner(null);
+      panel.setThreats([]);
+      panel.setPlannedThreats([]);
+      panel.setMateSequence(null);
+      panel.clear();
+    } catch { /* ignore */ }
+    if (board) {
+      try { removeArrow(board); } catch { /* ignore */ }
+      try { clearBlunderMarks(board); } catch { /* ignore */ }
+      try { clearThreats(board); } catch { /* ignore */ }
+      try { clearPlannedThreats(board); } catch { /* ignore */ }
+      try { clearMateSequence(board); } catch { /* ignore */ }
+      try { clearPieceHint(board); } catch { /* ignore */ }
+    }
+    if (!postGameActive) {
+      const myEpoch = ++activeEpoch;
+      stopLoadedEngine(() => disabled || (!postGameActive && (!active || !feedbackModeReady || feedbackMode) && activeEpoch === myEpoch));
+    }
+  }
+
+  function applyFeedbackSetting(next) {
+    const enabled = normalizeFeedbackMode(next);
+    const changed = enabled !== feedbackMode;
+    feedbackMode = enabled;
+    try { panel.setFeedbackMode(enabled); } catch { /* ignore */ }
+    if (disabled) return;
+    if (enabled) {
+      if (active && board) {
+        const cur = lastState || safe(() => readState(board, doc));
+        if (cur && Array.isArray(cur.moves)) {
+          recordedMoves = cur.moves.slice();
+          recordedOrient = orientation(cur.className || '');
+        }
+      }
+      clearLiveAssistForSelfPlay();
+      if (board) {
+        try {
+          panel.setBarVisible(true, active ? 'Self-play · Recording' : 'Self-play · Ready');
+          panel.reposition();
+        } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (active && board) {
+      cancelPostGame({ clearUi: false });
+      const cur = lastState || safe(() => readState(board, doc));
+      if (cur) lastState = cur;
+      syncBanner(true);
+      syncLive(true);
+      controller.notify();
+      if (lastState) {
+        tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        panel.setOpeningVisible(isOpeningPhase(lastState.fen, lastState.moves?.length));
+      }
+      syncThreats(lastState);
+      syncPieceHint(lastState);
+      syncMateSequence(lastState);
+      syncPlannedThreats(lastState);
+      const status = lastState && !lastState.userTurn
+        ? 'Waiting for opponent…'
+        : (suggestions.hasResult && hintLevelReady ? '' : 'Ready');
+      try { panel.setBarVisible(true, status); panel.reposition(); } catch { /* ignore */ }
+    } else if (changed && board) {
+      try {
+        panel.setOpeningVisible(true);
+        panel.setBarVisible(true, 'Ready');
+        panel.reposition();
+      } catch { /* ignore */ }
+    }
+  }
+
+  Promise.resolve(safe(() => loadFeedbackMode(storage))).then((v) => {
+    feedbackModeReady = true;
+    if (disabled) return;
+    if (!feedbackModeTouched) applyFeedbackSetting(v);
+  }).catch(() => {
+    feedbackModeReady = true;
+    if (!disabled && !feedbackModeTouched) applyFeedbackSetting(DEFAULT_FEEDBACK_MODE);
+  });
+
+  function runPostGameFeedback(moves, orient) {
+    const positions = buildGamePositions(moves, orient);
+    const userPlies = positions.filter((p) => p.mover === 'user').length;
+    if (userPlies < 2) {
+      cancelPostGame({ clearUi: true });
+      deactivate({ keepBar: !!board, keepRecap: false });
+      return;
+    }
+    const myPost = ++postGameEpoch;
+    postGameActive = true;
+    deactivate({ keepBar: !!board, keepRecap: true });
+    if (disabled || !board || myPost !== postGameEpoch) {
+      if (myPost === postGameEpoch) postGameActive = false;
+      return;
+    }
+    try {
+      panel.setRecap({ loading: true, title: 'POST-GAME FEEDBACK', progressText: 'Analyzing game…' });
+    } catch { /* ignore */ }
+
+    Promise.resolve().then(async () => {
+      try {
+        const recap = await analyzeCompletedGame(moves, orient, {
+          analyze: (fen, o) => {
+            if (disabled || !board || myPost !== postGameEpoch) {
+              return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
+            }
+            return analyzeWithTimeout(fen, o);
+          },
+          onProgress: ({ completed, total }) => {
+            if (disabled || !board || myPost !== postGameEpoch) return;
+            try {
+              panel.setRecap({
+                loading: true,
+                title: 'POST-GAME FEEDBACK',
+                progressText: total > 0 ? `Analyzing game… (${completed}/${total})` : 'Analyzing game…',
+              });
+            } catch { /* ignore */ }
+          },
+          isCancelled: () => disabled || !board || myPost !== postGameEpoch,
+        });
+        if (disabled || !board || myPost !== postGameEpoch) return;
+        if (!recap) {
+          panel.setRecap(null);
+          return;
+        }
+        const card = { ...recap, title: 'POST-GAME FEEDBACK' };
+        panel.setRecap(card);
+        if (useAi) {
+          const aiRes = await requestPostGameCoaching(recap, {
+            sendMessage: send,
+            fallback: buildEngineTakeaway,
+          });
+          if (disabled || !board || myPost !== postGameEpoch || !panel.getRecap?.()) return;
+          if (aiRes && aiRes.source === 'llm' && aiRes.text) {
+            panel.setRecap({ ...card, takeaway: aiRes.text, takeawaySource: 'llm' });
+          }
+        }
+      } catch {
+        if (!disabled && myPost === postGameEpoch) {
+          try { panel.setRecap(null); } catch { /* ignore */ }
+        }
+      } finally {
+        if (myPost === postGameEpoch) {
+          postGameActive = false;
+          if (disabled || !active) {
+            stopLoadedEngine(() => disabled || (!active && !postGameActive));
+          }
+        }
+      }
+    });
+  }
 
   function deactivate({ keepBar = false, keepRecap = false } = {}) {
     const myEpoch = ++activeEpoch;
@@ -683,7 +888,11 @@ export function start(doc = document, opts = {}) {
       panel.clear();
     } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
-      try { panel.setOpeningVisible(true); panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
+      try {
+        panel.setOpeningVisible(!feedbackMode);
+        panel.setBarVisible(true, feedbackMode ? 'Self-play · Ready' : 'Ready');
+        panel.reposition();
+      } catch { /* ignore */ }
     } else {
       try { panel.setBarVisible(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
     }
@@ -695,7 +904,7 @@ export function start(doc = document, opts = {}) {
       try { clearMateSequence(board); } catch { /* ignore */ }
       try { clearPieceHint(board); } catch { /* ignore */ }
     }
-    stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
+    stopLoadedEngine(() => disabled || (!active && !postGameActive && activeEpoch === myEpoch));
   }
 
   // Diagnostics helper exposed on window / defaultView (non-sensitive only).
@@ -725,6 +934,7 @@ export function start(doc = document, opts = {}) {
   const watchdog = createWatchdog({ ...(opts.watchdog || {}), onTrip: (why) => {
     disabled = true;
     console.warn('[ChessMate] disabled for this tab:', why);
+    try { cancelPostGame({ clearUi: true }); } catch { /* ignore */ }
     try { watcher && watcher.stop(); } catch { /* ignore */ } // stop() detaches: clears arrow, marks, panel flow
     try { deactivate({ keepBar: false }); } catch { /* ignore */ }
     try { panel.destroy(); } catch { /* ignore */ }
@@ -748,11 +958,14 @@ export function start(doc = document, opts = {}) {
       pieceHintActive = false;
       aiCache.clear();
       recorder.reset();
-      try { panel.setRecap(null); } catch { /* ignore */ }
+      recordedMoves = [];
+      recordedOrient = 'w';
+      cancelPostGame({ clearUi: true });
       tracker.reset();
       controller.reset();
     },
     detach: (b) => {
+      cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
       try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearPieceHint(b); } catch { /* ignore */ }
       board = null;
@@ -761,6 +974,7 @@ export function start(doc = document, opts = {}) {
       if (disabled) return;
       const ev = evaluateGameState(doc, loc, { board: null, win, now });
       logGameState(doc, ev);
+      cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
     },
     notify: () => {
@@ -771,6 +985,27 @@ export function start(doc = document, opts = {}) {
         logGameState(doc, ev);
         if (!ev.active) {
           const isGameOver = Array.isArray(ev.reasons) && ev.reasons.includes('neg:game-over');
+          if (feedbackMode) {
+            if (active && isGameOver && !disabled && board) {
+              const domState = safe(() => readState(board, doc));
+              const movesForReview = (domState?.moves?.length || 0) >= recordedMoves.length
+                ? (domState?.moves || []).slice()
+                : recordedMoves.slice();
+              const orientForReview = domState?.className ? orientation(domState.className) : recordedOrient;
+              runPostGameFeedback(movesForReview, orientForReview);
+              return;
+            }
+            if (!isGameOver) {
+              cancelPostGame({ clearUi: true });
+              recordedMoves = [];
+              recorder.reset();
+              deactivate({ keepBar: !!board, keepRecap: false });
+              return;
+            }
+            const keepRecap = !disabled && !!board && (postGameActive || !!panel.getRecap?.());
+            deactivate({ keepBar: !!board, keepRecap });
+            return;
+          }
           let nextRecap = null;
           let keepRecap = false;
           if (active && isGameOver && !disabled && board) {
@@ -787,11 +1022,23 @@ export function start(doc = document, opts = {}) {
           return;
         }
         if (!active) {
+          cancelPostGame({ clearUi: true });
           activeEpoch++;
           recorder.reset();
-          try { panel.setRecap(null); } catch { /* ignore */ }
+          recordedMoves = [];
         }
         active = true;
+        if (!feedbackModeReady || feedbackMode) {
+          lastState = safe(() => readState(board, doc)) || null;
+          if (lastState && Array.isArray(lastState.moves)) {
+            recordedMoves = lastState.moves.slice();
+            recordedOrient = orientation(lastState.className || '');
+          }
+          clearLiveAssistForSelfPlay();
+          panel.setBarVisible(true, feedbackMode ? 'Self-play · Recording' : 'Ready');
+          panel.reposition();
+          return;
+        }
         syncBanner(true);
         syncLive(true);
         controller.notify();

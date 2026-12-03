@@ -3,9 +3,12 @@
 
 import { moveFacts } from './san.js';
 import { MAX_CHARS, MAX_WORDS, IDEAS, sanitize, explainMove, getIdea, normEval, moveStr } from './explainer.js';
+import { buildEngineTakeaway } from './feedback.js';
 
 export { MAX_CHARS, MAX_WORDS, sanitize };
 export const fallbackText = explainMove;
+export const MAX_POSTGAME_WORDS = 40;
+export const MAX_POSTGAME_CHARS = 300;
 
 export const PROVIDERS = {
   openai: { label: 'OpenAI-compatible', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'gpt-6-luna' },
@@ -198,6 +201,152 @@ const STATUS_TEXT = { 400: 'bad request', 401: 'bad key', 403: 'key not allowed'
 
 class AiError extends Error { constructor(m, max) { super(m); this.max = max; } }
 
+function wordCount(s) {
+  return s && s.trim() ? s.trim().split(/\s+/).length : 0;
+}
+
+function sanitizePostGame(text, maxWords = MAX_POSTGAME_WORDS, maxChars = MAX_POSTGAME_CHARS) {
+  if (typeof text !== 'string') return '';
+  let t = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`#>~]+/g, '')
+    .replace(/^\s*(?:[-+•]|\d+[.)])\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return '';
+  t = t.replace(/^(?:takeaway|summary|coaching(?:\s+tip)?|feedback|advice|focus)\s*:\s+/i, '').trim();
+  if (!t) return '';
+
+  const parts = t.match(/[^.!?]+(?:[.!?]+|$)/g)?.map((s) => s.trim()).filter(Boolean) || [t];
+  let picked = parts[0] || '';
+  if (parts.length >= 2) {
+    const two = `${parts[0]} ${parts[1]}`.trim();
+    if (wordCount(two) <= maxWords && two.length <= maxChars) picked = two;
+  }
+  if (wordCount(picked) > maxWords || picked.length > maxChars) {
+    const words = picked.split(/\s+/);
+    let out = '';
+    for (const w of words.slice(0, maxWords)) {
+      if ((out + ' ' + w).trim().length > maxChars - 1) break;
+      out = (out + ' ' + w).trim();
+    }
+    picked = (out || picked.slice(0, maxChars - 1)).replace(/[,;:\s]+$/, '');
+    if (!/[.!?]$/.test(picked)) picked += '…';
+  }
+  return picked;
+}
+
+/**
+ * Compact prompt for post-game feedback. Sends ONLY Stockfish's numeric summary and top <=3 moments (never raw PGNs).
+ */
+export function buildPostGamePrompt(recap = {}) {
+  const r = recap && typeof recap === 'object' ? recap : {};
+  const accuracy = Number.isFinite(r.accuracy) ? `${Math.round(r.accuracy * 10) / 10}%` : 'unknown';
+  const est = Number.isFinite(r.estimatedRating) ? `~${Math.round(r.estimatedRating)}` : 'unknown';
+  const moveCount = Number.isFinite(r.moveCount) ? Math.max(0, Math.floor(r.moveCount)) : 0;
+  const blunders = Number.isFinite(r.blunders) ? Math.max(0, Math.floor(r.blunders)) : 0;
+  const mistakes = Number.isFinite(r.mistakes) ? Math.max(0, Math.floor(r.mistakes)) : 0;
+  const moments = Array.isArray(r.moments)
+    ? r.moments
+        .filter((m) => m && typeof m === 'object' && typeof m.summary === 'string' && m.summary.trim())
+        .slice(0, 3)
+        .map((m) => {
+          const title = typeof m.title === 'string' && m.title.trim() ? m.title.trim().slice(0, 40) : (m.kind || 'Moment');
+          const sum = m.summary.replace(/\s+/g, ' ').trim().slice(0, 160);
+          return `- ${title}: ${sum}`;
+        })
+    : [];
+
+  const system =
+    'You are a concise chess coach giving post-game feedback. ' +
+    'Write 1-2 concise, actionable coaching sentences (strictly <= ' + MAX_POSTGAME_WORDS + ' words total) grounded ONLY in the Stockfish summary below. ' +
+    'Focus on the highest-leverage practical habit or lesson for the player\'s next game. ' +
+    'Plain text only: no markdown, no bullet lists, no headings, no preamble, no invented stats or extra moves.';
+
+  const user =
+    `Stockfish summary:\n` +
+    `Accuracy: ${accuracy}\n` +
+    `Estimated performance rating: ${est}\n` +
+    `User moves analyzed: ${moveCount}\n` +
+    `Blunders: ${blunders}, Mistakes: ${mistakes}\n` +
+    (moments.length ? `Top moments:\n${moments.join('\n')}\n` : 'Top moments: Clean game with no major errors.\n') +
+    `In 1-2 concise actionable coaching sentences (<= ${MAX_POSTGAME_WORDS} words, plain text), what should the player focus on next game?`;
+
+  return { system, user };
+}
+
+async function callProviderPrompt(settings, promptFn, fetchImpl, sanitizeFn) {
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer;
+  try {
+    const prompt = typeof promptFn === 'function' ? promptFn() : promptFn;
+    const req = buildRequest(settings, prompt);
+    const init = { ...req.init, signal: ctl?.signal };
+    const timeout = new Promise((_, rej) => {
+      timer = setTimeout(() => { ctl?.abort(); rej(new AiError('timeout')); }, settings.timeoutMs || 8000);
+    });
+    const call = (async () => {
+      const res = await fetchImpl(req.endpoint, init);
+      if (!res.ok) {
+        let detail = '';
+        try { const j = await res.json(); detail = j?.error?.message || (typeof j?.error === 'string' ? j.error : ''); } catch { /* ignore */ }
+        const word = STATUS_TEXT[res.status] || '';
+        if (res.status === 404) {
+          const snip = safeReason(detail, settings.apiKey, 120);
+          throw new AiError(`HTTP 404 ${snip || word} - set Model in options`, 160);
+        }
+        throw new AiError(`HTTP ${res.status}${word ? ' ' + word : ''}${detail && !word ? ' ' + detail : ''}`);
+      }
+      let json;
+      try { json = await res.json(); } catch { throw new AiError('bad response'); }
+      const raw = extractText(req.provider, json);
+      if (!sanitizeFn(raw)) {
+        const why = json?.promptFeedback?.blockReason || json?.candidates?.[0]?.finishReason;
+        throw new AiError(`empty response${why ? ' (' + why + ')' : ''}`);
+      }
+      return raw;
+    })();
+    const text = sanitizeFn(await Promise.race([call, timeout]));
+    if (!text) return { ok: false, reason: 'empty response' };
+    return { ok: true, text };
+  } catch (e) {
+    return {
+      ok: false,
+      reason: e instanceof AiError ? safeReason(e.message, settings.apiKey, e.max || 80) : 'network error',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Optional hybrid post-game coaching takeaway. Falls back cleanly to buildEngineTakeaway(recap)
+ * when useAi is false, no key is configured, or on HTTP/network/timeout error. Never leaks API keys.
+ */
+export async function explainPostGame(recap, settings, fetchImpl = globalThis.fetch?.bind(globalThis)) {
+  const engineText = buildEngineTakeaway(recap);
+  let resolved = settings;
+  if (!resolved) {
+    try { resolved = await getSettings(); } catch { return { text: engineText, source: 'fallback', reason: 'settings unavailable' }; }
+  } else if (typeof resolved.get === 'function') {
+    try { resolved = await getSettings(resolved); } catch { return { text: engineText, source: 'fallback', reason: 'settings unavailable' }; }
+  } else if (typeof resolved === 'object') {
+    resolved = { ...DEFAULT_SETTINGS, ...resolved, useAi: Boolean(resolved.useAi) };
+  } else {
+    return { text: engineText, source: 'fallback', reason: 'settings unavailable' };
+  }
+
+  if (!resolved?.useAi) return { text: engineText, source: 'engine' };
+  if (!resolved.apiKey || !String(resolved.apiKey).trim()) return { text: engineText, source: 'fallback', reason: 'no key' };
+  if (!fetchImpl) return { text: engineText, source: 'fallback', reason: 'fetch unavailable' };
+
+  const res = await callProviderPrompt(resolved, () => buildPostGamePrompt(recap), fetchImpl, sanitizePostGame);
+  if (res.ok) return { text: res.text, source: 'llm' };
+  return { text: engineText, source: 'fallback', reason: res.reason };
+}
+
 /** createRationaleService({getSettings, fetchImpl}).explain({fen,best,pv,eval}) -> {text, source:'engine'|'llm'|'fallback', reason?} */
 export function createRationaleService({ getSettings: gs = getSettings, fetchImpl = globalThis.fetch?.bind(globalThis) } = {}) {
   async function explain(input) {
@@ -208,41 +357,16 @@ export function createRationaleService({ getSettings: gs = getSettings, fetchImp
     if (!settings?.useAi) return { text: explainMove(input), source: 'engine' };
     if (!settings.apiKey || !String(settings.apiKey).trim()) return fb('no key');
     if (!fetchImpl) return fb('fetch unavailable');
-    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let timer;
-    try {
-      const req = buildRequest(settings, buildPrompt(input));
-      const init = { ...req.init, signal: ctl?.signal };
-      const timeout = new Promise((_, rej) => { timer = setTimeout(() => { ctl?.abort(); rej(new AiError('timeout')); }, settings.timeoutMs || 8000); });
-      const call = (async () => {
-        const res = await fetchImpl(req.endpoint, init);
-        if (!res.ok) {
-          let detail = '';
-          try { const j = await res.json(); detail = j?.error?.message || (typeof j?.error === 'string' ? j.error : ''); } catch { /* ignore */ }
-          const word = STATUS_TEXT[res.status] || '';
-          if (res.status === 404) {
-            // The provider message says why (e.g. "model no longer available"); show a short, key-free snippet.
-            const snip = safeReason(detail, settings.apiKey, 120);
-            throw new AiError(`HTTP 404 ${snip || word} - set Model in options`, 160);
-          }
-          throw new AiError(`HTTP ${res.status}${word ? ' ' + word : ''}${detail && !word ? ' ' + detail : ''}`);
-        }
-        let json;
-        try { json = await res.json(); } catch { throw new AiError('bad response'); }
-        const raw = extractText(req.provider, json);
-        if (!sanitize(raw)) {
-          const why = json?.promptFeedback?.blockReason || json?.candidates?.[0]?.finishReason;
-          throw new AiError(`empty response${why ? ' (' + why + ')' : ''}`);
-        }
-        return raw;
-      })();
-      const text = sanitize(await Promise.race([call, timeout]));
-      if (!text) return fb('empty response');
-      return { text, source: 'llm' };
-    } catch (e) {
-      // never surface/log anything that could contain the key: only our own short messages, redacted
-      return fb(e instanceof AiError ? safeReason(e.message, settings.apiKey, e.max || 80) : 'network error');
-    } finally { clearTimeout(timer); }
+    const res = await callProviderPrompt(settings, () => buildPrompt(input), fetchImpl, sanitize);
+    if (res.ok) return { text: res.text, source: 'llm' };
+    return fb(res.reason);
   }
-  return { explain };
+
+  async function explainPostGameWithService(recap) {
+    let settings;
+    try { settings = await gs(); } catch { return { text: buildEngineTakeaway(recap), source: 'fallback', reason: 'settings unavailable' }; }
+    return explainPostGame(recap, settings, fetchImpl);
+  }
+
+  return { explain, explainPostGame: explainPostGameWithService };
 }
