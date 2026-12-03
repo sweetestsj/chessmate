@@ -72,10 +72,12 @@ export function createOverlay(boardEl, doc = boardEl.ownerDocument) {
 
 const ARROW_ATTR = 'data-chessmate-arrow';
 const MARKS_ATTR = 'data-chessmate-marks';
+const THREATS_ATTR = 'data-chessmate-threats';
 
 const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
 const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
 const dropChild = (svg, attr) => { const c = findChild(svg, attr); if (c && c.parentNode) c.parentNode.removeChild(c); };
+const hasAnyLayer = (svg) => !!(findChild(svg, ARROW_ATTR) || findChild(svg, MARKS_ATTR) || findChild(svg, THREATS_ATTR));
 
 function anim(doc, tag, attrs) {
   const a = doc.createElementNS(NS, tag);
@@ -116,12 +118,12 @@ export function updateArrow(boardEl, move, doc = boardEl.ownerDocument, opts = {
   return svg;
 }
 
-/** Remove the arrow; the overlay element goes too unless blunder marks are still showing. Safe to call repeatedly. */
+/** Remove the arrow; the overlay element goes too unless blunder marks or threats are still showing. Safe to call repeatedly. */
 export function removeArrow(boardEl) {
   const svg = boardEl && findOverlay(boardEl);
   if (!svg) return;
   dropChild(svg, ARROW_ATTR);
-  if (!findChild(svg, MARKS_ATTR) && svg.parentNode) svg.parentNode.removeChild(svg);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
 }
 
 // ---- blunder marks -------------------------------------------------------------------------------------------
@@ -181,7 +183,7 @@ export function clearBlunderMarks(boardEl, clearTimer = clearTimeout) {
   const svg = findOverlay(boardEl);
   if (!svg) return;
   dropChild(svg, MARKS_ATTR);
-  if (!findChild(svg, ARROW_ATTR) && svg.parentNode) svg.parentNode.removeChild(svg);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
 }
 
 /**
@@ -212,4 +214,126 @@ export function showBlunderMarks(boardEl, mark, doc = boardEl.ownerDocument, opt
   svg.appendChild(g);
   markTimers.set(boardEl, setTimer(() => { markTimers.delete(boardEl); clearBlunderMarks(boardEl, clearTimer); }, fadeMs));
   return svg;
+}
+
+// ---- opponent threat layer -----------------------------------------------------------------------------------
+
+/** Remove opponent threat arrows/rings. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearThreats(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, THREATS_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace opponent threat arrows & target rings on a dedicated <g data-chessmate-threats> layer.
+ * Distinct from the primary green move arrow: thinner, dashed crimson (#ef4444, dasharray 4 3, opacity ~0.78),
+ * plus a dashed crimson target ring on `to` (stronger pulsing ring for `mate` threats unless reduced-motion).
+ * Leaves primary move arrows and blunder marks untouched.
+ */
+export function drawThreats(boardEl, threats, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  if (!Array.isArray(threats) || !threats.length) {
+    clearThreats(boardEl);
+    return null;
+  }
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+
+  const items = [];
+  for (const t of threats) {
+    if (!t || typeof t.from !== 'string' || typeof t.to !== 'string') continue;
+    const geo = arrowGeometry(t.from, t.to, orient, { width: 1.5, headLength: 4.2, headWidth: 4.8, startInset: 2 });
+    const center = squareCenter(t.to, orient);
+    if (!geo || !center) continue;
+    items.push({ kind: t.kind || 'threat', geo, center });
+  }
+  if (!items.length) {
+    clearThreats(boardEl);
+    return null;
+  }
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, THREATS_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(THREATS_ATTR, '1');
+  g.setAttribute('pointer-events', 'none');
+  const hasMate = items.some((it) => it.kind === 'mate');
+  g.setAttribute('opacity', hasMate ? '0.86' : '0.78');
+
+  for (const it of items) {
+    const isMate = it.kind === 'mate';
+    const itemG = doc.createElementNS(NS, 'g');
+    itemG.setAttribute('data-chessmate-threat-kind', it.kind);
+
+    const line = doc.createElementNS(NS, 'line');
+    for (const [k, v] of Object.entries(it.geo.line)) line.setAttribute(k, String(v));
+    line.setAttribute('stroke', '#ef4444');
+    line.setAttribute('stroke-width', String(it.geo.strokeWidth));
+    line.setAttribute('stroke-dasharray', '4 3');
+    line.setAttribute('stroke-linecap', 'round');
+
+    const head = doc.createElementNS(NS, 'polygon');
+    head.setAttribute('points', it.geo.headPoints);
+    head.setAttribute('fill', '#ef4444');
+
+    const ring = doc.createElementNS(NS, 'circle');
+    ring.setAttribute('cx', String(f(it.center.x)));
+    ring.setAttribute('cy', String(f(it.center.y)));
+    ring.setAttribute('r', isMate ? '5.4' : '4.8');
+    ring.setAttribute('fill', 'none');
+    ring.setAttribute('stroke', '#ef4444');
+    ring.setAttribute('stroke-width', isMate ? '1.35' : '1.05');
+    ring.setAttribute('stroke-dasharray', '3 2');
+    if (isMate && !reduced) {
+      ring.appendChild(anim(doc, 'animate', { attributeName: 'r', values: '4.6;5.8;4.6', dur: '1.1s', repeatCount: 'indefinite' }));
+      ring.appendChild(anim(doc, 'animate', { attributeName: 'stroke-opacity', values: '0.95;0.45;0.95', dur: '1.1s', repeatCount: 'indefinite' }));
+    }
+
+    itemG.appendChild(line);
+    itemG.appendChild(head);
+    itemG.appendChild(ring);
+    g.appendChild(itemG);
+  }
+
+  svg.appendChild(g);
+  return svg;
+}
+
+/** Stateful overlay controller wrapping all three independent SVG layers (arrow, blunder marks, threats). */
+export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
+  return {
+    updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
+    removeArrow: () => removeArrow(boardEl),
+    showBlunderMarks: (mark, opts = {}) => showBlunderMarks(boardEl, mark, doc, opts),
+    clearBlunderMarks: (clearTimer) => clearBlunderMarks(boardEl, clearTimer),
+    drawThreats: (threats, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawThreats(boardEl, threats, doc, o);
+    },
+    clearThreats: () => clearThreats(boardEl),
+    clear: () => {
+      removeArrow(boardEl);
+      clearBlunderMarks(boardEl);
+      clearThreats(boardEl);
+    },
+  };
 }

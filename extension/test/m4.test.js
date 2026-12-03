@@ -79,15 +79,19 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   for (const f of war) if (f.startsWith('src/')) assert.ok(seen.has(f), `${f} unnecessary in WAR`);
   assert.ok(!war.has('src/background.js') && !war.has('src/options.js'));
   assert.ok(war.has('src/openings.js'), 'src/openings.js must be web accessible');
+  assert.ok(war.has('src/threats.js'), 'src/threats.js must be web accessible');
   assert.ok(war.has('vendor/stockfish/stockfish-lite-single.js') && war.has('vendor/stockfish/stockfish-lite-single.wasm'));
   assert.deepEqual(m.optional_host_permissions.sort(), ['http://127.0.0.1/*', 'http://localhost/*', 'https://*/*']);
   assert.equal(m.permissions.length, 1);
 });
 
-test('options.html & options.js expose useAi opt-in toggle and gemini-flash-lite-latest hint', () => {
+test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, and gemini-flash-lite-latest hint', () => {
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
   assert.match(html, /id="useAi"/);
+  assert.match(html, /id="threatAlerts"/);
+  assert.match(html, /Opponent threat alerts/);
   assert.match(html, /gemini-flash-lite-latest/);
   const js = readFileSync(new URL('../src/options.js', import.meta.url), 'utf8');
   assert.match(js, /useAi/);
+  assert.match(js, /threatAlerts/);
 });

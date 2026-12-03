@@ -1,0 +1,393 @@
+// Deterministic, 0ms opponent threat detector (issue #39). Pure logic (no DOM, no engine).
+import { parseFen, legalMoves, applyMove, sanOf } from './san.js';
+
+export const THREAT_ALERTS_KEY = 'chessmate.threatAlerts';
+export const DEFAULT_THREAT_ALERTS = true;
+
+const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+const DIRS = {
+  n: [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]],
+  b: [[1, 1], [1, -1], [-1, 1], [-1, -1]],
+  r: [[1, 0], [-1, 0], [0, 1], [0, -1]],
+};
+DIRS.q = DIRS.k = [...DIRS.b, ...DIRS.r];
+
+const sqName = (f, r) => 'abcdefgh'[f] + (r + 1);
+const sqXY = (s) => [s.charCodeAt(0) - 97, Number(s[1]) - 1];
+const colorOf = (p) => (p === p.toUpperCase() ? 'w' : 'b');
+
+const defaultStorage = () => globalThis.chrome?.storage?.local;
+
+export const normalizeThreatAlerts = (v) => (typeof v === 'boolean' ? v : DEFAULT_THREAT_ALERTS);
+
+export async function loadThreatAlerts(storage = defaultStorage()) {
+  try {
+    const v = storage ? (await storage.get(THREAT_ALERTS_KEY))?.[THREAT_ALERTS_KEY] : undefined;
+    return typeof v === 'boolean' ? v : DEFAULT_THREAT_ALERTS;
+  } catch {
+    return DEFAULT_THREAT_ALERTS;
+  }
+}
+
+export async function saveThreatAlerts(enabled, storage = defaultStorage()) {
+  const v = !!enabled;
+  if (!storage) return v;
+  try { await storage.set({ [THREAT_ALERTS_KEY]: v }); } catch { /* ignore */ }
+  return v;
+}
+
+function attacks(board, f, r, p) {
+  const t = p.toLowerCase();
+  const out = [];
+  if (t === 'p') {
+    const dr = colorOf(p) === 'w' ? 1 : -1;
+    for (const df of [-1, 1]) {
+      const x = f + df, y = r + dr;
+      if (x >= 0 && x < 8 && y >= 0 && y < 8) out.push([x, y]);
+    }
+    return out;
+  }
+  const slide = t === 'b' || t === 'r' || t === 'q';
+  for (const [df, dr] of DIRS[t]) {
+    let x = f + df, y = r + dr;
+    while (x >= 0 && x < 8 && y >= 0 && y < 8) {
+      out.push([x, y]);
+      if (!slide || board[y][x]) break;
+      x += df; y += dr;
+    }
+  }
+  return out;
+}
+
+function findKing(board, color) {
+  const want = color === 'w' ? 'K' : 'k';
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      if (board[r][f] === want) return [f, r];
+    }
+  }
+  return null;
+}
+
+function squareAttackers(board, tx, ty, byColor) {
+  const out = [];
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (!p || colorOf(p) !== byColor) continue;
+      if (attacks(board, f, r, p).some(([x, y]) => x === tx && y === ty)) {
+        out.push({ f, r, sq: sqName(f, r), type: p.toLowerCase(), piece: p });
+      }
+    }
+  }
+  return out;
+}
+
+function inCheck(board, color) {
+  const k = findKing(board, color);
+  if (!k) return false;
+  return squareAttackers(board, k[0], k[1], color === 'w' ? 'b' : 'w').length > 0;
+}
+
+function boardToPlacement(board) {
+  const rows = [];
+  for (let r = 7; r >= 0; r--) {
+    let s = '', empty = 0;
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (!p) empty++;
+      else {
+        if (empty) { s += empty; empty = 0; }
+        s += p;
+      }
+    }
+    rows.push(s + (empty || ''));
+  }
+  return rows.join('/');
+}
+
+function applyBoardMove(board, color, uci) {
+  const f1 = uci.charCodeAt(0) - 97;
+  const r1 = Number(uci[1]) - 1;
+  const f2 = uci.charCodeAt(2) - 97;
+  const r2 = Number(uci[3]) - 1;
+  const promo = uci[4] || null;
+  const p = board[r1]?.[f1];
+  if (!p) return null;
+  const b = board.map((row) => row.slice());
+  const t = p.toLowerCase();
+  if (t === 'p' && f1 !== f2 && !b[r2][f2]) b[r1][f2] = null;
+  b[r2][f2] = promo ? (color === 'w' ? promo.toUpperCase() : promo.toLowerCase()) : p;
+  b[r1][f1] = null;
+  if (t === 'k' && Math.abs(f2 - f1) === 2) {
+    const rf = f2 > f1 ? 7 : 0;
+    b[r2][f2 > f1 ? 5 : 3] = b[r2][rf];
+    b[r2][rf] = null;
+  }
+  return b;
+}
+
+function parseLastOppTo(lastOppMove) {
+  if (!lastOppMove) return null;
+  if (typeof lastOppMove === 'string') {
+    const m = /^[a-h][1-8]([a-h][1-8])[qrbn]?$/i.exec(lastOppMove.trim());
+    return m ? m[1].toLowerCase() : null;
+  }
+  if (typeof lastOppMove === 'object' && typeof lastOppMove.to === 'string') {
+    const m = /^([a-h][1-8])$/i.exec(lastOppMove.to.trim());
+    return m ? m[1].toLowerCase() : null;
+  }
+  return null;
+}
+
+/**
+ * Pure, 0ms, deterministic detector for immediate opponent threats on the side-to-move's turn.
+ * Returns an array of up to `max` threat objects sorted by urgency, or [] on safe/invalid positions.
+ */
+export function detectOpponentThreats(fen, opts = {}) {
+  try {
+    if (typeof fen !== 'string') return [];
+    const parts = fen.trim().split(/\s+/);
+    if (parts[1] && parts[1] !== 'w' && parts[1] !== 'b') return [];
+    const pos = parseFen(fen);
+    if (!pos) return [];
+
+    const { max = 2, lastOppMove } = opts && typeof opts === 'object' ? opts : {};
+    const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 2;
+    if (limit === 0) return [];
+
+    const { board, turn: user, castling } = pos;
+    const opp = user === 'w' ? 'b' : 'w';
+    const userKing = findKing(board, user);
+    const oppKing = findKing(board, opp);
+    if (!userKing || !oppKing) return [];
+
+    const lastTo = parseLastOppTo(lastOppMove);
+    const kingSq = sqName(userKing[0], userKing[1]);
+
+    // 1. Already in check: report check(s) directly and NEVER run null-move when already in check.
+    const checkers = squareAttackers(board, userKing[0], userKing[1], opp);
+    if (checkers.length > 0) {
+      checkers.sort((a, b) => {
+        const aLast = a.sq === lastTo ? 1 : 0;
+        const bLast = b.sq === lastTo ? 1 : 0;
+        if (bLast !== aLast) return bLast - aLast;
+        return VALUES[b.type] - VALUES[a.type] || a.sq.localeCompare(b.sq);
+      });
+      const out = [];
+      const seen = new Set();
+      for (const c of checkers) {
+        const key = `${c.sq}->${kingSq}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const piece = NAMES[c.type];
+        out.push({
+          kind: 'check',
+          from: c.sq,
+          to: kingSq,
+          piece,
+          text: `In check: your king is attacked by the ${piece} on ${c.sq}.`,
+        });
+        if (out.length >= limit) break;
+      }
+      return out;
+    }
+
+    // 2. Null-move setup: flip side-to-move to opponent and clear en passant target.
+    const flippedFen = `${boardToPlacement(board)} ${opp} ${castling || '-'} - 0 1`;
+    const oppMoves = legalMoves(flippedFen);
+    if (!oppMoves.length) return [];
+
+    // Deduplicate moves by (from, to) while keeping the best promotion ('q' first) for capture/mate checks.
+    const promoRank = { q: 4, r: 3, b: 2, n: 1, '': 0 };
+    const uniqueMovesByPair = new Map();
+    for (const uci of oppMoves) {
+      const pair = `${uci.slice(0, 2)}->${uci.slice(2, 4)}`;
+      const pr = promoRank[uci[4] || ''] ?? 0;
+      const prev = uniqueMovesByPair.get(pair);
+      if (!prev || pr > prev.pr) uniqueMovesByPair.set(pair, { uci, pr });
+    }
+
+    // 3. Mate-in-1 threats (check all legal moves so underpromotion mates like =N# aren't missed; only test replies on checks).
+    const mateByPair = new Map();
+    for (const uci of oppMoves) {
+      const afterBoard = applyBoardMove(board, opp, uci);
+      if (!afterBoard || !inCheck(afterBoard, user)) continue;
+      const nextFen = applyMove(flippedFen, uci);
+      if (!nextFen || legalMoves(nextFen).length > 0) continue;
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const pair = `${from}->${to}`;
+      const pr = promoRank[uci[4] || ''] ?? 0;
+      const prev = mateByPair.get(pair);
+      if (prev && prev.pr >= pr) continue;
+      const rawSan = sanOf(flippedFen, uci) || uci;
+      const san = rawSan.replace(/[+#]$/, '') + '#';
+      mateByPair.set(pair, {
+        pr,
+        threat: {
+          kind: 'mate',
+          from,
+          to,
+          san,
+          text: `Threat: mate on ${to} with ${san}.`,
+        },
+      });
+    }
+    const mateThreats = [...mateByPair.values()].map((x) => x.threat);
+    mateThreats.sort((a, b) => {
+      const aLast = a.from === lastTo ? 1 : 0;
+      const bLast = b.from === lastTo ? 1 : 0;
+      if (bLast !== aLast) return bLast - aLast;
+      return a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+    });
+
+    // Helper: memoized check of whether user has ANY legal recapture on `to` after opponent plays `uci`.
+    const defendedMemo = new Map();
+    const isDefended = (uci) => {
+      const pair = `${uci.slice(0, 2)}->${uci.slice(2, 4)}`;
+      if (defendedMemo.has(pair)) return defendedMemo.get(pair);
+      const to = uci.slice(2, 4);
+      const afterCap = applyMove(flippedFen, uci);
+      const defended = afterCap ? legalMoves(afterCap).some((reply) => reply.slice(2, 4) === to) : true;
+      defendedMemo.set(pair, defended);
+      return defended;
+    };
+
+    // Group opponent's legal captures against user's non-king pieces by attacker square `from`.
+    const captures = [];
+    const capturesByFrom = new Map();
+    for (const { uci } of uniqueMovesByPair.values()) {
+      const from = uci.slice(0, 2);
+      const to = uci.slice(2, 4);
+      const [fx, fy] = sqXY(from);
+      const [tx, ty] = sqXY(to);
+      const attackerCh = board[fy][fx];
+      const targetCh = board[ty][tx];
+      if (!attackerCh || !targetCh || colorOf(attackerCh) !== opp || colorOf(targetCh) !== user) continue;
+      const attackerType = attackerCh.toLowerCase();
+      const targetType = targetCh.toLowerCase();
+      if (targetType === 'k') continue;
+      const cap = { uci, from, to, attackerType, targetType, attackerVal: VALUES[attackerType], targetVal: VALUES[targetType] };
+      captures.push(cap);
+      if (!capturesByFrom.has(from)) capturesByFrom.set(from, []);
+      capturesByFrom.get(from).push(cap);
+    }
+
+    // 4. Active forks: opponent piece legally attacking >= 2 user pieces that are higher-value than attacker OR undefended.
+    const mateFroms = new Set(mateThreats.map((m) => m.from));
+    const mateTos = new Set(mateThreats.map((m) => m.to));
+    const forkThreats = [];
+    for (const [from, caps] of capturesByFrom.entries()) {
+      if (mateFroms.has(from) || caps.length < 2) continue;
+      const qualifying = [];
+      for (const c of caps) {
+        const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
+        const defended = isDefended(c.uci);
+        if (higherValue || !defended) {
+          qualifying.push({ ...c, defended });
+        }
+      }
+      if (qualifying.length < 2) continue;
+      qualifying.sort((a, b) => {
+        if (b.targetVal !== a.targetVal) return b.targetVal - a.targetVal;
+        if (a.defended !== b.defended) return a.defended ? 1 : -1;
+        return a.to.localeCompare(b.to);
+      });
+      const top = qualifying[0];
+      const second = qualifying[1];
+      const attackerName = NAMES[top.attackerType];
+      const p1 = NAMES[top.targetType];
+      const p2 = NAMES[second.targetType];
+      forkThreats.push({
+        kind: 'fork',
+        from,
+        to: top.to,
+        targets: qualifying.map((q) => q.to),
+        attacker: attackerName,
+        _score: top.targetVal + second.targetVal,
+        _topVal: top.targetVal,
+        _attackerVal: top.attackerVal,
+        text: `Threat: ${attackerName} on ${from} forks your ${p1} and ${p2}.`,
+      });
+    }
+    forkThreats.sort((a, b) => {
+      const aLast = a.from === lastTo ? 1 : 0;
+      const bLast = b.from === lastTo ? 1 : 0;
+      if (bLast !== aLast) return bLast - aLast;
+      if (b._score !== a._score) return b._score - a._score;
+      if (a._attackerVal !== b._attackerVal) return a._attackerVal - b._attackerVal;
+      return a.from.localeCompare(b.from);
+    });
+
+    // 5. Hanging pieces / winning captures (exclude equal/losing trades against defended pieces & squares already threatened by mate).
+    const captureThreats = [];
+    for (const c of captures) {
+      if (mateTos.has(c.to)) continue;
+      const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
+      const defended = isDefended(c.uci);
+      if (defended && !higherValue) continue;
+      const attackerName = NAMES[c.attackerType];
+      const targetName = NAMES[c.targetType];
+      const san = sanOf(flippedFen, c.uci) || c.uci;
+      captureThreats.push({
+        kind: defended ? 'capture' : 'hanging',
+        from: c.from,
+        to: c.to,
+        san,
+        attacker: attackerName,
+        target: targetName,
+        defended,
+        _targetVal: c.targetVal,
+        _attackerVal: c.attackerVal,
+        text: defended
+          ? `Threat: ${attackerName} on ${c.from} threatens your ${targetName} on ${c.to}.`
+          : `Threat: ${attackerName} on ${c.from} attacks your undefended ${targetName} on ${c.to}.`,
+      });
+    }
+    captureThreats.sort((a, b) => {
+      if (b._targetVal !== a._targetVal) return b._targetVal - a._targetVal;
+      const aLast = a.from === lastTo ? 1 : 0;
+      const bLast = b.from === lastTo ? 1 : 0;
+      if (bLast !== aLast) return bLast - aLast;
+      if (a.defended !== b.defended) return a.defended ? 1 : -1;
+      if (a._attackerVal !== b._attackerVal) return a._attackerVal - b._attackerVal;
+      return a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+    });
+
+    // 6. Merge in priority order (mate > fork > hanging/capture), deduplicating by (from, to) & fork-covered pairs.
+    const out = [];
+    const seenPairs = new Set();
+    const pushIfNew = (item) => {
+      const pair = `${item.from}->${item.to}`;
+      if (seenPairs.has(pair)) return;
+      seenPairs.add(pair);
+      if (item.kind === 'fork' && Array.isArray(item.targets)) {
+        for (const t of item.targets) seenPairs.add(`${item.from}->${t}`);
+      }
+      const clean = { ...item };
+      delete clean._score;
+      delete clean._topVal;
+      delete clean._attackerVal;
+      delete clean._targetVal;
+      out.push(clean);
+    };
+
+    for (const m of mateThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(m);
+    }
+    for (const f of forkThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(f);
+    }
+    for (const c of captureThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(c);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}

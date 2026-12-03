@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -7,11 +7,12 @@ import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, creat
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats } from './threats.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { positionKey } from './san.js';
+import { parseFen, positionKey } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -84,6 +85,26 @@ export function __resetEngine(p = null) {
 /** Exported diagnostics helper for testing / inspection. */
 export function getDiagnostics(doc = document, loc = globalThis.location, opts = {}) {
   return formatDiagnostics(doc, loc, opts);
+}
+
+function inferLastOppTo(fen, moves) {
+  if (!fen || !Array.isArray(moves) || !moves.length) return null;
+  const pos = parseFen(fen);
+  if (!pos) return null;
+  const opp = pos.turn === 'w' ? 'b' : 'w';
+  const raw = String(moves[moves.length - 1] || '').replace(/[+#!?]+$/, '').trim();
+  if (!raw) return null;
+  let to = null;
+  if (/^(?:O-O-O|0-0-0)$/.test(raw)) to = opp === 'w' ? 'c1' : 'c8';
+  else if (/^(?:O-O|0-0)$/.test(raw)) to = opp === 'w' ? 'g1' : 'g8';
+  else {
+    const m = /([a-h][1-8])(?:=[QRBN])?(?:e\.p\.)?$/i.exec(raw);
+    if (m) to = m[1].toLowerCase();
+  }
+  if (!to) return null;
+  const p = pos.board[Number(to[1]) - 1]?.[to.charCodeAt(0) - 97];
+  if (!p || (p === p.toUpperCase() ? 'w' : 'b') !== opp) return null;
+  return { to };
 }
 
 export function start(doc = document, opts = {}) {
@@ -165,6 +186,11 @@ export function start(doc = document, opts = {}) {
   // One cached MultiPV analysis per position; switching mode or opening re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
+  let threatAlertsOn = DEFAULT_THREAT_ALERTS;
+  let threatTouched = false;
+  let lastThreatSig = null;
+  let threatsActive = false;
+
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
       if (!board || disabled || !active) return;
@@ -191,6 +217,37 @@ export function start(doc = document, opts = {}) {
     onMode: (m) => panel.setMode(m),
   });
 
+  let lastState = null;
+  const clearThreatUi = () => {
+    lastThreatSig = null;
+    if (!threatsActive) return;
+    threatsActive = false;
+    try { panel.setThreats([]); } catch { /* ignore */ }
+    if (board) { try { clearThreats(board); } catch { /* ignore */ } }
+  };
+
+  const syncThreats = (state = lastState) => {
+    if (disabled || !active || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
+      clearThreatUi();
+      return;
+    }
+    const flipped = orientation(state.className || '') === 'b';
+    const lastOppMove = inferLastOppTo(state.fen, state.moves);
+    const sig = `${state.fen}|${flipped ? 'b' : 'w'}|${lastOppMove?.to || ''}`;
+    if (sig === lastThreatSig) return;
+    lastThreatSig = sig;
+    const threats = detectOpponentThreats(state.fen, { max: 2, lastOppMove });
+    if (threats.length) {
+      threatsActive = true;
+      panel.setThreats(threats);
+      drawThreats(board, threats, doc, { flipped });
+    } else {
+      threatsActive = false;
+      panel.setThreats([]);
+      clearThreats(board);
+    }
+  };
+
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
@@ -202,6 +259,12 @@ export function start(doc = document, opts = {}) {
     if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
     if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); });
+    if (ch?.[THREAT_ALERTS_KEY]) safe(() => {
+      threatTouched = true;
+      threatAlertsOn = normalizeThreatAlerts(ch[THREAT_ALERTS_KEY].newValue);
+      if (!threatAlertsOn) clearThreatUi();
+      else if (active && lastState && lastState.userTurn) syncThreats(lastState);
+    });
   }));
 
   const showVerdict = (v) => {
@@ -228,11 +291,16 @@ export function start(doc = document, opts = {}) {
   });
 
   Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => { if (typeof v === 'boolean') { blunderOn = v; if (!v) tracker.reset(); } }).catch(() => {});
+  Promise.resolve(safe(() => loadThreatAlerts(storage))).then((v) => {
+    if (disabled || threatTouched || typeof v !== 'boolean') return;
+    threatAlertsOn = v;
+    if (!threatAlertsOn) clearThreatUi();
+    else if (active && lastState && lastState.userTurn) syncThreats(lastState);
+  }).catch(() => {});
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
   }));
 
-  let lastState = null;
   const controller = createTurnController({
     getState: () => (lastState = readState(board, doc)),
     analyze: (fen) => {
@@ -251,11 +319,12 @@ export function start(doc = document, opts = {}) {
     lastState = null;
     syncBanner(false);
     syncLive(false);
+    clearThreatUi();
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
-    try { panel.setWarning(null); panel.setBanner(null); panel.clear(); } catch { /* ignore */ }
+    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.clear(); } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try { panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
@@ -264,6 +333,7 @@ export function start(doc = document, opts = {}) {
     if (board) {
       try { removeArrow(board); } catch { /* ignore */ }
       try { clearBlunderMarks(board); } catch { /* ignore */ }
+      try { clearThreats(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
   }
@@ -305,10 +375,10 @@ export function start(doc = document, opts = {}) {
     doc, delay: notifyDelay, setTimer, clearTimer, win,
     getPath: () => safePathname(loc),
     onError: (e) => console.debug('[ChessMate] tick', e),
-    attach: (b) => { board = b; tracker.reset(); controller.reset(); },
+    attach: (b) => { board = b; lastThreatSig = null; threatsActive = false; tracker.reset(); controller.reset(); },
     detach: (b) => {
       deactivate({ keepBar: false });
-      try { clearBlunderMarks(b); removeArrow(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -333,6 +403,7 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        syncThreats(lastState);
         const status = lastState && !lastState.userTurn ? 'Waiting for opponent…' : (suggestions.hasResult ? '' : 'Ready');
         panel.setBarVisible(true, status);
         panel.reposition();

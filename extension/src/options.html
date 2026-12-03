@@ -19,5 +19,6 @@ label{display:block;margin:.8em 0}input,select{width:100%;padding:4px;box-sizing
 <label>Model (optional; blank = provider default, Gemini: gemini-flash-lite-latest. If you get "model no longer available", type e.g. gemini-3.8-flash) <input id="model"><span class="err" id="err-model"></span></label>
 <label>API key <input id="apiKey" type="password" autocomplete="off"><span class="err" id="err-apiKey"></span></label>
 <label><input id="blunderAlerts" type="checkbox" style="width:auto"> Blunder alerts: flag your blunders (red <b>??</b>) and your opponent's blunders (green <b>!</b>) on the board and in the panel. Uses a little extra engine time. Applies immediately.</label>
+<label><input id="threatAlerts" type="checkbox" style="width:auto"> Opponent threat alerts: highlight mate-in-1 threats, forks, and hanging or attacked pieces with dashed red arrows and a panel callout. Instant (zero engine time). Applies immediately.</label>
 <button id="save">Save</button> <span id="status" role="status"></span>
 <script type="module" src="options.js"></script></body></html>
