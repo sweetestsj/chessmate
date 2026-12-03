@@ -2,6 +2,7 @@ import { getSettings, saveSettings } from './rationale.js';
 import { validateSettings, permissionOrigin } from './settings-ui.js';
 import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
 import { loadThreatAlerts, saveThreatAlerts, loadThreatPlanner, saveThreatPlanner } from './threats.js';
+import { loadFeedbackMode, saveFeedbackMode } from './feedback.js';
 import { FAIRPLAY_TITLE, FAIRPLAY_TEXT, LEARNING_TEXT } from './fairplay.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -38,6 +39,11 @@ async function init() {
   if (plannerEl) {
     plannerEl.checked = await loadThreatPlanner();
     plannerEl.addEventListener('change', () => { saveThreatPlanner(plannerEl.checked); setStatus(`Threat planner ${plannerEl.checked ? 'on' : 'off'}.`, 'ok'); });
+  }
+  const feedbackEl = $('feedbackMode');
+  if (feedbackEl) {
+    feedbackEl.checked = await loadFeedbackMode();
+    feedbackEl.addEventListener('change', () => { saveFeedbackMode(feedbackEl.checked); setStatus(`Self-play feedback mode ${feedbackEl.checked ? 'on' : 'off'}.`, 'ok'); });
   }
   $('save').addEventListener('click', async () => {
     const v = { useAi: $('useAi').checked };

@@ -209,10 +209,10 @@ const isCloser = (c) => `"')]”’»」』】〉》〕）］`.includes(c);
 
 const SAN_TOKEN = String.raw`(?:(?:[a-h]x)?[a-h][1-8](?:=[QRBN])?[+#]?|[KQRBN](?:[a-h][1-8]?|[1-8])?x?[a-h][1-8][+#]?|(?:O-O(?:-O)?|0-0(?:-0)?)[+#]?)(?![A-Za-z0-9])`;
 const SAN_START_RE = new RegExp(`^${SAN_TOKEN}`);
-const LIST_ITEM_GLOBAL_RE = new RegExp(String.raw`^\s*(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+`, 'gm');
-const LIST_ITEM_START_RE = new RegExp(String.raw`^(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+(?=\S)`);
+export const LIST_ITEM_GLOBAL_RE = new RegExp(String.raw`^\s*(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+`, 'gm');
+export const LIST_ITEM_START_RE = new RegExp(String.raw`^(?:[-+•]|\d+\)|\d+\.(?!\s+(?:\.\.\.|${SAN_TOKEN})))\s+(?=\S)`);
 
-function splitSentences(t) {
+export function splitSentences(t) {
   const sentences = [];
   let start = 0;
   let i = 0;

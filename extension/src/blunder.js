@@ -65,6 +65,8 @@ export function classify(before, after, { thresholds = THRESHOLDS, blunderCp = B
   return { level, drop, lossCp, decided, missedMate, allowedMate };
 }
 
+export const classifyMove = classify;
+
 /** "~2.8 pawns" / "a forced mate" / "a win" style amount for the banner. */
 export function lossText(c) {
   if (!c) return '';

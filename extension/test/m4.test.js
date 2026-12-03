@@ -83,18 +83,22 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   assert.ok(war.has('src/mate.js'), 'src/mate.js must be web accessible');
   assert.ok(war.has('src/hints.js'), 'src/hints.js must be web accessible');
   assert.ok(war.has('src/recap.js'), 'src/recap.js must be web accessible');
+  assert.ok(war.has('src/feedback.js'), 'src/feedback.js must be web accessible');
   assert.ok(war.has('vendor/stockfish/stockfish-lite-single.js') && war.has('vendor/stockfish/stockfish-lite-single.wasm'));
   assert.deepEqual(m.optional_host_permissions.sort(), ['http://127.0.0.1/*', 'http://localhost/*', 'https://*/*']);
   assert.equal(m.permissions.length, 1);
 });
 
-test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, and gemini-flash-lite-latest hint', () => {
+test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, feedbackMode toggle, and gemini-flash-lite-latest hint', () => {
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
   assert.match(html, /id="useAi"/);
   assert.match(html, /id="threatAlerts"/);
+  assert.match(html, /id="feedbackMode"/);
   assert.match(html, /Opponent threat alerts/);
+  assert.match(html, /Feedback Mode/);
   assert.match(html, /gemini-flash-lite-latest/);
   const js = readFileSync(new URL('../src/options.js', import.meta.url), 'utf8');
   assert.match(js, /useAi/);
   assert.match(js, /threatAlerts/);
+  assert.match(js, /feedbackMode/);
 });
