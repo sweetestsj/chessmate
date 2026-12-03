@@ -1,8 +1,10 @@
-// Deterministic, 0ms opponent threat detector (issue #39). Pure logic (no DOM, no engine).
+// Deterministic, 0ms opponent threat & planted-threat detector (issues #39, #27). Pure logic (no DOM, no engine).
 import { parseFen, legalMoves, applyMove, sanOf } from './san.js';
 
 export const THREAT_ALERTS_KEY = 'chessmate.threatAlerts';
 export const DEFAULT_THREAT_ALERTS = true;
+export const THREAT_PLANNER_KEY = 'chessmate.threatPlanner';
+export const DEFAULT_THREAT_PLANNER = true;
 
 const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
@@ -34,6 +36,24 @@ export async function saveThreatAlerts(enabled, storage = defaultStorage()) {
   const v = !!enabled;
   if (!storage) return v;
   try { await storage.set({ [THREAT_ALERTS_KEY]: v }); } catch { /* ignore */ }
+  return v;
+}
+
+export const normalizeThreatPlanner = (v) => (typeof v === 'boolean' ? v : DEFAULT_THREAT_PLANNER);
+
+export async function loadThreatPlanner(storage = defaultStorage()) {
+  try {
+    const v = storage ? (await storage.get(THREAT_PLANNER_KEY))?.[THREAT_PLANNER_KEY] : undefined;
+    return typeof v === 'boolean' ? v : DEFAULT_THREAT_PLANNER;
+  } catch {
+    return DEFAULT_THREAT_PLANNER;
+  }
+}
+
+export async function saveThreatPlanner(enabled, storage = defaultStorage()) {
+  const v = !!enabled;
+  if (!storage) return v;
+  try { await storage.set({ [THREAT_PLANNER_KEY]: v }); } catch { /* ignore */ }
   return v;
 }
 
@@ -84,10 +104,49 @@ function squareAttackers(board, tx, ty, byColor) {
   return out;
 }
 
+function isAttacked(board, tx, ty, byColor) {
+  const pawnCh = byColor === 'w' ? 'P' : 'p';
+  const pr = byColor === 'w' ? ty - 1 : ty + 1;
+  if (pr >= 0 && pr < 8) {
+    if (tx > 0 && board[pr][tx - 1] === pawnCh) return true;
+    if (tx < 7 && board[pr][tx + 1] === pawnCh) return true;
+  }
+  const knightCh = byColor === 'w' ? 'N' : 'n';
+  for (const [df, dr] of DIRS.n) {
+    const x = tx + df, y = ty + dr;
+    if (x >= 0 && x < 8 && y >= 0 && y < 8 && board[y][x] === knightCh) return true;
+  }
+  const kingCh = byColor === 'w' ? 'K' : 'k';
+  for (const [df, dr] of DIRS.k) {
+    const x = tx + df, y = ty + dr;
+    if (x >= 0 && x < 8 && y >= 0 && y < 8 && board[y][x] === kingCh) return true;
+  }
+  const bCh = byColor === 'w' ? 'B' : 'b';
+  const rCh = byColor === 'w' ? 'R' : 'r';
+  const qCh = byColor === 'w' ? 'Q' : 'q';
+  for (const [df, dr] of DIRS.b) {
+    let x = tx + df, y = ty + dr;
+    while (x >= 0 && x < 8 && y >= 0 && y < 8) {
+      const p = board[y][x];
+      if (p) { if (p === bCh || p === qCh) return true; break; }
+      x += df; y += dr;
+    }
+  }
+  for (const [df, dr] of DIRS.r) {
+    let x = tx + df, y = ty + dr;
+    while (x >= 0 && x < 8 && y >= 0 && y < 8) {
+      const p = board[y][x];
+      if (p) { if (p === rCh || p === qCh) return true; break; }
+      x += df; y += dr;
+    }
+  }
+  return false;
+}
+
 function inCheck(board, color) {
   const k = findKing(board, color);
   if (!k) return false;
-  return squareAttackers(board, k[0], k[1], color === 'w' ? 'b' : 'w').length > 0;
+  return isAttacked(board, k[0], k[1], color === 'w' ? 'b' : 'w');
 }
 
 function boardToPlacement(board) {
@@ -371,6 +430,446 @@ export function detectOpponentThreats(fen, opts = {}) {
       delete clean._topVal;
       delete clean._attackerVal;
       delete clean._targetVal;
+      out.push(clean);
+    };
+
+    for (const m of mateThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(m);
+    }
+    for (const f of forkThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(f);
+    }
+    for (const c of captureThreats) {
+      if (out.length >= limit) break;
+      pushIfNew(c);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function normalizeMoveUci(move) {
+  if (!move) return null;
+  const raw = typeof move === 'string'
+    ? move.trim()
+    : (typeof move === 'object' ? `${move.from || ''}${move.to || ''}${move.promotion || ''}`.trim() : '');
+  const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/i.exec(raw);
+  return m ? (m[1].toLowerCase() + m[2].toLowerCase() + (m[3] ? m[3].toLowerCase() : '')) : null;
+}
+
+function applyKnownMoveFen(board, turn, castling, uci) {
+  const f1 = uci.charCodeAt(0) - 97;
+  const r1 = Number(uci[1]) - 1;
+  const f2 = uci.charCodeAt(2) - 97;
+  const r2 = Number(uci[3]) - 1;
+  const piece = board[r1]?.[f1];
+  if (!piece) return null;
+  const nextBoard = applyBoardMove(board, turn, uci);
+  if (!nextBoard) return null;
+  let rights = !castling || castling === '-' ? '' : castling;
+  if (rights) {
+    const drop = (c) => { rights = rights.replace(c, ''); };
+    if (piece === 'K') { drop('K'); drop('Q'); }
+    else if (piece === 'k') { drop('k'); drop('q'); }
+    const fromSq = uci.slice(0, 2);
+    const toSq = uci.slice(2, 4);
+    for (const [s, c] of [['a1', 'Q'], ['h1', 'K'], ['a8', 'q'], ['h8', 'k']]) {
+      if (fromSq === s || toSq === s) drop(c);
+    }
+  }
+  const epSq = piece.toLowerCase() === 'p' && Math.abs(r2 - r1) === 2 ? sqName(f1, (r1 + r2) / 2) : '-';
+  return `${boardToPlacement(nextBoard)} ${turn === 'w' ? 'b' : 'w'} ${rights || '-'} ${epSq} 0 1`;
+}
+
+function hasAnyLegalReply(board, color, ep = '-') {
+  const enemy = color === 'w' ? 'b' : 'w';
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (!p || colorOf(p) !== color) continue;
+      const t = p.toLowerCase();
+      if (t === 'p') {
+        const dr = color === 'w' ? 1 : -1;
+        for (const [x, y] of attacks(board, f, r, p)) {
+          const epCap = !board[y][x] && sqName(x, y) === ep && y === (color === 'w' ? 5 : 2);
+          if ((board[y][x] && colorOf(board[y][x]) === enemy) || epCap) {
+            const b = board.map((row) => row.slice());
+            b[y][x] = p; b[r][f] = null;
+            if (epCap) b[r][x] = null;
+            if (!inCheck(b, color)) return true;
+          }
+        }
+        if (board[r + dr]?.[f] === null) {
+          const b1 = board.map((row) => row.slice());
+          b1[r + dr][f] = p; b1[r][f] = null;
+          if (!inCheck(b1, color)) return true;
+          if (r === (color === 'w' ? 1 : 6) && board[r + 2 * dr]?.[f] === null) {
+            const b2 = board.map((row) => row.slice());
+            b2[r + 2 * dr][f] = p; b2[r][f] = null;
+            if (!inCheck(b2, color)) return true;
+          }
+        }
+      } else {
+        for (const [x, y] of attacks(board, f, r, p)) {
+          if (!board[y][x] || colorOf(board[y][x]) !== color) {
+            const b = board.map((row) => row.slice());
+            b[y][x] = p; b[r][f] = null;
+            if (!inCheck(b, color)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function canLegallyRecapture(board, tx, ty, defenderColor) {
+  const defs = squareAttackers(board, tx, ty, defenderColor);
+  if (!defs.length) return false;
+  for (const d of defs) {
+    const b = board.map((row) => row.slice());
+    b[ty][tx] = b[d.r][d.f];
+    b[d.r][d.f] = null;
+    if (!inCheck(b, defenderColor)) return true;
+  }
+  return false;
+}
+
+/**
+ * Pure, 0ms, deterministic detector for concrete future threats planted by proposing `move` in `fen`.
+ * Returns up to `max` newly created threat objects (mate > fork > hanging/capture), or [] on safe/checkmate/invalid input.
+ */
+export function detectPlantedThreats(fen, move, opts = {}) {
+  try {
+    if (typeof fen !== 'string') return [];
+    const parts = fen.trim().split(/\s+/);
+    if (parts[1] && parts[1] !== 'w' && parts[1] !== 'b') return [];
+    const pos = parseFen(fen);
+    if (!pos) return [];
+
+    const { max = 2, pv } = opts && typeof opts === 'object' ? opts : {};
+    const limit = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 2;
+    if (limit === 0) return [];
+
+    const uci = normalizeMoveUci(move);
+    if (!uci) return [];
+
+    const f0 = uci.charCodeAt(0) - 97;
+    const r0 = Number(uci[1]) - 1;
+    const r1 = Number(uci[3]) - 1;
+    const movedCh = pos.board[r0]?.[f0];
+    if (!movedCh || colorOf(movedCh) !== pos.turn) return [];
+    const promoting = movedCh.toLowerCase() === 'p' && (r1 === 7 || r1 === 0);
+    const promo = promoting ? (uci[4] || 'q').toLowerCase() : null;
+    if (!promoting && uci[4]) return [];
+    const legalUci = uci.slice(0, 4) + (promo || '');
+
+    const beforeMoves = legalMoves(fen);
+    if (!beforeMoves.includes(legalUci)) return [];
+    const afterFen = applyKnownMoveFen(pos.board, pos.turn, pos.castling, legalUci);
+    if (!afterFen) return [];
+    const afterPos = parseFen(afterFen);
+    if (!afterPos) return [];
+
+    const user = pos.turn;
+    const opp = user === 'w' ? 'b' : 'w';
+    const { board: afterBoard, castling: afterCastling, ep: afterEp } = afterPos;
+    if (!findKing(afterBoard, user) || !findKing(afterBoard, opp)) return [];
+
+    // Immediate checkmate (or stalemate) leaves zero opponent replies -> no future threat needed.
+    if (!hasAnyLegalReply(afterBoard, opp, afterEp)) return [];
+
+    const moveFrom = legalUci.slice(0, 2);
+    const moveTo = legalUci.slice(2, 4);
+    const movedTos = new Set([moveTo]);
+    if (movedCh.toLowerCase() === 'k' && Math.abs(moveTo.charCodeAt(0) - moveFrom.charCodeAt(0)) === 2) {
+      const rookToFile = moveTo.charCodeAt(0) > moveFrom.charCodeAt(0) ? 'f' : 'd';
+      movedTos.add(rookToFile + moveTo[1]);
+    }
+
+    let pvFollow = null;
+    if (Array.isArray(pv) && typeof pv[2] === 'string') {
+      const pm = /^([a-h][1-8])([a-h][1-8])[qrbn]?$/i.exec(pv[2].trim());
+      if (pm) pvFollow = `${pm[1].toLowerCase()}->${pm[2].toLowerCase()}`;
+    }
+
+    // Index pre-existing legal captures in `fen` (mates computed lazily only if a non-moved piece mates).
+    const beforeCaptureByPair = new Map();
+    const promoRank = { q: 4, r: 3, b: 2, n: 1, '': 0 };
+    for (const buci of beforeMoves) {
+      const bfrom = buci.slice(0, 2);
+      const bto = buci.slice(2, 4);
+      const [bx, by] = sqXY(bto);
+      const targetCh = pos.board[by]?.[bx];
+      if (targetCh && colorOf(targetCh) === opp && targetCh.toLowerCase() !== 'k') {
+        const pair = `${bfrom}->${bto}`;
+        const pr = promoRank[buci[4] || ''] ?? 0;
+        const prev = beforeCaptureByPair.get(pair);
+        if (!prev || pr > prev.pr) beforeCaptureByPair.set(pair, { uci: buci, pr });
+      }
+    }
+
+    const beforeMateMemo = new Map();
+    const wasMateBefore = (from, to) => {
+      const pair = `${from}->${to}`;
+      if (beforeMateMemo.has(pair)) return beforeMateMemo.get(pair);
+      let mated = false;
+      for (const buci of beforeMoves) {
+        if (buci.slice(0, 2) !== from || buci.slice(2, 4) !== to) continue;
+        const bAfter = applyBoardMove(pos.board, user, buci);
+        if (!bAfter || !inCheck(bAfter, opp)) continue;
+        if (!hasAnyLegalReply(bAfter, opp)) { mated = true; break; }
+      }
+      beforeMateMemo.set(pair, mated);
+      return mated;
+    };
+
+    const oppAlreadyInCheck = inCheck(afterBoard, opp);
+    const nullFen = `${boardToPlacement(afterBoard)} ${user} ${afterCastling || '-'} - 0 1`;
+    const nullMoves = legalMoves(nullFen);
+    if (!nullMoves.length) return [];
+
+    const uniqueMovesByPair = new Map();
+    for (const nuci of nullMoves) {
+      const nfrom = nuci.slice(0, 2);
+      const nto = nuci.slice(2, 4);
+      const [nx, ny] = sqXY(nto);
+      if (afterBoard[ny]?.[nx]?.toLowerCase() === 'k') continue;
+      const pair = `${nfrom}->${nto}`;
+      const pr = promoRank[nuci[4] || ''] ?? 0;
+      const prev = uniqueMovesByPair.get(pair);
+      if (!prev || pr > prev.pr) uniqueMovesByPair.set(pair, { uci: nuci, pr });
+    }
+
+    // 1. Planted mate-in-1 threats (skipped if move itself gave check, as opponent must answer check immediately).
+    const mateByPair = new Map();
+    if (!oppAlreadyInCheck) {
+      for (const nuci of nullMoves) {
+        const from = nuci.slice(0, 2);
+        const to = nuci.slice(2, 4);
+        const [tx, ty] = sqXY(to);
+        if (afterBoard[ty]?.[tx]?.toLowerCase() === 'k') continue;
+        const pair = `${from}->${to}`;
+        const nextBoard = applyBoardMove(afterBoard, user, nuci);
+        if (!nextBoard || !inCheck(nextBoard, opp)) continue;
+        if (hasAnyLegalReply(nextBoard, opp)) continue;
+        if (!movedTos.has(from) && wasMateBefore(from, to)) continue;
+        const pr = promoRank[nuci[4] || ''] ?? 0;
+        const prev = mateByPair.get(pair);
+        if (prev && prev.pr >= pr) continue;
+        const rawSan = sanOf(nullFen, nuci) || nuci;
+        const san = rawSan.replace(/[+#]$/, '') + '#';
+        mateByPair.set(pair, {
+          pr,
+          threat: {
+            kind: 'mate',
+            from,
+            to,
+            san,
+            _fromMoved: movedTos.has(from) ? 1 : 0,
+            _pvMatch: pvFollow === pair ? 1 : 0,
+            text: `Plants mate on ${to} with ${san}.`,
+          },
+        });
+      }
+    }
+    const mateThreats = [...mateByPair.values()].map((x) => x.threat);
+    mateThreats.sort((a, b) => {
+      if (b._fromMoved !== a._fromMoved) return b._fromMoved - a._fromMoved;
+      if (b._pvMatch !== a._pvMatch) return b._pvMatch - a._pvMatch;
+      return a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+    });
+
+    const defendedMemo = new Map();
+    const isDefendedAfter = (nuci) => {
+      const pair = `${nuci.slice(0, 2)}->${nuci.slice(2, 4)}`;
+      if (defendedMemo.has(pair)) return defendedMemo.get(pair);
+      const to = nuci.slice(2, 4);
+      const [tx, ty] = sqXY(to);
+      const afterCapBoard = applyBoardMove(afterBoard, user, nuci);
+      if (!afterCapBoard) {
+        defendedMemo.set(pair, true);
+        return true;
+      }
+      let defended;
+      if (!oppAlreadyInCheck || !inCheck(afterCapBoard, opp)) {
+        defended = canLegallyRecapture(afterCapBoard, tx, ty, opp);
+      } else {
+        const oppK = findKing(afterCapBoard, opp);
+        if (!oppK) {
+          defended = false;
+        } else {
+          const preCheckers = new Set(squareAttackers(afterCapBoard, oppK[0], oppK[1], user).map((a) => a.sq));
+          defended = false;
+          for (const d of squareAttackers(afterCapBoard, tx, ty, opp)) {
+            const b = afterCapBoard.map((row) => row.slice());
+            b[ty][tx] = b[d.r][d.f];
+            b[d.r][d.f] = null;
+            if (d.type === 'k') {
+              if (!inCheck(b, opp)) { defended = true; break; }
+            } else {
+              const newCheckers = squareAttackers(b, oppK[0], oppK[1], user);
+              if (!newCheckers.some((c) => !preCheckers.has(c.sq))) {
+                defended = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      defendedMemo.set(pair, defended);
+      return defended;
+    };
+
+    const beforeDefendedMemo = new Map();
+    const isNewThreat = (c) => {
+      if (movedTos.has(c.from)) return true;
+      const pair = `${c.from}->${c.to}`;
+      const before = beforeCaptureByPair.get(pair);
+      if (!before) return true;
+      if (c.attackerType !== 'k' && c.targetVal > c.attackerVal) return false;
+      let defendedBefore = beforeDefendedMemo.get(pair);
+      if (defendedBefore === undefined) {
+        const beforeCapBoard = applyBoardMove(pos.board, user, before.uci);
+        const [tx, ty] = sqXY(c.to);
+        defendedBefore = beforeCapBoard ? canLegallyRecapture(beforeCapBoard, tx, ty, opp) : true;
+        beforeDefendedMemo.set(pair, defendedBefore);
+      }
+      return defendedBefore; // was defended before and became undefended after `move` -> newly created threat
+    };
+
+    const captures = [];
+    const capturesByFrom = new Map();
+    for (const { uci: nuci } of uniqueMovesByPair.values()) {
+      const from = nuci.slice(0, 2);
+      const to = nuci.slice(2, 4);
+      const [fx, fy] = sqXY(from);
+      const [tx, ty] = sqXY(to);
+      const attackerCh = afterBoard[fy]?.[fx];
+      const targetCh = afterBoard[ty]?.[tx];
+      if (!attackerCh || !targetCh || colorOf(attackerCh) !== user || colorOf(targetCh) !== opp) continue;
+      const attackerType = attackerCh.toLowerCase();
+      const targetType = targetCh.toLowerCase();
+      if (targetType === 'k') continue;
+      const cap = {
+        uci: nuci,
+        from,
+        to,
+        attackerType,
+        targetType,
+        attackerVal: VALUES[attackerType],
+        targetVal: VALUES[targetType],
+      };
+      captures.push(cap);
+      if (!capturesByFrom.has(from)) capturesByFrom.set(from, []);
+      capturesByFrom.get(from).push(cap);
+    }
+
+    // 2. Planted forks: moved or newly unblocked piece attacking >= 2 qualifying targets.
+    const mateFroms = new Set(mateThreats.map((m) => m.from));
+    const mateTos = new Set(mateThreats.map((m) => m.to));
+    const forkThreats = [];
+    for (const [from, caps] of capturesByFrom.entries()) {
+      if (mateFroms.has(from) || caps.length < 2) continue;
+      const fromMoved = movedTos.has(from);
+      if (!fromMoved && !caps.some((c) => isNewThreat(c))) continue;
+      const qualifying = [];
+      for (const c of caps) {
+        const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
+        const defended = isDefendedAfter(c.uci);
+        if (higherValue || !defended) {
+          qualifying.push({ ...c, defended, isNew: isNewThreat(c) });
+        }
+      }
+      if (qualifying.length < 2) continue;
+      if (!fromMoved && !qualifying.some((q) => q.isNew)) continue;
+      qualifying.sort((a, b) => {
+        if (b.targetVal !== a.targetVal) return b.targetVal - a.targetVal;
+        if (a.defended !== b.defended) return a.defended ? 1 : -1;
+        return a.to.localeCompare(b.to);
+      });
+      const top = qualifying[0];
+      const second = qualifying[1];
+      const attackerName = NAMES[top.attackerType];
+      const p1 = NAMES[top.targetType];
+      const p2 = NAMES[second.targetType];
+      forkThreats.push({
+        kind: 'fork',
+        from,
+        to: top.to,
+        targets: qualifying.map((q) => q.to),
+        attacker: attackerName,
+        _score: top.targetVal + second.targetVal,
+        _attackerVal: top.attackerVal,
+        _fromMoved: fromMoved ? 1 : 0,
+        _pvMatch: qualifying.some((q) => pvFollow === `${from}->${q.to}`) ? 1 : 0,
+        text: `Plants a fork on ${p1} and ${p2}.`,
+      });
+    }
+    forkThreats.sort((a, b) => {
+      if (b._fromMoved !== a._fromMoved) return b._fromMoved - a._fromMoved;
+      if (b._score !== a._score) return b._score - a._score;
+      if (b._pvMatch !== a._pvMatch) return b._pvMatch - a._pvMatch;
+      if (a._attackerVal !== b._attackerVal) return a._attackerVal - b._attackerVal;
+      return a.from.localeCompare(b.from);
+    });
+
+    // 3. Planted captures / discovered attacks (exclude pre-existing threats and equal/losing defended trades).
+    const captureThreats = [];
+    for (const c of captures) {
+      if (mateTos.has(c.to)) continue;
+      const higherValue = c.attackerType !== 'k' && c.targetVal > c.attackerVal;
+      if (!movedTos.has(c.from) && beforeCaptureByPair.has(`${c.from}->${c.to}`) && higherValue) continue;
+      const defended = isDefendedAfter(c.uci);
+      if (defended && !higherValue) continue;
+      if (!isNewThreat(c)) continue;
+      const attackerName = NAMES[c.attackerType];
+      const targetName = NAMES[c.targetType];
+      const san = sanOf(nullFen, c.uci) || c.uci;
+      captureThreats.push({
+        kind: defended ? 'capture' : 'hanging',
+        from: c.from,
+        to: c.to,
+        san,
+        attacker: attackerName,
+        target: targetName,
+        defended,
+        _targetVal: c.targetVal,
+        _attackerVal: c.attackerVal,
+        _fromMoved: movedTos.has(c.from) ? 1 : 0,
+        _pvMatch: pvFollow === `${c.from}->${c.to}` ? 1 : 0,
+        text: defended
+          ? `Targets the ${targetName} on ${c.to}.`
+          : `Threatens the undefended ${targetName} on ${c.to}.`,
+      });
+    }
+    captureThreats.sort((a, b) => {
+      if (b._targetVal !== a._targetVal) return b._targetVal - a._targetVal;
+      if (a.defended !== b.defended) return a.defended ? 1 : -1;
+      if (b._fromMoved !== a._fromMoved) return b._fromMoved - a._fromMoved;
+      if (b._pvMatch !== a._pvMatch) return b._pvMatch - a._pvMatch;
+      if (a._attackerVal !== b._attackerVal) return a._attackerVal - b._attackerVal;
+      return a.from.localeCompare(b.from) || a.to.localeCompare(b.to);
+    });
+
+    const out = [];
+    const seenPairs = new Set();
+    const pushIfNew = (item) => {
+      const pair = `${item.from}->${item.to}`;
+      if (seenPairs.has(pair)) return;
+      seenPairs.add(pair);
+      if (item.kind === 'fork' && Array.isArray(item.targets)) {
+        for (const t of item.targets) seenPairs.add(`${item.from}->${t}`);
+      }
+      const clean = { ...item };
+      delete clean._score;
+      delete clean._attackerVal;
+      delete clean._targetVal;
+      delete clean._fromMoved;
+      delete clean._pvMatch;
       out.push(clean);
     };
 

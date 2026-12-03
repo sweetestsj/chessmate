@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -7,7 +7,10 @@ import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, creat
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
-import { THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats } from './threats.js';
+import {
+  THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
+  THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
+} from './threats.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
@@ -192,6 +195,47 @@ export function start(doc = document, opts = {}) {
   let lastThreatSig = null;
   let threatsActive = false;
 
+  let threatPlannerOn = DEFAULT_THREAT_PLANNER;
+  let threatPlannerReady = !storage;
+  let plannerTouched = false;
+  let displayedSuggestion = null;
+  let lastPlannedSig = null;
+  let plannedActive = false;
+
+  let lastState = null;
+
+  const clearPlannedUi = () => {
+    lastPlannedSig = null;
+    if (!plannedActive) return;
+    plannedActive = false;
+    try { panel.setPlannedThreats([]); } catch { /* ignore */ }
+    if (board) { try { clearPlannedThreats(board); } catch { /* ignore */ } }
+  };
+
+  const moveUciStr = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
+
+  const syncPlannedThreats = (state = lastState) => {
+    if (disabled || !active || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || (state && !state.userTurn)) {
+      clearPlannedUi();
+      return;
+    }
+    const { fen, move, pv } = displayedSuggestion;
+    const flipped = orientation(state?.className || board.className || '') === 'b';
+    const sig = `${fen}|${moveUciStr(move)}|${flipped ? 'b' : 'w'}`;
+    if (sig === lastPlannedSig) return;
+    lastPlannedSig = sig;
+    const planned = detectPlantedThreats(fen, move, { max: 2, pv });
+    if (planned.length) {
+      plannedActive = true;
+      panel.setPlannedThreats(planned);
+      drawPlannedThreats(board, planned, doc, { flipped });
+    } else {
+      plannedActive = false;
+      panel.setPlannedThreats([]);
+      clearPlannedThreats(board);
+    }
+  };
+
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
       if (!board || disabled || !active) return;
@@ -208,17 +252,27 @@ export function start(doc = document, opts = {}) {
           badge: `Book · ${book.openingLabel}`,
           text: book.note,
         });
+        displayedSuggestion = { fen, move: book.move, pv: null };
+        lastPlannedSig = null;
+        syncPlannedThreats();
         return;
       }
       if (take) sel = take;
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
       flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: sel.mate, pv: sel.pv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
+      displayedSuggestion = { fen, move: sel.move, pv: sel.pv };
+      lastPlannedSig = null;
+      syncPlannedThreats();
     },
-    onClear: () => { flow.clear(); if (board) removeArrow(board); },
+    onClear: () => {
+      displayedSuggestion = null;
+      clearPlannedUi();
+      flow.clear();
+      if (board) { removeArrow(board); clearPlannedThreats(board); }
+    },
     onMode: (m) => panel.setMode(m),
   });
 
-  let lastState = null;
   const clearThreatUi = () => {
     lastThreatSig = null;
     if (!threatsActive) return;
@@ -267,6 +321,13 @@ export function start(doc = document, opts = {}) {
       if (!threatAlertsOn) clearThreatUi();
       else if (active && lastState && lastState.userTurn) syncThreats(lastState);
     });
+    if (ch?.[THREAT_PLANNER_KEY]) safe(() => {
+      plannerTouched = true;
+      threatPlannerReady = true;
+      threatPlannerOn = normalizeThreatPlanner(ch[THREAT_PLANNER_KEY].newValue);
+      if (!threatPlannerOn) clearPlannedUi();
+      else if (active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    });
   }));
 
   const showVerdict = (v) => {
@@ -303,6 +364,16 @@ export function start(doc = document, opts = {}) {
     threatAlertsReady = true;
     if (!disabled && threatAlertsOn && active && lastState && lastState.userTurn) syncThreats(lastState);
   });
+  Promise.resolve(safe(() => loadThreatPlanner(storage))).then((v) => {
+    threatPlannerReady = true;
+    if (disabled) return;
+    if (!plannerTouched && typeof v === 'boolean') threatPlannerOn = v;
+    if (!threatPlannerOn) clearPlannedUi();
+    else if (active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+  }).catch(() => {
+    threatPlannerReady = true;
+    if (!disabled && threatPlannerOn && active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+  });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
   }));
@@ -323,14 +394,16 @@ export function start(doc = document, opts = {}) {
     const myEpoch = ++activeEpoch;
     active = false;
     lastState = null;
+    displayedSuggestion = null;
     syncBanner(false);
     syncLive(false);
     clearThreatUi();
+    clearPlannedUi();
     try { controller.reset(); } catch { /* ignore */ }
     try { tracker.reset(); } catch { /* ignore */ }
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
-    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.clear(); } catch { /* ignore */ }
+    try { panel.setWarning(null); panel.setBanner(null); panel.setThreats([]); panel.setPlannedThreats([]); panel.clear(); } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try { panel.setBarVisible(true, 'Ready'); panel.reposition(); } catch { /* ignore */ }
     } else {
@@ -340,6 +413,7 @@ export function start(doc = document, opts = {}) {
       try { removeArrow(board); } catch { /* ignore */ }
       try { clearBlunderMarks(board); } catch { /* ignore */ }
       try { clearThreats(board); } catch { /* ignore */ }
+      try { clearPlannedThreats(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
   }
@@ -381,10 +455,19 @@ export function start(doc = document, opts = {}) {
     doc, delay: notifyDelay, setTimer, clearTimer, win,
     getPath: () => safePathname(loc),
     onError: (e) => console.debug('[ChessMate] tick', e),
-    attach: (b) => { board = b; lastThreatSig = null; threatsActive = false; tracker.reset(); controller.reset(); },
+    attach: (b) => {
+      board = b;
+      lastThreatSig = null;
+      threatsActive = false;
+      displayedSuggestion = null;
+      lastPlannedSig = null;
+      plannedActive = false;
+      tracker.reset();
+      controller.reset();
+    },
     detach: (b) => {
       deactivate({ keepBar: false });
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -410,6 +493,7 @@ export function start(doc = document, opts = {}) {
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         syncThreats(lastState);
+        syncPlannedThreats(lastState);
         const status = lastState && !lastState.userTurn ? 'Waiting for opponent…' : (suggestions.hasResult ? '' : 'Ready');
         panel.setBarVisible(true, status);
         panel.reposition();

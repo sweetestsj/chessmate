@@ -411,3 +411,72 @@ test('panel: compact THREAT callout renders 1-line warning (+1 more), survives r
   assert.equal(threatEl.style.display, 'none');
   assert.equal(root.style.display, 'none');
 });
+
+test('panel: compact violet PLANTS callout renders 1-line note (+1 more), clears on panel.clear(), is MO-idempotent, and accounts for height in place()', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  dom.body.appendChild(board);
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board });
+
+  panel.result('d1h5', { san: 'Qh5', text: 'Attack the kingside.', source: 'engine' });
+  const planned = [
+    { kind: 'mate', from: 'h5', to: 'f7', san: 'Qxf7#', text: 'Plants mate on f7 with Qxf7#.' },
+    { kind: 'hanging', from: 'h5', to: 'e5', san: 'Qxe5', text: 'Threatens the undefended pawn on e5.' },
+  ];
+  panel.setPlannedThreats(planned);
+  const root = findPanel(dom.doc);
+  const plannedEl = root.querySelector('[data-chessmate-planned]');
+  assert.ok(plannedEl && plannedEl.style.display === 'flex');
+  assert.equal(plannedEl.getAttribute('data-chessmate-planned'), 'mate');
+  assert.equal(plannedEl.style.borderLeft, '3px solid #a855f7');
+  assert.ok(plannedEl.textContent.includes('PLANTS'));
+  assert.ok(plannedEl.textContent.includes('Plants mate on f7 with Qxf7#.'));
+  assert.ok(plannedEl.textContent.includes('(+1 more)'));
+  assert.equal(panel.getPlannedThreats().length, 2);
+
+  // Height accounted for in place() (EST_HEIGHT=190 + PLANNED_EST_HEIGHT=40 = 230)
+  const top = parseFloat(root.style.top);
+  assert.ok(top + 230 <= 680 - 8 + 1, `placed without clipping bottom (top=${top})`);
+
+  // Subsequent result() (e.g. async AI upgrade) preserves PLANTS callout
+  panel.result('d1h5', { san: 'Qh5', text: 'Develop the queen aggressively toward f7.', source: 'llm' });
+  assert.equal(plannedEl.style.display, 'flex');
+
+  // Collapse hides PLANTS callout, expand restores it
+  panel.setCollapsed(true);
+  assert.equal(plannedEl.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(plannedEl.style.display, 'flex');
+
+  // MutationObserver idempotency
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) panel.setPlannedThreats(planned);
+  assert.equal(spy.queue.length, 0, 'repeated identical setPlannedThreats queues 0 DOM mutations');
+
+  // clear() clears PLANTS callout while preserving active opponent THREAT callout
+  panel.setThreats([{ kind: 'hanging', from: 'b4', to: 'c3', text: 'Threat: bishop on b4 attacks your undefended knight on c3.' }]);
+  panel.clear();
+  assert.equal(plannedEl.style.display, 'none');
+  assert.deepEqual(panel.getPlannedThreats(), []);
+  assert.equal(root.querySelector('[data-chessmate-threat]').style.display, 'flex');
+  panel.setThreats([]);
+
+  // Single planned threat drops (+1 more) and XSS stays plain text
+  panel.result('b5c7', { san: 'Nc7', text: 'Jump to c7.', source: 'engine' });
+  panel.setPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5', text: '<img src=x> Plants a fork on queen and rook.' }]);
+  assert.ok(!plannedEl.textContent.includes('(+1 more)'));
+  assert.ok(plannedEl.textContent.includes('<img src=x>'));
+  assert.equal(plannedEl.querySelectorAll('img').length, 0);
+
+  // Repeated empty setPlannedThreats queues 0 DOM mutations
+  panel.setPlannedThreats([]);
+  assert.equal(plannedEl.style.display, 'none');
+  assert.notEqual(root.style.display, 'none', 'active suggestion stays visible');
+  spy.queue.length = 0;
+  for (let i = 0; i < 50; i++) panel.setPlannedThreats([]);
+  assert.equal(spy.queue.length, 0, 'repeated empty setPlannedThreats queues 0 DOM mutations');
+});

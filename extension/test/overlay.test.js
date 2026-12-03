@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay,
-  drawThreats, clearThreats, showBlunderMarks, clearBlunderMarks, createOverlayController,
+  drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats,
+  showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
 
 test('squareCenter unflipped', () => {
@@ -121,4 +122,68 @@ test('overlay drawThreats/clearThreats: dashed crimson style, mate pulse, flip-a
 
   ctrl.clearThreats();
   assert.equal(findOverlay(board), null, 'overlay svg removed when all layers clear');
+});
+
+test('overlay drawPlannedThreats/clearPlannedThreats: dashed violet style, diamond indicator, flip-aware, reducedMotion, and 4-layer isolation', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+
+  updateArrow(board, { from: 'd1', to: 'h5' }, doc);
+  showBlunderMarks(board, { kind: 'opp', square: 'c6' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  drawThreats(board, [{ kind: 'hanging', from: 'b4', to: 'c3' }], doc);
+  const svg = drawPlannedThreats(board, [
+    { kind: 'mate', from: 'h5', to: 'f7', san: 'Qxf7#', text: 'Plants mate on f7 with Qxf7#.' },
+    { kind: 'hanging', from: 'h5', to: 'e5', san: 'Qxe5', text: 'Threatens the undefended pawn on e5.' },
+  ], doc);
+
+  assert.equal(svg.children.length, 4, 'arrow, marks, threats, and planned threats live in 4 separate <g> layers');
+  const layer = svg.querySelector('[data-chessmate-planned-threats]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.attrs.opacity, '0.80');
+  assert.equal(layer.children.length, 2);
+
+  const mateItem = layer.children[0];
+  const mateLine = mateItem.children[0];
+  const mateHead = mateItem.children[1];
+  const mateDiamond = mateItem.children[2];
+  assert.equal(mateLine.attrs.stroke, '#a855f7');
+  assert.equal(mateLine.attrs['stroke-dasharray'], '3 3');
+  assert.equal(mateLine.attrs['stroke-width'], '1.4');
+  assert.equal(mateHead.tag, 'polygon');
+  assert.equal(mateHead.attrs.fill, '#a855f7');
+  assert.equal(mateDiamond.tag, 'polygon');
+  assert.equal(mateDiamond.attrs['data-chessmate-planned-target'], '1');
+  assert.equal(mateDiamond.attrs.fill, 'none');
+  assert.equal(mateDiamond.attrs.stroke, '#a855f7');
+  assert.equal(mateDiamond.attrs['stroke-dasharray'], '2 2');
+  assert.ok(mateDiamond.children.some((c) => c.tag === 'animate'), 'mate diamond pulses when motion allowed');
+
+  // Non-mate item does not pulse
+  assert.equal(layer.children[1].children[2].children.length, 0);
+
+  // Clearing other layers never clears planned threats, and clearing planned threats preserves others
+  removeArrow(board);
+  clearBlunderMarks(board);
+  clearThreats(board);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-planned-threats]'));
+
+  // Flipped coordinates & reducedMotion via createOverlayController
+  const ctrl = createOverlayController(board, doc);
+  const unflippedY1 = Number(mateLine.attrs.y1);
+  ctrl.drawPlannedThreats([{ kind: 'mate', from: 'h5', to: 'f7' }], true, { reducedMotion: true });
+  const flippedLayer = findOverlay(board).querySelector('[data-chessmate-planned-threats]');
+  assert.notEqual(Number(flippedLayer.children[0].children[0].attrs.y1), unflippedY1);
+  assert.equal(flippedLayer.children[0].children[2].children.length, 0, 'reducedMotion suppresses pulse');
+
+  // Empty/invalid threats clear planned layer cleanly
+  ctrl.drawPlannedThreats([]);
+  assert.equal(findOverlay(board), null, 'overlay svg removed when last layer clears');
+
+  // controller.clear() wipes all 4 layers at once
+  ctrl.updateArrow({ from: 'e2', to: 'e4' });
+  ctrl.drawThreats([{ kind: 'hanging', from: 'd5', to: 'e4' }]);
+  ctrl.drawPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5' }]);
+  assert.equal(findOverlay(board).children.length, 3);
+  ctrl.clear();
+  assert.equal(findOverlay(board), null);
 });

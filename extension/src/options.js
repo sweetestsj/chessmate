@@ -1,7 +1,7 @@
 import { getSettings, saveSettings } from './rationale.js';
 import { validateSettings, permissionOrigin } from './settings-ui.js';
 import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
-import { loadThreatAlerts, saveThreatAlerts } from './threats.js';
+import { loadThreatAlerts, saveThreatAlerts, loadThreatPlanner, saveThreatPlanner } from './threats.js';
 import { FAIRPLAY_TITLE, FAIRPLAY_TEXT, LEARNING_TEXT } from './fairplay.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -33,6 +33,11 @@ async function init() {
   if (threatEl) {
     threatEl.checked = await loadThreatAlerts();
     threatEl.addEventListener('change', () => { saveThreatAlerts(threatEl.checked); setStatus(`Opponent threat alerts ${threatEl.checked ? 'on' : 'off'}.`, 'ok'); });
+  }
+  const plannerEl = $('threatPlanner');
+  if (plannerEl) {
+    plannerEl.checked = await loadThreatPlanner();
+    plannerEl.addEventListener('change', () => { saveThreatPlanner(plannerEl.checked); setStatus(`Threat planner ${plannerEl.checked ? 'on' : 'off'}.`, 'ok'); });
   }
   $('save').addEventListener('click', async () => {
     const v = { useAi: $('useAi').checked };

@@ -13,6 +13,7 @@ const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT; // compact control bar 
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
+const PLANNED_EST_HEIGHT = 40;
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -203,10 +204,11 @@ export function createPanel({
   onOpeningChange = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], animKey = null;
   let barVisible = false, barStatus = '';
   const sticky = () => !!(bannerSpec || warningText || threatList.length);
-  const idleDisplay = () => (sticky() ? 'flex' : (barVisible ? 'block' : 'none'));
+  const useFlex = () => !!(sticky() || plannedList.length);
+  const idleDisplay = () => (sticky() || plannedList.length ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
   const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
 
@@ -329,6 +331,7 @@ export function createPanel({
     applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyBanner();
     applyThreat();
+    applyPlanned();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
   }
@@ -365,6 +368,7 @@ export function createPanel({
     setStyleIfChanged(els.move, 'display', hasSuggestion ? 'flex' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     setStyleIfChanged(els.openingRow, 'display', openings.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && plannedList.length > 0 ? 'flex' : 'none');
     if (hasSuggestion) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
@@ -395,14 +399,18 @@ export function createPanel({
     opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
-  // while the banner or the fair-play warning is shown the panel is a flex column and CSS `order` puts them under the header.
+  // while the banner, warning, threat, or planned callout is shown the panel is a flex column and CSS `order` orders them cleanly.
   function applyLayout() {
     if (!els) return;
-    const flex = sticky();
+    const flex = useFlex();
     setStyleIfChanged(root, 'flexDirection', flex ? 'column' : '');
     if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
     setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
-    for (const e of [els.move, els.body, els.modes, els.openingRow]) setStyleIfChanged(e, 'order', flex ? '1' : '');
+    setStyleIfChanged(els.move, 'order', flex ? '1' : '');
+    setStyleIfChanged(els.body, 'order', flex ? '2' : '');
+    if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '3' : '');
+    setStyleIfChanged(els.modes, 'order', flex ? '4' : '');
+    setStyleIfChanged(els.openingRow, 'order', flex ? '5' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -442,7 +450,7 @@ export function createPanel({
     applyBanner();
     applyCollapsed();
     if (!bannerSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
-    else if (!bannerSpec) setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+    else if (!bannerSpec) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
@@ -455,7 +463,7 @@ export function createPanel({
     if (!root) return;
     applyWarning();
     if (warningText) { place(); setStyleIfChanged(root, 'display', 'flex'); }
-    else if (!sticky() && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!useFlex() && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
     applyLayout();
     if (root.style.display !== 'none') place();
   }
@@ -464,7 +472,14 @@ export function createPanel({
     Array.isArray(list)
       ? list
           .filter((t) => t && typeof t.text === 'string' && t.text.trim())
-          .map((t) => ({ kind: t.kind ? String(t.kind) : 'threat', from: t.from || '', to: t.to || '', text: String(t.text).trim() }))
+          .map((t) => ({
+            kind: t.kind ? String(t.kind) : 'threat',
+            from: t.from || '',
+            to: t.to || '',
+            text: String(t.text).trim(),
+            ...(t.san ? { san: String(t.san) } : {}),
+            ...(Array.isArray(t.targets) ? { targets: t.targets.map(String) } : {}),
+          }))
       : []
   );
 
@@ -514,7 +529,7 @@ export function createPanel({
     const next = normalizeThreatsInput(threats);
     const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
     const curSig = threatList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
-    if (nextSig === curSig && (!next.length ? (!root || root.style.display === idleDisplay()) : (root && root.style.display !== 'none'))) return;
+    if (nextSig === curSig && (!next.length ? (!root || root.style.display === (hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay())) : (root && root.style.display !== 'none'))) return;
     threatList = next;
     if (threatList.length && !root) build();
     if (!root) return;
@@ -522,7 +537,66 @@ export function createPanel({
     applyThreat();
     applyCollapsed();
     if (!threatList.length && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
-    else if (!threatList.length) setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+    else if (!threatList.length) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
+  function applyPlanned() {
+    if (!els) return;
+    const has = plannedList.length > 0;
+    if (!els.planned) {
+      if (!has) { applyLayout(); return; }
+      els.planned = doc.createElement('div');
+      Object.assign(els.planned.style, {
+        display: 'none', alignItems: 'baseline', gap: '6px',
+        margin: '4px 0 2px', padding: '4px 7px', borderRadius: '5px',
+        background: 'rgba(168,85,247,0.14)', border: '1px solid rgba(168,85,247,0.50)',
+        borderLeft: '3px solid #a855f7', color: '#e9d5ff', fontSize: '11px', lineHeight: '1.3',
+        order: '3',
+      });
+      els.plannedBadge = doc.createElement('span');
+      Object.assign(els.plannedBadge.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+        background: 'rgba(168,85,247,0.24)', color: '#d8b4fe', border: '1px solid rgba(168,85,247,0.50)',
+      });
+      els.plannedText = doc.createElement('span');
+      Object.assign(els.plannedText.style, { minWidth: '0', fontWeight: '600' });
+      els.planned.append(els.plannedBadge, els.plannedText);
+      root.appendChild(els.planned);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.planned, 'display', 'none');
+      setTextIfChanged(els.plannedBadge, '');
+      setTextIfChanged(els.plannedText, '');
+      setAttrIfChanged(els.planned, 'data-chessmate-planned', '');
+      return;
+    }
+    const primary = plannedList[0];
+    const extra = plannedList.length > 1 ? ` (+${plannedList.length - 1} more)` : '';
+    setTextIfChanged(els.plannedBadge, 'PLANTS');
+    setTextIfChanged(els.plannedText, ` ${primary.text}${extra}`);
+    setStyleIfChanged(els.planned, 'display', collapsed ? 'none' : 'flex');
+    setAttrIfChanged(els.planned, 'role', 'status');
+    setAttrIfChanged(els.planned, 'aria-label', 'Planted threat');
+    setAttrIfChanged(els.planned, 'data-chessmate-planned', primary.kind || 'threat');
+  }
+
+  function setPlannedThreats(threats) {
+    const next = normalizeThreatsInput(threats);
+    const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
+    const curSig = plannedList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
+    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && (!next.length ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    plannedList = next;
+    if (plannedList.length && !root) build();
+    if (!root) return;
+    if (plannedList.length) show();
+    applyPlanned();
+    applyCollapsed();
+    if (!plannedList.length && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
@@ -532,16 +606,16 @@ export function createPanel({
     const v = !!visible;
     const s = status ? String(status) : '';
     if (v === barVisible && s === barStatus && (!v || root)) {
-      if (v && root && root.style.display === 'none') { place(); setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block'); }
+      if (v && root && root.style.display === 'none') { place(); setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block'); }
       return;
     }
     barVisible = v;
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || hasSuggestion || sticky()) {
+    if (barVisible || hasSuggestion || sticky() || plannedList.length) {
       place();
-      setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+      setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
       setStyleIfChanged(root, 'display', 'none');
     }
@@ -554,7 +628,10 @@ export function createPanel({
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
     const baseBarHeight = collapsed ? 42 : (openings.length ? BAR_HEIGHT : BAR_BASE_HEIGHT);
-    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0) + (bannerSpec ? BANNER_EST_HEIGHT : 0) + (threatList.length ? THREAT_EST_HEIGHT : 0);
+    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
+      + (bannerSpec ? BANNER_EST_HEIGHT : 0)
+      + (threatList.length ? THREAT_EST_HEIGHT : 0)
+      + (plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0);
     const estHeight = (hasSuggestion ? EST_HEIGHT : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !hasSuggestion
@@ -565,7 +642,7 @@ export function createPanel({
     setStyleIfChanged(root, 'width', `${p.width}px`);
   }
 
-  function show() { if (!root) build(); place(); setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block'); }
+  function show() { if (!root) build(); place(); setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block'); }
 
   function setHint(source, reason) {
     els.hint.textContent = '';
@@ -605,15 +682,19 @@ export function createPanel({
     setBanner,
     setWarning,
     setThreats,
+    setPlannedThreats,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
     getThreats: () => threatList.map((t) => ({ ...t })),
+    getPlannedThreats: () => plannedList.map((t) => ({ ...t })),
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
+      plannedList = [];
       if (root) {
+        applyPlanned();
         applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();

@@ -1,8 +1,14 @@
 // Pure helpers for the options page (M4): validation and permission decisions.
 import { PROVIDERS } from './rationale.js';
-import { THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts } from './threats.js';
+import {
+  THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts,
+  THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, normalizeThreatPlanner,
+} from './threats.js';
 
-export { THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts };
+export {
+  THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts,
+  THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, normalizeThreatPlanner,
+};
 
 /** Origins already granted via manifest host_permissions (must match manifest.json). */
 export const BUILTIN_ORIGINS = [
