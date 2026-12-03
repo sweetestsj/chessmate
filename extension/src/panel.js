@@ -7,9 +7,10 @@ const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
-const BAR_BASE_HEIGHT = 96;  // compact bar height without opening row (backwards compatible)
+const BAR_BASE_HEIGHT = 96;  // compact bar height without opening/hint rows (backwards compatible)
 const OPENING_ROW_HEIGHT = 32;
-const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row)
+const HINT_ROW_HEIGHT = 30;
+export const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row + hint row)
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
@@ -203,15 +204,19 @@ export function createPanel({
   openings = [],
   getOpening = () => 'any',
   onOpeningChange = () => {},
+  hintLevels = [],
+  getHintLevel = () => 'full',
+  onHintLevelChange = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, animKey = null;
   let barVisible = false, barStatus = '';
   const sticky = () => !!(bannerSpec || warningText || threatList.length);
   const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
   const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
   const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
+  const hintLabelById = (id) => hintLevels.find((h) => h.id === id)?.label || '';
 
   function build() {
     root = doc.createElement('div');
@@ -322,6 +327,42 @@ export function createPanel({
       onOpeningChange(els.openingSelect.value);
     });
 
+    // compact 3-pill Hint Ladder row: outside the collapsible body (index 5)
+    els.hintRow = add(root, 'div', {
+      display: hintLevels.length ? 'flex' : 'none', alignItems: 'center', gap: '6px',
+      margin: '6px 0 0', pointerEvents: 'auto',
+    });
+    els.hintRow.setAttribute('data-chessmate-hint-row', '');
+    els.hintRowLabel = add(els.hintRow, 'span', {
+      fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+    });
+    els.hintRowLabel.textContent = 'Hint';
+    els.hintGroup = add(els.hintRow, 'div', {
+      flex: '1', minWidth: '0', display: 'flex', gap: '4px', pointerEvents: 'auto',
+    });
+    if (hintLevels.length) {
+      els.hintGroup.setAttribute('role', 'radiogroup');
+      els.hintGroup.setAttribute('aria-label', 'Hint level');
+    }
+    els.hintGroup.setAttribute('data-chessmate-hint-levels', '');
+    els.hintBtns = {};
+    for (const h of hintLevels) {
+      const b = add(els.hintGroup, 'div', {
+        flex: '1', boxSizing: 'border-box', textAlign: 'center', cursor: 'pointer', userSelect: 'none',
+        padding: '3px 4px', fontSize: '11px', fontWeight: '600', lineHeight: '1.2', borderRadius: '4px',
+        whiteSpace: 'nowrap', border: '1px solid rgba(255,255,255,0.16)',
+      });
+      b.textContent = h.label;
+      b.setAttribute('role', 'radio');
+      b.setAttribute('tabindex', '0');
+      b.setAttribute('data-chessmate-hint-level', h.id);
+      if (h.title) b.setAttribute('title', h.title);
+      const pick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); onHintLevelChange(h.id); };
+      b.addEventListener('click', pick);
+      b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
+      els.hintBtns[h.id] = b;
+    }
+
     // fair-play warning (live games vs a person): always visible, not part of the collapsible body, no dismiss control
     els.warn = add(root, 'div', { display: 'none', margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35',
       color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none' });
@@ -330,6 +371,7 @@ export function createPanel({
     applyWarning();
     applyMode(activeMode ?? getMode());
     applyOpening(activeOpening ?? getOpening() ?? 'any');
+    applyHintLevel(activeHintLevel ?? getHintLevel() ?? 'full');
     applyBanner();
     applyThreat();
     applyMate();
@@ -364,12 +406,26 @@ export function createPanel({
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
+  function applyHintLevel(id) {
+    activeHintLevel = id || 'full';
+    if (!els || !els.hintBtns) return;
+    for (const [hid, b] of Object.entries(els.hintBtns)) {
+      const on = hid === activeHintLevel;
+      setAttrIfChanged(b, 'aria-checked', String(on));
+      setStyleIfChanged(b, 'background', on ? '#81b64c' : 'rgba(255,255,255,0.06)');
+      setStyleIfChanged(b, 'color', on ? '#1b1b1b' : '#f4f4f4');
+      setStyleIfChanged(b, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
+    }
+    if (!hasSuggestion && collapsed) applyCollapsed();
+  }
+
   function applyCollapsed() {
     if (!els) return;
-    setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion ? 'none' : 'block');
+    setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion || bodyHidden ? 'none' : 'block');
     setStyleIfChanged(els.move, 'display', hasSuggestion ? 'flex' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     setStyleIfChanged(els.openingRow, 'display', openings.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    setStyleIfChanged(els.hintRow, 'display', hintLevels.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && plannedList.length > 0 ? 'flex' : 'none');
     if (hasSuggestion) {
@@ -381,7 +437,9 @@ export function createPanel({
       const modeLbl = collapsed && modes.length ? modeLabelById(activeMode ?? getMode()) : '';
       const curOp = activeOpening ?? getOpening();
       const opLbl = collapsed && openings.length && curOp && curOp !== 'any' ? openingLabelById(curOp) : '';
-      const statusTxt = collapsed ? [barStatus, modeLbl, opLbl].filter(Boolean).join(' · ') : barStatus;
+      const curHint = activeHintLevel ?? getHintLevel();
+      const hintLbl = collapsed && hintLevels.length && curHint && curHint !== 'full' ? hintLabelById(curHint) : '';
+      const statusTxt = collapsed ? [barStatus, modeLbl, opLbl, hintLbl].filter(Boolean).join(' · ') : barStatus;
       if (statusTxt) {
         setTextIfChanged(els.status, statusTxt);
         setStyleIfChanged(els.status, 'display', 'inline');
@@ -415,6 +473,7 @@ export function createPanel({
     if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '4' : '');
     setStyleIfChanged(els.modes, 'order', flex ? '5' : '');
     setStyleIfChanged(els.openingRow, 'order', flex ? '6' : '');
+    setStyleIfChanged(els.hintRow, 'order', flex ? '7' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -604,11 +663,14 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
-  const normalizeMateSequence = (seq) => {
+  const normalizeMateSequence = (seq, opts = {}) => {
     if (!seq || typeof seq !== 'object') return null;
     if (!Number.isFinite(seq.mateIn) || seq.mateIn <= 0) return null;
     const mateIn = Math.floor(seq.mateIn);
     if (mateIn < 1) return null;
+    const hideLine = typeof opts?.hideLine === 'boolean'
+      ? opts.hideLine
+      : (typeof seq.hideLine === 'boolean' ? seq.hideLine : activeHintLevel === 'principle');
     const steps = Array.isArray(seq.steps)
       ? seq.steps
           .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
@@ -629,12 +691,12 @@ export function createPanel({
     const lineText = typeof seq.lineText === 'string' && seq.lineText.trim()
       ? seq.lineText.trim()
       : steps.map((s) => s.san).filter(Boolean).join(' ');
-    if (!steps.length && !lineText) return null;
-    return { mateIn, steps, summary, lineText };
+    if (!hideLine && !steps.length && !lineText) return null;
+    return { mateIn, steps, summary, lineText, showLine: !hideLine };
   };
   const mateSeqSig = (seq) => (
     seq
-      ? `${seq.mateIn}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
+      ? `${seq.mateIn}|${seq.showLine ? 1 : 0}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
       : ''
   );
 
@@ -669,19 +731,22 @@ export function createPanel({
       setStyleIfChanged(els.mate, 'display', 'none');
       setTextIfChanged(els.mateBadge, '');
       setTextIfChanged(els.mateText, '');
+      setStyleIfChanged(els.mateText, 'display', 'none');
       setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
       return;
     }
     setTextIfChanged(els.mateBadge, `MATE IN ${mateSeq.mateIn}`);
-    setTextIfChanged(els.mateText, mateSeq.lineText ? ` ${mateSeq.lineText}` : '');
+    const showLine = mateSeq.showLine && !!mateSeq.lineText;
+    setTextIfChanged(els.mateText, showLine ? ` ${mateSeq.lineText}` : '');
+    setStyleIfChanged(els.mateText, 'display', showLine ? 'inline' : 'none');
     setStyleIfChanged(els.mate, 'display', collapsed ? 'none' : 'flex');
     setAttrIfChanged(els.mate, 'role', 'status');
     setAttrIfChanged(els.mate, 'aria-label', mateSeq.summary);
     setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
   }
 
-  function setMateSequence(seq) {
-    const next = normalizeMateSequence(seq);
+  function setMateSequence(seq, opts = {}) {
+    const next = normalizeMateSequence(seq, opts);
     const nextSig = mateSeqSig(next);
     const curSig = mateSeqSig(mateSeq);
     const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
@@ -724,13 +789,16 @@ export function createPanel({
     const b = getBoard();
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
-    const baseBarHeight = collapsed ? 42 : (openings.length ? BAR_HEIGHT : BAR_BASE_HEIGHT);
+    const baseBarHeight = collapsed
+      ? 42
+      : (BAR_BASE_HEIGHT + (openings.length ? OPENING_ROW_HEIGHT : 0) + (hintLevels.length ? HINT_ROW_HEIGHT : 0));
+    const sugHeight = EST_HEIGHT + (hintLevels.length ? HINT_ROW_HEIGHT : 0);
     const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
       + (bannerSpec ? BANNER_EST_HEIGHT : 0)
       + (threatList.length ? THREAT_EST_HEIGHT : 0)
       + (mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
       + (plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0);
-    const estHeight = (hasSuggestion ? EST_HEIGHT : baseBarHeight) + stickyExtra;
+    const estHeight = (hasSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !hasSuggestion
       ? choosePanelPosition({ boardRect: rect, vw, vh, width: PANEL_WIDTH, estHeight, anchorTop: findMoveListBottom(doc), avoidRects })
@@ -748,36 +816,43 @@ export function createPanel({
     els.hint.append(doc.createTextNode(text));
     if (link) { els.link.textContent = link; els.hint.append(els.link); }
   }
-  const heading = (best, san) => san || moveLabel(best);
+  const heading = (best, san, customHeading) => customHeading || san || moveLabel(best);
 
   return {
     thinking(best, san, note) {
       hasSuggestion = true;
+      bodyHidden = false;
       mateSeq = null;
       show();
       applyMate();
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san));
+      setStyleIfChanged(els.moveText, 'fontSize', '22px');
       setTextIfChanged(els.bookBadge, '');
       setStyleIfChanged(els.bookBadge, 'display', 'none');
       setTextIfChanged(els.text, 'Thinking…');
       setTextIfChanged(els.note, note || '');
       setTextIfChanged(els.hint, '');
     },
-    result(best, { text, source, reason, san, note, badge } = {}) {
+    result(best, { text, source, reason, san, note, badge, heading: customHeading, hideBody = false, hideBadge = false } = {}) {
       hasSuggestion = true;
+      bodyHidden = !!hideBody;
       show();
       applyCollapsed();
-      setTextIfChanged(els.moveText, heading(best, san));
-      const badgeText = badge ? String(badge) : '';
+      setTextIfChanged(els.moveText, heading(best, san, customHeading));
+      setStyleIfChanged(els.moveText, 'fontSize', customHeading ? '17px' : '22px');
+      const badgeText = !hideBadge && badge ? String(badge) : '';
       setTextIfChanged(els.bookBadge, badgeText);
       setStyleIfChanged(els.bookBadge, 'display', badgeText ? 'inline-block' : 'none');
-      setTextIfChanged(els.note, note || '');
-      setTextIfChanged(els.text, text || '');
-      setHint(source, reason);
+      setTextIfChanged(els.note, bodyHidden ? '' : (note || ''));
+      setTextIfChanged(els.text, bodyHidden ? '' : (text || ''));
+      if (bodyHidden) setTextIfChanged(els.hint, '');
+      else setHint(source, reason);
     },
     setMode(id) { applyMode(id); },
     setOpening(id) { applyOpening(id); },
+    setHintLevel(id) { applyHintLevel(id); },
+    getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setBarVisible,
     setBanner,
     setWarning,
@@ -794,6 +869,7 @@ export function createPanel({
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
+      bodyHidden = false;
       plannedList = [];
       mateSeq = null;
       if (root) {
@@ -803,6 +879,7 @@ export function createPanel({
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();
         setTextIfChanged(els.moveText, '');
+        setStyleIfChanged(els.moveText, 'fontSize', '22px');
         setTextIfChanged(els.bookBadge, '');
         setStyleIfChanged(els.bookBadge, 'display', 'none');
         for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
@@ -837,32 +914,64 @@ export async function requestRationale(input, { sendMessage, fallback = explainM
 export function createPanelFlow({ panel, explain, instantExplain = explainMove, shouldUseAi = () => Boolean(explain) }) {
   let gen = 0;
   return {
-    show(best, res, fen, { mode, idea, note, badge, source, text, san: givenSan } = {}) {
+    show(best, res, fen, {
+      mode, idea, note, badge, source, text, san: givenSan,
+      heading, hideBody = false, hideBadge = false, skipAi = false,
+      formatText, cachedResult, explainOverride, onExplainStart, onResult,
+    } = {}) {
       const my = ++gen;
       let san = givenSan || null;
       if (!san) {
         try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
       }
+      const fmt = typeof formatText === 'function' ? formatText : (t) => String(t ?? '');
+      if (hideBody) {
+        panel.result(best, { text: '', source: source || 'engine', san, note: '', badge: '', heading, hideBody: true, hideBadge: true });
+        return Promise.resolve({ text: '', source: source || 'engine' });
+      }
       if (source === 'book') {
-        const bookText = text || '';
-        panel.result(best, { text: bookText, source: 'book', san, note, badge });
+        const bookText = fmt(text || '');
+        panel.result(best, { text: bookText, source: 'book', san, note, badge, heading, hideBadge });
         return Promise.resolve({ text: bookText, source: 'book' });
       }
       const input = { ...res, best, fen, mode, idea };
       let instantText = '';
       try { instantText = instantExplain(input); } catch { instantText = explainMove(input); }
-      panel.result(best, { text: instantText, source: 'engine', san, note });
+      if (cachedResult && typeof cachedResult.text === 'string' && cachedResult.text) {
+        const shownCached = fmt(cachedResult.text);
+        panel.result(best, {
+          text: shownCached,
+          source: cachedResult.source || 'engine',
+          reason: cachedResult.reason,
+          san, note, badge, heading, hideBadge,
+        });
+        return Promise.resolve({
+          text: shownCached,
+          source: cachedResult.source || 'engine',
+          ...(cachedResult.reason ? { reason: cachedResult.reason } : {}),
+        });
+      }
+      const shownInstant = fmt(instantText);
+      panel.result(best, { text: shownInstant, source: 'engine', san, note, badge, heading, hideBadge });
       let wantAi = false;
-      try { wantAi = Boolean(shouldUseAi()); } catch { wantAi = false; }
-      if (!wantAi || !explain) return Promise.resolve({ text: instantText, source: 'engine' });
-      return Promise.resolve(explain(input)).then((r) => {
+      try { wantAi = !skipAi && Boolean(shouldUseAi()); } catch { wantAi = false; }
+      const explainFn = explainOverride || explain;
+      if (!wantAi || !explainFn) return Promise.resolve({ text: shownInstant, source: 'engine' });
+      const p = Promise.resolve(explainFn(input));
+      try { onExplainStart?.(p); } catch { /* ignore */ }
+      return p.then((r) => {
+        try {
+          if (r && r.source === 'llm' && r.text) onResult?.({ text: r.text, source: 'llm' });
+          else if (r && r.source === 'engine' && !r.reason) onResult?.({ text: instantText, source: 'engine' });
+          else if (r) onResult?.({ text: instantText, source: 'fallback', reason: r.reason });
+        } catch { /* ignore */ }
         if (my !== gen) return;
         if (r && r.source === 'llm' && r.text) {
-          panel.result(best, { text: r.text, source: 'llm', san, note });
+          panel.result(best, { text: fmt(r.text), source: 'llm', san, note, badge, heading, hideBadge });
         } else if (r && r.source === 'engine' && !r.reason) {
-          panel.result(best, { text: instantText, source: 'engine', san, note });
+          panel.result(best, { text: shownInstant, source: 'engine', san, note, badge, heading, hideBadge });
         } else {
-          panel.result(best, { text: instantText, source: 'fallback', reason: r?.reason, san, note });
+          panel.result(best, { text: shownInstant, source: 'fallback', reason: r?.reason, san, note, badge, heading, hideBadge });
         }
       });
     },

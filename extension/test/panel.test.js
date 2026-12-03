@@ -555,3 +555,108 @@ test('panel: MATE IN X badge + SAN preview line renders cleanly, survives result
   for (let i = 0; i < 50; i++) panel.setMateSequence(null);
   assert.equal(spy.queue.length, 0, 'repeated null setMateSequence queues 0 DOM mutations');
 });
+
+test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT placement, hideBody/heading, and mate badge without SAN line', async () => {
+  const { BAR_HEIGHT } = await import('../src/panel.js');
+  assert.equal(BAR_HEIGHT, 158);
+
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  dom.body.appendChild(board);
+
+  let curHint = 'full';
+  const picked = [];
+  const hintLevels = [
+    { id: 'piece', label: 'Piece' },
+    { id: 'principle', label: 'Idea' },
+    { id: 'full', label: 'Arrow' },
+  ];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    getMode: () => 'orthodox',
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+    hintLevels,
+    getHintLevel: () => curHint,
+    onHintLevelChange: (id) => { curHint = id; picked.push(id); panel.setHintLevel(id); },
+  });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  assert.equal(root.style.width, '260px');
+
+  const hintRow = root.querySelector('[data-chessmate-hint-row]');
+  const hintGroup = root.querySelector('[data-chessmate-hint-levels]');
+  const pills = hintGroup.querySelectorAll('[role="radio"]');
+  assert.ok(hintRow && hintRow.style.display === 'flex' && hintRow.style.pointerEvents === 'auto');
+  assert.equal(hintGroup.getAttribute('role'), 'radiogroup');
+  assert.equal(hintGroup.style.pointerEvents, 'auto');
+  assert.deepEqual(pills.map((p) => p.textContent), ['Piece', 'Idea', 'Arrow']);
+  assert.deepEqual(pills.map((p) => p.getAttribute('aria-checked')), ['false', 'false', 'true']);
+
+  // Click and keyboard selection
+  pills[0].click();
+  pills[1].dispatchEvent({ type: 'keydown', key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(picked, ['piece', 'principle']);
+  assert.equal(panel.getHintLevel(), 'principle');
+  assert.deepEqual(pills.map((p) => p.getAttribute('aria-checked')), ['false', 'true', 'false']);
+
+  // Sticky BAR_HEIGHT (158) + warning (56) + banner (48) = 262 accounted for in place()
+  panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
+  panel.setBanner({ kind: 'user', text: 'Blunder' });
+  const barTop = parseFloat(root.style.top);
+  assert.ok(barTop + BAR_HEIGHT + 56 + 48 <= 680 - 8 + 1, `bar top=${barTop} would clip bottom`);
+  panel.setWarning(null);
+  panel.setBanner(null);
+
+  // Collapse hides hint row and includes non-default hint label in collapsed status
+  panel.setCollapsed(true);
+  assert.equal(hintRow.style.display, 'none');
+  assert.equal(root.querySelector('[data-chessmate-status]').textContent, 'Ready · Orthodox · Idea');
+  panel.setCollapsed(false);
+  assert.equal(hintRow.style.display, 'flex');
+
+  // Piece mode: custom heading + hideBody hides WHY body even when expanded (and stays hidden across collapse/expand)
+  panel.result('g1f3', { heading: 'Move your knight', hideBody: true, hideBadge: true, badge: 'Book · Italian Game', text: 'Secret' });
+  assert.equal(root.querySelector('[data-chessmate-move]').style.display, 'flex');
+  assert.equal(root.querySelector('[data-chessmate-move]').textContent, 'Move your knight');
+  assert.equal(root.querySelector('[data-chessmate-book-badge]').style.display, 'none');
+  assert.equal(root.querySelector('[data-chessmate-body]').style.display, 'none');
+  panel.setCollapsed(true);
+  panel.setCollapsed(false);
+  assert.equal(root.querySelector('[data-chessmate-body]').style.display, 'none', 'body stays hidden in piece mode after expand');
+
+  // Idea (principle) mode: heading = Hint · Idea, spoiler-free text, MATE IN X badge WITHOUT SAN line
+  panel.result('d1d8', { heading: 'Hint · Idea', text: 'Forces checkmate in 3 moves.', source: 'engine' });
+  panel.setMateSequence({
+    mateIn: 3,
+    summary: 'Mate in 3',
+    lineText: '1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#',
+    steps: [{ ply: 1, side: 'user', from: 'd1', to: 'd8', san: 'Qxd8+', uci: 'd1d8' }],
+  }, { hideLine: true });
+  assert.equal(root.querySelector('[data-chessmate-body]').style.display, 'block');
+  assert.ok(root.querySelector('[data-chessmate-move]').textContent.includes('Hint · Idea'));
+  assert.equal(root.querySelector('[data-chessmate-mate]').style.display, 'flex');
+  assert.equal(root.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 3');
+  assert.equal(root.querySelector('[data-chessmate-mate-line]').textContent, '');
+  assert.equal(root.querySelector('[data-chessmate-mate-line]').style.display, 'none');
+
+  // MO idempotency for setHintLevel + hideLine setMateSequence
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) {
+    panel.setHintLevel('principle');
+    panel.setMateSequence({
+      mateIn: 3,
+      summary: 'Mate in 3',
+      lineText: '1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#',
+      steps: [{ ply: 1, side: 'user', from: 'd1', to: 'd8', san: 'Qxd8+', uci: 'd1d8' }],
+    }, { hideLine: true });
+  }
+  assert.equal(spy.queue.length, 0, 'repeated setHintLevel & setMateSequence(hideLine) queue 0 DOM mutations');
+});
