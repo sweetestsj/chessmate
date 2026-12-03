@@ -73,9 +73,25 @@ function node(text, fig) {
   return { textContent: text, contains: () => false, querySelector: () => (fig ? { getAttribute: () => fig } : null) };
 }
 const START = ['wr1', 'wn', 'wb', 'wq', 'wk', 'wb', 'wn', 'wr'];
-test('moveText prepends figurine letter', () => {
+test('moveText prepends figurine letter and preserves DOM order for promotions, move-number prefixes, and glyphs', () => {
   assert.equal(moveText(node('f3', 'N')), 'Nf3');
   assert.equal(moveText(node(' e4 ')), 'e4');
+  assert.equal(moveText(node('e8=', 'Q')), 'e8=Q');
+  assert.equal(moveText(node('e8=+', 'Q')), 'e8=Q+');
+  assert.equal(moveText(node('1...c5', 'B')), '1...Bc5');
+
+  const mkEl = (tag, attrs = {}, kids = []) => ({
+    nodeType: 1, tag, childNodes: kids,
+    getAttribute: (k) => attrs[k] ?? null,
+    get textContent() { return kids.map((c) => c.textContent ?? c.data ?? '').join(''); },
+  });
+  const txt = (s) => ({ nodeType: 3, data: s, textContent: s });
+  const fig = (letter, inner = '') => mkEl('span', { 'data-figurine': letter }, inner ? [txt(inner)] : []);
+
+  assert.equal(moveText(mkEl('span', {}, [txt('e8='), fig('Q'), txt('+')])), 'e8=Q+');
+  assert.equal(moveText(mkEl('span', {}, [txt('1... '), fig('B'), txt('c5')])), '1...Bc5');
+  assert.equal(moveText(mkEl('span', {}, [fig('N', '♘'), txt('f3')])), 'Nf3');
+  assert.equal(moveText(mkEl('span', {}, [fig('N', 'N'), txt('f3')])), 'Nf3');
 });
 test('readState builds FEN, turn and flipped orientation', () => {
   const pieces = [];

@@ -6,11 +6,44 @@ import { relevantRecords, createCoalescer } from './guard.js';
 export const BOARD_SELECTOR = 'wc-chess-board, chess-board';
 export const MOVE_SELECTOR = '.move .node-highlight-content, wc-simple-move-list .node';
 
-/** Text of one move node; chess.com figurine notation keeps the piece letter in data-figurine. */
+const FIG_GLYPHS_RE = /[\u2654-\u265F\uE000-\uF8FF]/g;
+
+function insertFigurine(text, letter) {
+  if (!letter) return text;
+  if (text.includes('=')) return /=[QRBN]/i.test(text) ? text : text.replace('=', '=' + letter);
+  const m = /^(\d*(?:\.|…)+)(.*)$/.exec(text);
+  if (m) return m[2].startsWith(letter) ? text : m[1] + letter + m[2];
+  if (/^[a-h](?:x[a-h])?[18][+#!?]*$/.test(text)) return text.replace(/^([a-h](?:x[a-h])?[18])/, '$1' + letter);
+  return letter + text;
+}
+
+/** Text of one move node; chess.com figurine notation keeps the piece letter in [data-figurine] in DOM order. */
 export function moveText(node) {
-  const fig = node.querySelector && node.querySelector('[data-figurine]');
-  const letter = fig ? fig.getAttribute('data-figurine') || '' : '';
-  return (letter + (node.textContent || '')).replace(/\s+/g, '').trim();
+  if (!node) return '';
+  const childNodes = node.childNodes;
+  if (childNodes && typeof childNodes.length === 'number' && childNodes.length > 0) {
+    const walk = (el, isRoot) => {
+      if (!el) return '';
+      if (el.nodeType === 3) return el.data ?? el.textContent ?? '';
+      const fig = el.nodeType === 1 && el.getAttribute ? (el.getAttribute('data-figurine') || '').trim() : '';
+      let inner = '';
+      const kids = el.childNodes;
+      if (kids && kids.length) for (let i = 0; i < kids.length; i++) inner += walk(kids[i], false);
+      else inner = el.textContent || '';
+      if (!fig) return inner;
+      if (!isRoot) {
+        const clean = inner.replace(FIG_GLYPHS_RE, '').replace(/\s+/g, '');
+        if (!clean || clean.toUpperCase() === fig.toUpperCase()) return fig;
+        return insertFigurine(clean, fig);
+      }
+      return insertFigurine(inner.replace(FIG_GLYPHS_RE, '').replace(/\s+/g, ''), fig);
+    };
+    return walk(node, true).replace(/\s+/g, '').trim();
+  }
+  const fig = (node.getAttribute?.('data-figurine') || node.querySelector?.('[data-figurine]')?.getAttribute?.('data-figurine') || '').trim();
+  const raw = (node.textContent || '').replace(FIG_GLYPHS_RE, '').replace(/\s+/g, '').trim();
+  if (!fig) return raw;
+  return raw.startsWith(fig) ? raw : insertFigurine(raw, fig);
 }
 
 /** Read {className, classLists, moves, fen, userTurn} from the DOM. */

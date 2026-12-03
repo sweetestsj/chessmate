@@ -10,6 +10,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson, LIVE_WARNING_TEXT } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
+import { positionKey } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -147,7 +148,8 @@ export function start(doc = document, opts = {}) {
     render: (sel, res, fen) => {
       if (!board || disabled || !active) return;
       // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode, so the gain is taken.
-      const take = blunder && blunder.kind === 'opp' && blunder.fen === fen ? applyMode('orthodox', res, fen) : null;
+      const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
+        ? applyMode('orthodox', res, fen) : null;
       if (take) sel = take;
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
       flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: sel.mate, pv: sel.pv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
