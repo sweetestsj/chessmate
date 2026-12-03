@@ -7,7 +7,7 @@ import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, creat
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { createAnalysisScheduler } from './analysis.js';
-import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
@@ -180,6 +180,7 @@ export function start(doc = document, opts = {}) {
     const changed = next !== hintLevel;
     hintLevel = next;
     panel.setHintLevel(next);
+    if (changed) refreshBlunderBanner();
     if (redraw && changed && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
     return next;
   };
@@ -198,9 +199,13 @@ export function start(doc = document, opts = {}) {
       if (disabled) return;
       hintLevelTouched = true;
       const wasReady = hintLevelReady;
+      const prev = hintLevel;
       hintLevelReady = true;
       const next = setHintLevel(id, { redraw: true });
-      if (!wasReady && next === hintLevel && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      if (!wasReady && next === prev) {
+        refreshBlunderBanner();
+        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      }
       saveHintLevel(id, storage);
     },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
@@ -227,6 +232,18 @@ export function start(doc = document, opts = {}) {
   // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
+  const formatBlunderBanner = (v) => {
+    if (!v) return null;
+    if (v.kind === 'opp') {
+      const revealMove = hintLevelReady && hintLevel === 'full';
+      return { kind: 'opp', text: bannerText(v, { revealMove }) };
+    }
+    return { kind: v.kind, text: v.text };
+  };
+  const refreshBlunderBanner = () => {
+    if (disabled) return;
+    panel.setBanner(blunder && blunderOn && active ? formatBlunderBanner(blunder) : null);
+  };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
   let threatTouched = false;
@@ -504,6 +521,7 @@ export function start(doc = document, opts = {}) {
     hintLevelReady = true;
     if (disabled) return;
     if (!hintLevelTouched && lvl) setHintLevel(lvl, { redraw: false });
+    if (!wasReady || hintLevel !== prev) refreshBlunderBanner();
     if (active && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
       suggestions?.redraw();
       if (suggestions.hasResult) panel.setBarVisible(true, '');
@@ -511,6 +529,7 @@ export function start(doc = document, opts = {}) {
   }).catch(() => {
     const wasReady = hintLevelReady;
     hintLevelReady = true;
+    if (!disabled && !wasReady) refreshBlunderBanner();
     if (!disabled && active && (!lastState || lastState.userTurn) && !wasReady) {
       suggestions?.redraw();
       if (suggestions.hasResult) panel.setBarVisible(true, '');
@@ -525,9 +544,13 @@ export function start(doc = document, opts = {}) {
     if (ch?.[HINT_LEVEL_KEY]) safe(() => {
       hintLevelTouched = true;
       const wasReady = hintLevelReady;
+      const prev = hintLevel;
       hintLevelReady = true;
       const next = setHintLevel(normalizeHintLevel(ch[HINT_LEVEL_KEY].newValue), { redraw: true });
-      if (!wasReady && next === hintLevel && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      if (!wasReady && next === prev) {
+        refreshBlunderBanner();
+        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      }
     });
     if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); aiCache.clear(); });
     if (ch?.[THREAT_ALERTS_KEY]) safe(() => {
@@ -550,7 +573,7 @@ export function start(doc = document, opts = {}) {
     if (disabled) return;
     const prev = blunder;
     blunder = v && blunderOn && active ? v : null;
-    panel.setBanner(blunder ? { kind: blunder.kind, text: blunder.text } : null);
+    refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
       else clearBlunderMarks(board);

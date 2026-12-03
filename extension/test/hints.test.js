@@ -17,6 +17,7 @@ import { explainMove, MAX_WORDS, MAX_CHARS } from '../src/explainer.js';
 import { findOverlay } from '../src/overlay.js';
 import { SETTINGS_KEY } from '../src/rationale.js';
 import { THREAT_PLANNER_KEY } from '../src/threats.js';
+import { bannerText } from '../src/blunder.js';
 import { createDom, createClock, tick } from './fakedom.js';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -176,6 +177,62 @@ test('formatPrincipleHint redacts algebraic squares, UCI, and SAN tokens cleanly
     assert.doesNotMatch(out, sqRe);
     assert.doesNotMatch(out, sanRe);
   }
+
+  // Reviewer & QA regression vectors: boundaries (—/–/-///:), LAN, figurines, lowercase o-o, abbreviations, degenerate phrasing
+  const regressionCases = [
+    ['Play Bc4—targeting f7—to build pressure against the enemy king.', { move: 'f1c4' }],
+    ['Play Bc4/Bb5 to pressure the center.', { move: 'f1c4' }],
+    ['Compare Nf3/Bc4 for quick development.', {}],
+    ['Win immediately with Qxf7#—checkmate is forced.', {}],
+    ['Why:Nxc7+ wins the rook.', {}],
+    ['Play Ng1-f3 to develop.', { move: 'g1f3' }],
+    ['Play Qd1-h5 to threaten mate.', {}],
+    ['Play ♕xf7# to win on the spot.', {}],
+    ['Play o-o to tuck your king away safely.', {}],
+    ['Wait—O-O—keeps the king safe.', { move: 'e1g1' }],
+    ['Win with Qa4+—forcing the king to move.', { move: 'd1a4' }],
+    ['Promote with e8=Q+ to win the endgame.', {}],
+    ['Play Qxf7# and win immediately.', {}],
+    ['Push e4! to seize central space.', {}],
+    ['Avoid 1...Qh4+ by developing cleanly.', {}],
+    ['Control the e4-square and d5-square.', {}],
+    ['Attack the f7-pawn immediately.', {}],
+    ['Use (Nxc7+) to fork the king and rook.', {}],
+    ['Target f7, e5, and d4 to dominate the board.', {}],
+    ['Why: 1. e4 e5 2. Nf3 develops your knight.', {}],
+    ['1... c5', { move: 'c7c5' }],
+  ];
+  const broadSanRe = /(?:O-O(?:-O)?|o-o(?:-o)?|0-0(?:-0)?|[KQRBN♔♕♖♗♘♚♛♜♝♞](?:[a-h][1-8]?|[1-8])?[x×-]?[a-h][1-8]|♕|♘|♗|♖|♔)/;
+  for (const [input, opt] of regressionCases) {
+    const out = formatPrincipleHint(input, opt);
+    assert.ok(words(out) >= 2 && words(out) <= MAX_WORDS && out.length <= MAX_CHARS, `${input} -> ${out}`);
+    assert.doesNotMatch(out, sqRe, `leaked square in "${input}" -> "${out}"`);
+    assert.doesNotMatch(out, broadSanRe, `leaked SAN/figurine in "${input}" -> "${out}"`);
+    assert.doesNotMatch(out, /\(\)|-square|-pawn|key squares,\s+and\s+key squares|key squares\s+squares/i, `mangled "${input}" -> "${out}"`);
+    assert.doesNotMatch(out, /^(?:Key squares\.|And |With |Avoid by |Promote with |Push to )/i, `degenerate "${input}" -> "${out}"`);
+  }
+
+  // Exact structural checks on abbreviations & specific Reviewer/QA outputs
+  assert.equal(formatPrincipleHint('Develop pieces, e.g. knights and bishops, toward the center.'), 'Develop pieces, e.g. knights and bishops, toward the center.');
+  assert.equal(formatPrincipleHint('Capture exd6 e.p. to open the d-file.'), 'Capture e.p. to open the d-file.');
+  assert.equal(formatPrincipleHint('Play cxd5 e.p. to remove the passed pawn.', { move: 'c5d6' }), 'Play e.p. to remove the passed pawn.');
+  assert.equal(formatPrincipleHint('Win immediately with Qxf7#—checkmate is forced.'), 'Win immediately—checkmate is forced.');
+  assert.equal(formatPrincipleHint('Win with Qa4+—forcing the king to move.', { move: 'd1a4' }), 'Win—forcing the king to move.');
+  assert.equal(formatPrincipleHint('Why: 1. e4 e5 2. Nf3 develops your knight.'), 'Develops your knight.');
+  assert.equal(formatPrincipleHint('Control the e4-square.'), 'Control the central square.');
+  assert.equal(formatPrincipleHint('Control the e4-square and d5-square.'), 'Control key squares.');
+  assert.equal(formatPrincipleHint('Attack the f7-pawn immediately.'), 'Attack the key pawn immediately.');
+  assert.equal(formatPrincipleHint('Use (Nxc7+) to fork the king and rook.'), 'Fork the king and rook.');
+  assert.equal(formatPrincipleHint('Target f7, e5, and d4 to dominate the board.'), 'Target key squares to dominate the board.');
+  assert.equal(formatPrincipleHint('Promote with e8=Q+ to win the endgame.'), 'Promote to win the endgame.');
+  assert.equal(formatPrincipleHint('Play Qxf7# and win immediately.'), 'Win immediately.');
+  assert.equal(formatPrincipleHint('Push e4! to seize central space.'), 'Push your pawn to seize central space.');
+  assert.equal(formatPrincipleHint('Avoid 1...Qh4+ by developing cleanly.'), 'Avoid that threat by developing cleanly.');
+  assert.notEqual(formatPrincipleHint('1... c5', { move: 'c7c5' }), 'Key squares.');
+
+  // bannerText withhold SAN option
+  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }, { revealMove: false }), 'Opponent blundered! Find the winning move.');
+  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered! Take the gain: Bxg5');
 });
 
 // ---- 4. End-to-end content.js integration ----
@@ -552,6 +609,207 @@ test('content.js integration: Hint Ladder (Piece | Idea | Arrow), 0-cost live to
     assert.equal(moveEl(domRace).textContent, 'Hint · Idea');
     assert.equal(bodyEl(domRace).textContent.includes('Win the undefended queen.'), true);
     wRace.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+// ---- 5. Opponent-blunder banner redaction & Hint Ladder live sync ----
+test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes, anti-flashes, and syncs live toggles', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  const store = { [HINT_LEVEL_KEY]: 'piece', [SETTINGS_KEY]: { useAi: false } };
+  const storageListeners = [];
+  let goCalls = 0;
+
+  const storage = {
+    get: async (k) => (typeof k === 'string' && k in store ? { [k]: store[k] } : {}),
+    set: async (o) => Object.assign(store, o),
+  };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: {
+      local: storage,
+      onChanged: { addListener: (fn) => storageListeners.push(fn) },
+    },
+  };
+
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    constructor() { this.turn = 'w'; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('position fen ')) {
+        this.turn = s.split(' ')[3] || 'w';
+      } else if (s.startsWith('go')) {
+        goCalls++;
+        if (this.turn === 'b') {
+          say('info depth 10 multipv 1 score cp 20 pv g8f6');
+          say('bestmove g8f6');
+        } else {
+          say('info depth 10 multipv 1 score cp 900 pv c1g5 d7d6');
+          say('bestmove c1g5');
+        }
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  content.__resetEngine();
+
+  const bannerEl = (dom) => dom.doc.querySelector('[data-chessmate-banner]');
+  const hintPill = (dom, id) => dom.doc.querySelector(`[data-chessmate-hint-level="${id}"]`);
+  const moveEl = (dom) => dom.doc.querySelector('[data-chessmate-move]');
+
+  try {
+    // Part A: Opponent hangs queen (Qg5) while stored hintLevel is 'piece' -> banner hides ": Bxg5"
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'd4'] });
+    dom.movePiece('e2', 'e4');
+    dom.movePiece('e7', 'e5');
+    dom.movePiece('d2', 'd4');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/4310' }, chromeApi: api, storage,
+    });
+    await settle(clock, 300);
+
+    // Opponent blunders queen onto g5
+    dom.movePiece('d8', 'g5');
+    page.addMove('Qg5');
+    await settle(clock, 900);
+
+    assert.equal(bannerEl(dom)?.style.display, 'block');
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/, 'piece mode must not leak : Bxg5 in banner');
+    assert.equal(moveEl(dom)?.textContent, 'Move your bishop');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-piece-hint]')?.getAttribute('data-chessmate-piece-square'), 'c1');
+    assert.equal(Boolean(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]')), false);
+    const baseGoCalls = goCalls;
+
+    // Live click Piece -> Idea ('principle'): banner still omits ": Bxg5" (0 extra engine calls)
+    hintPill(dom, 'principle').click();
+    await tick();
+    assert.equal(goCalls, baseGoCalls);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/, 'principle mode must not leak : Bxg5 in banner');
+    assert.equal(moveEl(dom)?.textContent, 'Hint · Idea');
+
+    // Live click Idea -> Arrow ('full'): banner immediately reveals ": Bxg5" (0 extra engine calls)
+    hintPill(dom, 'full').click();
+    await tick();
+    assert.equal(goCalls, baseGoCalls);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Take the gain: Bxg5/);
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'));
+
+    // Live click Arrow -> Piece: banner immediately strips ": Bxg5"
+    hintPill(dom, 'piece').click();
+    await tick();
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+
+    // Cross-tab storage.onChanged Arrow -> Idea sync strips ": Bxg5"
+    for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'full' } }, 'local');
+    await tick();
+    assert.match(bannerEl(dom)?.textContent || '', /Take the gain: Bxg5/);
+    for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'principle' } }, 'local');
+    await tick();
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    w.stop();
+
+    // Part B: Deferred loadHintLevel resolving AFTER opponent blunder arrives never flashes ": Bxg5" while pending
+    content.__resetEngine();
+    let resolveHintGet;
+    const defStorage = {
+      get: (k) => (k === HINT_LEVEL_KEY ? new Promise((r) => { resolveHintGet = r; }) : Promise.resolve({})),
+      set: async () => {},
+    };
+    const apiDef = {
+      runtime: api.runtime,
+      storage: { local: defStorage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = apiDef;
+
+    const domDef = createDom();
+    const clockDef = createClock();
+    globalThis.MutationObserver = domDef.MutationObserver;
+    const pageDef = domDef.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'd4'] });
+    domDef.movePiece('e2', 'e4');
+    domDef.movePiece('e7', 'e5');
+    domDef.movePiece('d2', 'd4');
+    domDef.body.appendChild(el(domDef, 'button', 'abort-button', 'Abort'));
+
+    const wDef = content.start(domDef.doc, {
+      setTimer: clockDef.setTimer, clearTimer: clockDef.clearTimer, now: clockDef.now,
+      loc: { pathname: '/game/live/4311' }, chromeApi: apiDef, storage: defStorage,
+    });
+    await settle(clockDef, 300);
+    domDef.movePiece('d8', 'g5');
+    pageDef.addMove('Qg5');
+    await settle(clockDef, 900);
+
+    // While hintLevelReady is false: banner does NOT leak : Bxg5 even though hintLevel defaults to 'full'
+    assert.doesNotMatch(bannerEl(domDef)?.textContent || '', /Bxg5/, 'deferred pending: zero : Bxg5 banner flash');
+    assert.match(bannerEl(domDef)?.textContent || '', /Opponent blundered! Find the winning move\./);
+
+    // Once deferred storage resolves to 'full', banner immediately updates to include ": Bxg5"
+    resolveHintGet({ [HINT_LEVEL_KEY]: 'full' });
+    await tick();
+    assert.match(bannerEl(domDef)?.textContent || '', /Take the gain: Bxg5/);
+    wDef.stop();
+
+    // Part C: Early user click on 'full' while deferred storage is pending (!wasReady && next === prev) reveals banner cleanly
+    content.__resetEngine();
+    let resolvePending;
+    const earlyStorage = {
+      get: (k) => (k === HINT_LEVEL_KEY ? new Promise((r) => { resolvePending = r; }) : Promise.resolve({})),
+      set: async () => {},
+    };
+    const domEarly = createDom();
+    const clockEarly = createClock();
+    globalThis.MutationObserver = domEarly.MutationObserver;
+    const pageEarly = domEarly.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'd4'] });
+    domEarly.movePiece('e2', 'e4');
+    domEarly.movePiece('e7', 'e5');
+    domEarly.movePiece('d2', 'd4');
+    domEarly.body.appendChild(el(domEarly, 'button', 'abort-button', 'Abort'));
+
+    const wEarly = content.start(domEarly.doc, {
+      setTimer: clockEarly.setTimer, clearTimer: clockEarly.clearTimer, now: clockEarly.now,
+      loc: { pathname: '/game/live/4312' }, chromeApi: apiDef, storage: earlyStorage,
+    });
+    await settle(clockEarly, 300);
+    domEarly.movePiece('d8', 'g5');
+    pageEarly.addMove('Qg5');
+    await settle(clockEarly, 900);
+
+    assert.doesNotMatch(bannerEl(domEarly)?.textContent || '', /Bxg5/);
+    const goBeforeClick = goCalls;
+    hintPill(domEarly, 'full').click();
+    await tick();
+    assert.equal(goCalls, goBeforeClick);
+    assert.match(bannerEl(domEarly)?.textContent || '', /Take the gain: Bxg5/);
+    assert.ok(findOverlay(pageEarly.board)?.querySelector('[data-chessmate-arrow]'));
+    resolvePending({ [HINT_LEVEL_KEY]: 'piece' });
+    await tick();
+    assert.match(bannerEl(domEarly)?.textContent || '', /Take the gain: Bxg5/, 'early user click preserved');
+    wEarly.stop();
   } finally {
     content.__resetEngine();
     globalThis.chrome = prevChrome;

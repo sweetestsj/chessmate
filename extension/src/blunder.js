@@ -74,11 +74,12 @@ export function lossText(c) {
   return pawns >= 10 ? '~10+ pawns' : `~${pawns.toFixed(1)} pawns`;
 }
 
-/** Banner text for a verdict. */
-export function bannerText(v) {
+/** Banner text for a verdict. Pass `{ revealMove: false }` to withhold the `: <SAN>` reply hint (used in Piece/Idea hint modes). */
+export function bannerText(v, { revealMove = true } = {}) {
   if (!v) return '';
   const better = v.best?.san ? `, better was ${v.best.san}` : '';
   if (v.kind === 'user') return `Blunder: you lost ${lossText(v.classification)}${better}`;
+  if (!revealMove) return 'Opponent blundered! Find the winning move.';
   return `Opponent blundered! Take the gain${v.best?.san ? `: ${v.best.san}` : ''}`;
 }
 
