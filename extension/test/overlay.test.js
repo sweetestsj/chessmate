@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay } from '../src/overlay.js';
+import {
+  squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay,
+  drawThreats, clearThreats, showBlunderMarks, clearBlunderMarks, createOverlayController,
+} from '../src/overlay.js';
 
 test('squareCenter unflipped', () => {
   assert.deepEqual(squareCenter('a1'), { x: 6.25, y: 93.75 });
@@ -41,6 +44,7 @@ function el(tag) {
   const n = {
     tag, attrs, children: [], parentNode: null, className: '',
     setAttribute(k, v) { attrs[k] = v; },
+    hasAttribute(k) { return k in attrs; },
     appendChild(c) { c.parentNode = n; n.children.push(c); return c; },
     removeChild(c) { n.children.splice(n.children.indexOf(c), 1); c.parentNode = null; },
     get firstChild() { return n.children[0] || null; },
@@ -52,7 +56,7 @@ function el(tag) {
   };
   return n;
 }
-const doc = { createElementNS: (_ns, tag) => el(tag) };
+const doc = { createElementNS: (_ns, tag) => el(tag), defaultView: { matchMedia: () => ({ matches: false }) } };
 
 test('overlay create/update/remove', () => {
   const board = el('chess-board');
@@ -74,4 +78,47 @@ test('overlay create/update/remove', () => {
   removeArrow(board); // safe twice
   updateArrow(board, null);
   assert.equal(findOverlay(board), null);
+});
+
+test('overlay drawThreats/clearThreats: dashed crimson style, mate pulse, flip-aware, and isolated from arrow/marks', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+
+  updateArrow(board, { from: 'e2', to: 'e4' }, doc);
+  showBlunderMarks(board, { kind: 'user', square: 'd4' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  const svg = drawThreats(board, [
+    { kind: 'mate', from: 'h5', to: 'f7', text: 'Threat: mate on f7 with Qxf7#.' },
+    { kind: 'hanging', from: 'b4', to: 'c3', text: 'Threat: bishop on b4 attacks your undefended knight on c3.' },
+  ], doc);
+
+  assert.equal(svg.children.length, 3, 'arrow, marks, and threats live in separate <g> layers');
+  const layer = svg.querySelector('[data-chessmate-threats]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.children.length, 2);
+  const mateItem = layer.children[0];
+  const mateLine = mateItem.children[0];
+  const mateRing = mateItem.children[2];
+  assert.equal(mateLine.attrs.stroke, '#ef4444');
+  assert.equal(mateLine.attrs['stroke-dasharray'], '4 3');
+  assert.ok(Number(mateLine.attrs['stroke-width']) < 2.6, 'thinner than primary move arrow');
+  assert.equal(mateRing.tag, 'circle');
+  assert.equal(mateRing.attrs.stroke, '#ef4444');
+  assert.ok(mateRing.children.some((c) => c.tag === 'animate'), 'mate threat pulses when motion allowed');
+
+  // Removing primary arrow or blunder marks keeps threats intact
+  removeArrow(board);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-threats]'));
+  clearBlunderMarks(board);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-threats]'));
+
+  // Flipped controller redraws flipped coordinates & reducedMotion drops <animate>
+  const ctrl = createOverlayController(board, doc);
+  const unflippedY = Number(mateLine.attrs.y1);
+  ctrl.drawThreats([{ kind: 'mate', from: 'h5', to: 'f7' }], true, { reducedMotion: true });
+  const flippedLayer = findOverlay(board).querySelector('[data-chessmate-threats]');
+  assert.notEqual(Number(flippedLayer.children[0].children[0].attrs.y1), unflippedY);
+  assert.equal(flippedLayer.children[0].children[2].children.length, 0, 'reducedMotion suppresses pulse');
+
+  ctrl.clearThreats();
+  assert.equal(findOverlay(board), null, 'overlay svg removed when all layers clear');
 });

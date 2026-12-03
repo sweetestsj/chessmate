@@ -12,6 +12,7 @@ const OPENING_ROW_HEIGHT = 32;
 const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row)
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
+const THREAT_EST_HEIGHT = 44;
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -202,9 +203,9 @@ export function createPanel({
   onOpeningChange = () => {},
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, threatList = [], animKey = null;
   let barVisible = false, barStatus = '';
-  const sticky = () => !!(bannerSpec || warningText);
+  const sticky = () => !!(bannerSpec || warningText || threatList.length);
   const idleDisplay = () => (sticky() ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
   const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
@@ -327,6 +328,7 @@ export function createPanel({
     applyMode(activeMode ?? getMode());
     applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyBanner();
+    applyThreat();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
   }
@@ -458,6 +460,72 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  const normalizeThreatsInput = (list) => (
+    Array.isArray(list)
+      ? list
+          .filter((t) => t && typeof t.text === 'string' && t.text.trim())
+          .map((t) => ({ kind: t.kind ? String(t.kind) : 'threat', from: t.from || '', to: t.to || '', text: String(t.text).trim() }))
+      : []
+  );
+
+  function applyThreat() {
+    if (!els) return;
+    const has = threatList.length > 0;
+    if (!els.threat) {
+      if (!has) { applyLayout(); return; }
+      els.threat = doc.createElement('div');
+      Object.assign(els.threat.style, {
+        display: 'none', alignItems: 'baseline', gap: '6px',
+        margin: '4px 0 2px', padding: '4px 7px', borderRadius: '5px',
+        background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(245,158,11,0.55)',
+        borderLeft: '3px solid #ef4444', color: '#fde68a', fontSize: '11px', lineHeight: '1.3',
+        order: '0',
+      });
+      els.threatBadge = doc.createElement('span');
+      Object.assign(els.threatBadge.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+        background: 'rgba(239,68,68,0.22)', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.45)',
+      });
+      els.threatText = doc.createElement('span');
+      Object.assign(els.threatText.style, { minWidth: '0', fontWeight: '600' });
+      els.threat.append(els.threatBadge, els.threatText);
+      root.appendChild(els.threat);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.threat, 'display', 'none');
+      setTextIfChanged(els.threatBadge, '');
+      setTextIfChanged(els.threatText, '');
+      setAttrIfChanged(els.threat, 'data-chessmate-threat', '');
+      return;
+    }
+    const primary = threatList[0];
+    const extra = threatList.length > 1 ? ` (+${threatList.length - 1} more)` : '';
+    setTextIfChanged(els.threatBadge, 'THREAT');
+    setTextIfChanged(els.threatText, ` ${primary.text}${extra}`);
+    setStyleIfChanged(els.threat, 'display', 'flex');
+    setAttrIfChanged(els.threat, 'role', 'status');
+    setAttrIfChanged(els.threat, 'aria-label', 'Opponent threat');
+    setAttrIfChanged(els.threat, 'data-chessmate-threat', primary.kind || 'threat');
+  }
+
+  function setThreats(threats) {
+    const next = normalizeThreatsInput(threats);
+    const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
+    const curSig = threatList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
+    if (nextSig === curSig && (!next.length ? (!root || root.style.display === idleDisplay()) : (root && root.style.display !== 'none'))) return;
+    threatList = next;
+    if (threatList.length && !root) build();
+    if (!root) return;
+    if (threatList.length) show();
+    applyThreat();
+    applyCollapsed();
+    if (!threatList.length && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!threatList.length) setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
   function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
 
   function setBarVisible(visible, status = '') {
@@ -486,7 +554,7 @@ export function createPanel({
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
     const baseBarHeight = collapsed ? 42 : (openings.length ? BAR_HEIGHT : BAR_BASE_HEIGHT);
-    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0) + (bannerSpec ? BANNER_EST_HEIGHT : 0);
+    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0) + (bannerSpec ? BANNER_EST_HEIGHT : 0) + (threatList.length ? THREAT_EST_HEIGHT : 0);
     const estHeight = (hasSuggestion ? EST_HEIGHT : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !hasSuggestion
@@ -536,20 +604,24 @@ export function createPanel({
     setBarVisible,
     setBanner,
     setWarning,
+    setThreats,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
+    getThreats: () => threatList.map((t) => ({ ...t })),
     setCollapsed,
     isCollapsed: () => collapsed,
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
       if (root) {
+        applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();
         setTextIfChanged(els.moveText, '');
         setTextIfChanged(els.bookBadge, '');
         setStyleIfChanged(els.bookBadge, 'display', 'none');
         for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
+        if (root.style.display !== 'none') place();
       }
     },
     destroy() { if (root) { root.remove(); root = null; els = null; } },

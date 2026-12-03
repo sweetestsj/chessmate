@@ -106,6 +106,13 @@ Opening pattern selector (issue #37)
 - [ ] **Instant live switching:** switching between `Any (Engine)` and a matching opening on your turn re-renders immediately from cached analysis with zero extra engine searches.
 - [ ] **Fallbacks & priorities:** out-of-book lines, opposite color openings, tactical/mate overrides (`mate > 0` or `> 150 cp` book loss), and active opponent-blunder captures override/fall back seamlessly to Stockfish/Vibe (or the emphasised blunder capture).
 
+Opponent threat indicator (issue #39)
+- [ ] **0ms detection on your turn:** when the opponent threatens mate-in-1 (e.g. Scholar's mate `Qh5` eyeing `f7`), an active fork, an undefended piece/pawn, a lower-value-attacker winning capture, or has you in check, dashed crimson (`#ef4444`) arrow(s) + target ring appear on the board alongside a compact 1-line `THREAT` callout in the panel **immediately** (before Stockfish finishes).
+- [ ] **No overlap / coexistence:** threat arrows render on an isolated `<g data-chessmate-threats>` layer (thinner, dashed red) that coexists cleanly with the primary green best-move arrow and blunder marks without clobbering them, on both normal and flipped boards, with `pointer-events: none`.
+- [ ] **Zero false spam:** normal starting/opening moves (`1. e4 e5 2. Nf3 Nc6`), defended equal/losing trades (`Bb5` vs defended `Nc6`, `Bc4` eyeing king-defended `f7`), and pinned opponent pieces trigger **no** threat alerts.
+- [ ] **Turn & inactive gating (#22):** threats clear immediately on the opponent's turn and remain strictly off in the lobby, bot-picker, and game-over states.
+- [ ] **Options toggle:** `Opponent threat alerts` in Options defaults **ON** (`chessmate.threatAlerts`), persists across reloads, and toggling it **OFF** immediately removes active threat arrows and the panel `THREAT` callout on open chess.com tabs.
+
 Blunder detector (issue #18, tuned #33)
 Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *deliberately* hang a piece, e.g. as White 1.d4 e5 2.dxe5 then later put your bishop/knight/queen on an attacked square. To see an opponent blunder, play a weak bot (Beginner/Easy) and wait for it to hang a minor piece or queen. Do not use this in rated games.
 - [ ] Tuned thresholds (`blunder.js`): win-probability drop cut-offs are **10% inaccuracy / 15% mistake / 20% blunder** (under Lichess logistic `k = 0.00368208`), PLUS a centipawn-drop trigger (`lossCp >= 200`, with `drop >= 10%` and post-move eval `< +400 cp`) so hanging a bishop or knight (~250–300+ cp loss) is flagged even from slightly worse (`-150` to `-250 cp`) positions. Moves in already-decided positions (`>= +700 cp` or `<= -700 cp` both before and after) are still suppressed.

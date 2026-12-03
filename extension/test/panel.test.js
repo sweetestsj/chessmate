@@ -360,4 +360,54 @@ test('panel: Opening <select> row, Book badge, reasonLine(book), and sticky bar 
   assert.ok(top + 232 <= 680 - 8 + 1, `sticky bar top=${top} would clip bottom of 680px viewport`);
 });
 
+test('panel: compact THREAT callout renders 1-line warning (+1 more), survives result() & clear(), clears on setThreats([]), and stays plain text', () => {
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board });
 
+  panel.setThreats([
+    { kind: 'mate', from: 'h5', to: 'f7', text: 'Threat: mate on f7 with Qxf7#.' },
+    { kind: 'hanging', from: 'b4', to: 'c3', text: 'Threat: bishop on b4 attacks your undefended knight on c3.' },
+  ]);
+  const root = findPanel(dom.doc);
+  const threatEl = root.querySelector('[data-chessmate-threat]');
+  assert.ok(root && root.style.display !== 'none');
+  assert.ok(threatEl && threatEl.style.display === 'flex');
+  assert.equal(threatEl.getAttribute('data-chessmate-threat'), 'mate');
+  assert.ok(threatEl.textContent.includes('THREAT'));
+  assert.ok(threatEl.textContent.includes('Threat: mate on f7 with Qxf7#.'));
+  assert.ok(threatEl.textContent.includes('(+1 more)'));
+
+  // Survives suggestion result
+  panel.result('g7g6', { san: 'g6', text: 'Block the mate threat on f7.', source: 'engine' });
+  assert.equal(threatEl.style.display, 'flex');
+
+  // clear() clears move suggestion while preserving active threats (preventing overlay/panel desync on retries/null best)
+  panel.clear();
+  assert.equal(root.querySelector('[data-chessmate-move]').style.display, 'none');
+  assert.equal(threatEl.style.display, 'flex');
+  assert.equal(root.style.display, 'flex');
+  assert.equal(panel.getThreats().length, 2);
+
+  // Single threat drops (+1 more), XSS text stays literal
+  panel.result('g7g6', { san: 'g6', text: 'Block.', source: 'engine' });
+  panel.setThreats([{ kind: 'fork', from: 'c7', to: 'a8', text: '<img src=x> Threat: knight on c7 forks.' }]);
+  assert.ok(!threatEl.textContent.includes('(+1 more)'));
+  assert.ok(threatEl.textContent.includes('<img src=x>'));
+  assert.equal(threatEl.querySelectorAll('img').length, 0);
+
+  // Empty clears callout while keeping active suggestion
+  panel.setThreats([]);
+  assert.equal(threatEl.style.display, 'none');
+  assert.ok(!root.textContent.includes('THREAT'));
+  assert.notEqual(root.style.display, 'none');
+
+  // setThreats([]) when idle hides panel completely after clear()
+  panel.setThreats([{ kind: 'mate', from: 'h5', to: 'f7', text: 'Threat: mate on f7 with Qxf7#.' }]);
+  panel.clear();
+  assert.equal(threatEl.style.display, 'flex');
+  panel.setThreats([]);
+  assert.equal(threatEl.style.display, 'none');
+  assert.equal(root.style.display, 'none');
+});
