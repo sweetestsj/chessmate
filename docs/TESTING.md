@@ -99,12 +99,13 @@ Always-reachable Control Bar + 5-Vibe selector (issues #16, #35)
 - [ ] Reload the page / restart the browser: the chosen Vibe persists (`chessmate.mode`), and a second chess.com tab syncs automatically.
 - [ ] Panel clicks: Vibe pills, Opening `<select>`, and collapse/options controls are clickable (`pointer-events: auto`), while the rest of the container lets clicks pass through to chess.com (`pointer-events: none`).
 
-Opening pattern selector (issue #37)
+Opening pattern selector (issue #37, auto-hide #44)
 - [ ] The compact `Opening` `<select>` row sits cleanly inside the `260px` control bar (grouped into `Any (Engine)`, `White` openings/gambits, and `Black` defenses/gambits), hides cleanly when the bar is collapsed, and persists to `chessmate.opening` across reloads and tabs.
 - [ ] **Pre-game / inactive state (`Ready`):** picking an opening (e.g. `Italian Game` or `Sicilian Defense`) persists immediately while Stockfish, LLM calls, arrows, and blunder marks remain strictly zero/hidden.
 - [ ] **In-book moves:** when playing the matching color and position (including transpositions like `1. e4 Nc6 2. Nf3 e5`), ChessMate draws the book move arrow, displays the SAN heading + `Book · <Opening Name>` badge + `<= 25`-word opening plan, and shows `Source: Opening Book` (zero LLM calls even with `Use AI` enabled).
 - [ ] **Instant live switching:** switching between `Any (Engine)` and a matching opening on your turn re-renders immediately from cached analysis with zero extra engine searches.
 - [ ] **Fallbacks & priorities:** out-of-book lines, opposite color openings, tactical/mate overrides (`mate > 0` or `> 150 cp` book loss), and active opponent-blunder captures override/fall back seamlessly to Stockfish/Vibe (or the emphasised blunder capture).
+- [ ] **Auto-hide past opening phase (#44):** `Opening` stays visible pre-game/lobby/game-over, during moves 1–5 (`movesCount < 10`), and on deeper in-book lines (e.g. Fried Liver move 6), automatically hides once past move 5 and out of book (or with `< 24` pieces in an endgame) on both turns with tight panel positioning, and re-shows cleanly on game over, lobby return, or a new game.
 
 Opponent threat indicator (issue #39)
 - [ ] **0ms detection on your turn:** when the opponent threatens mate-in-1 (e.g. Scholar's mate `Qh5` eyeing `f7`), an active fork, an undefended piece/pawn, a lower-value-attacker winning capture, or has you in check, dashed crimson (`#ef4444`) arrow(s) + target ring appear on the board alongside a compact 1-line `THREAT` callout in the panel **immediately** (before Stockfish finishes).
