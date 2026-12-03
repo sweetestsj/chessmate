@@ -110,13 +110,13 @@ export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFA
  *
  * Deps: peek(fen) -> engine result|null (cache lookup, stm POV, optional .lines/.best),
  *       request(fen) -> Promise<result> (may reject: engine failure => no verdict),
- *       onVerdict(verdict|null), onMoveJudged(entry), enabled() -> bool.
+ *       onVerdict(verdict|null), onMoveJudged(entry), enabled() -> bool, alertsEnabled() -> bool.
  * Verdict: { kind:'user'|'opp', level:'blunder', fen, prevFen, ply, move:{uci,from,to,san}, best:{uci,san}|null,
  *            classification, text }.
  * A user verdict lives for 2 plies (shown while the opponent replies), an opponent verdict for 1.
  */
 export function createBlunderTracker({
-  peek, request, onVerdict = () => {}, onMoveJudged = () => {}, enabled = () => true, onError = () => {},
+  peek, request, onVerdict = () => {}, onMoveJudged = () => {}, enabled = () => true, alertsEnabled = () => true, onError = () => {},
   thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
@@ -126,13 +126,21 @@ export function createBlunderTracker({
   let current = null; // live verdict
   let pending = null; // unattributable change waiting to settle: {key, timer}
   const memo = new Map(); // positionKey -> side-to-move score derived while judging (saves engine calls)
+  const passiveQueue = []; // bounded queue for passive cache-only re-checks when alertsEnabled() is false
   const MAX_AGE = { user: 2, opp: 1 };
+  const MAX_PASSIVE = 8;
 
   const setVerdict = (v) => { current = v; try { onVerdict(v); } catch (e) { onError(e); } };
   const clearVerdict = () => { if (current) setVerdict(null); };
   const dropPending = () => { if (pending) { clearTimer(pending.timer); pending = null; } };
+  const savePassive = (item) => {
+    if (item.myEpoch !== epoch) return;
+    if (passiveQueue.some((p) => p.myEpoch === item.myEpoch && p.myPly === item.myPly && p.uci === item.uci)) return;
+    passiveQueue.push(item);
+    while (passiveQueue.length > MAX_PASSIVE) passiveQueue.shift();
+  };
   function hardReset(next, settled = false) {
-    epoch++; ply = 0; memo.clear(); dropPending(); clearVerdict();
+    epoch++; ply = 0; memo.clear(); passiveQueue.length = 0; dropPending(); clearVerdict();
     st = next || null;
     stSettled = !!(next && settled);
   }
@@ -152,28 +160,45 @@ export function createBlunderTracker({
     if (hit) return hit;
     try { return await request(fen); }
     catch (e) {
-      if (e && e.name === 'DroppedError' && myEpoch === epoch && enabled() && ply - myPly < MAX_AGE[kind]) {
+      if (e && e.name === 'DroppedError' && myEpoch === epoch && enabled() && alertsEnabled() && ply - myPly < MAX_AGE[kind]) {
         return peekScored(fen) || request(fen);
       }
       throw e;
     }
   };
 
-  async function judge(prevFen, curFen, uci, myEpoch, myPly, mover, userColor, gamePly = myPly) {
+  async function judge(prevFen, curFen, uci, myEpoch, myPly, mover, userColor, gamePly = myPly, { passiveOnly = false } = {}) {
     try {
       const kind = mover === userColor ? 'user' : 'opp';
+      const allowBackfill = () => !passiveOnly && !!alertsEnabled();
       // mover's score before the move (stm of prevFen = mover)
       let prevRes = peekScored(prevFen);
       let before = stmScore(prevFen);
-      if (!before) { prevRes = await getRes(prevFen, myEpoch, myPly, kind); before = scoreOf(prevRes); }
+      if (!before) {
+        if (!allowBackfill()) {
+          if (!passiveOnly) savePassive({ prevFen, curFen, uci, myEpoch, myPly, mover, userColor, gamePly });
+          return;
+        }
+        prevRes = await getRes(prevFen, myEpoch, myPly, kind);
+        before = scoreOf(prevRes);
+      }
       if (myEpoch !== epoch || !before) return;
       // mover's score after the move: prefer the line of the same move from the earlier MultiPV search
       let after = null;
       let curRes = null;
       const line = prevRes?.lines?.find((l) => uciOf(l.best) === uci && scoreOf(l));
       if (line) after = scoreOf(line);
-      else {
+      else if (allowBackfill()) {
         curRes = await getRes(curFen, myEpoch, myPly, kind);
+        const s = scoreOf(curRes);
+        after = s ? negate(s) : null;
+      } else {
+        const cachedCur = peekScored(curFen);
+        if (!cachedCur) {
+          if (!passiveOnly) savePassive({ prevFen, curFen, uci, myEpoch, myPly, mover, userColor, gamePly });
+          return;
+        }
+        curRes = cachedCur;
         const s = scoreOf(curRes);
         after = s ? negate(s) : null;
       }
@@ -182,7 +207,7 @@ export function createBlunderTracker({
       memo.set(positionKey(curFen), negate(after)); // stm-of-curFen POV, reused when the next ply is judged
       const c = classify(before, after, { thresholds, blunderCp, decidedCp });
       if (!c) return;
-      const freshForVerdict = ply - myPly < MAX_AGE[kind] && !(current && current.ply > myPly);
+      const freshForVerdict = !!alertsEnabled() && ply - myPly < MAX_AGE[kind] && !(current && current.ply > myPly);
       let best = null;
       let prevBest = null;
       if (c.level === 'blunder' && freshForVerdict) {
@@ -225,7 +250,7 @@ export function createBlunderTracker({
           lossCp: c.lossCp,
         });
       } catch (e) { onError(e); }
-      if (c.level !== 'blunder') return;
+      if (!alertsEnabled() || c.level !== 'blunder') return;
       if (ply - myPly >= MAX_AGE[kind] || (current && current.ply > myPly)) return; // too late or superseded by a newer ply
       const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
       const v = {
@@ -238,6 +263,25 @@ export function createBlunderTracker({
     } catch (e) {
       if (myEpoch === epoch && e && e.name !== 'AbortError' && e.name !== 'DroppedError') onError(e);
     }
+  }
+
+  function flushCached() {
+    try {
+      if (!enabled() || !passiveQueue.length) return;
+      const remaining = [];
+      for (const item of passiveQueue.splice(0)) {
+        if (item.myEpoch !== epoch) continue;
+        const prevRes = peekScored(item.prevFen);
+        const before = stmScore(item.prevFen);
+        const hasAfter = !!(prevRes?.lines?.find((l) => uciOf(l.best) === item.uci && scoreOf(l)) || peekScored(item.curFen));
+        if (before && hasAfter) {
+          judge(item.prevFen, item.curFen, item.uci, item.myEpoch, item.myPly, item.mover, item.userColor, item.gamePly, { passiveOnly: true });
+        } else {
+          remaining.push(item);
+        }
+      }
+      for (const item of remaining) savePassive(item);
+    } catch (e) { onError(e); }
   }
 
   function accept(next, path) {
@@ -262,6 +306,7 @@ export function createBlunderTracker({
   function observe(state) {
     try {
       if (!enabled()) { if (st || current) hardReset(null); return; }
+      if (!alertsEnabled() && current) clearVerdict();
       const { fen, moves, orient } = state || {};
       const key = positionKey(fen);
       if (!key || !Array.isArray(moves) || (orient !== 'w' && orient !== 'b')) return;
@@ -299,5 +344,6 @@ export function createBlunderTracker({
     get ply() { return ply; },
     get epoch() { return epoch; },
     clearVerdict,
+    flushCached,
   };
 }

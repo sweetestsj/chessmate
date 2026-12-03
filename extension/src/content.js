@@ -235,6 +235,8 @@ export function start(doc = document, opts = {}) {
   // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
+  let blunderReady = typeof storage?.get !== 'function';
+  let blunderTouched = false;
   const formatBlunderBanner = (v) => {
     if (!v) return null;
     if (v.kind === 'opp') {
@@ -245,7 +247,7 @@ export function start(doc = document, opts = {}) {
   };
   const refreshBlunderBanner = () => {
     if (disabled) return;
-    panel.setBanner(blunder && blunderOn && active ? formatBlunderBanner(blunder) : null);
+    panel.setBanner(blunder && blunderReady && blunderOn && active ? formatBlunderBanner(blunder) : null);
   };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
@@ -575,7 +577,7 @@ export function start(doc = document, opts = {}) {
   const showVerdict = (v) => {
     if (disabled) return;
     const prev = blunder;
-    blunder = v && blunderOn && active ? v : null;
+    blunder = v && blunderReady && blunderOn && active ? v : null;
     refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
@@ -584,19 +586,30 @@ export function start(doc = document, opts = {}) {
     if ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp')) suggestions.redraw(); // arrow emphasis on/off
   };
 
+  const clearBlunderUi = () => {
+    try { tracker.clearVerdict(); } catch { /* ignore */ }
+    showVerdict(null);
+  };
+
   const tracker = createBlunderTracker({
     peek: (fen) => scheduler.peek(fen),
     request: (fen) => {
-      if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      if (disabled || !active || !blunderReady || !blunderOn) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' });
     },
-    enabled: () => blunderOn && !disabled && active,
+    enabled: () => !disabled && active,
+    alertsEnabled: () => blunderReady && blunderOn,
     onVerdict: showVerdict,
     onMoveJudged: (entry) => { if (!disabled && active) recorder.recordMove(entry); },
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
 
-  Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => { if (typeof v === 'boolean') { blunderOn = v; if (!v) tracker.reset(); } }).catch(() => {});
+  Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => {
+    blunderReady = true;
+    if (disabled) return;
+    if (!blunderTouched && typeof v === 'boolean') blunderOn = v;
+    if (!blunderOn) clearBlunderUi();
+  }).catch(() => { blunderReady = true; });
   Promise.resolve(safe(() => loadThreatAlerts(storage))).then((v) => {
     threatAlertsReady = true;
     if (disabled) return;
@@ -618,7 +631,13 @@ export function start(doc = document, opts = {}) {
     if (!disabled && threatPlannerOn && active && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
-    if (area === 'local' && ch?.[BLUNDER_KEY]) { blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue); if (!blunderOn) tracker.reset(); }
+    if (disabled || area !== 'local') return;
+    if (ch?.[BLUNDER_KEY]) {
+      blunderTouched = true;
+      blunderReady = true;
+      blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue);
+      if (!blunderOn) clearBlunderUi();
+    }
   }));
 
   const controller = createTurnController({
@@ -627,7 +646,12 @@ export function start(doc = document, opts = {}) {
       if (disabled || !active) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
       return scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
     },
-    onArrow: (best, res, fen) => { if (board && !disabled && active) suggestions.setResult(res, fen); },
+    onArrow: (best, res, fen) => {
+      if (board && !disabled && active) {
+        suggestions.setResult(res, fen);
+        try { tracker.flushCached?.(); } catch { /* ignore */ }
+      }
+    },
     onClear: () => suggestions.clear(),
     onError: (e) => { if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e); },
     setTimer, clearTimer, now,

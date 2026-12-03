@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGameRecorder, computeAccuracy, estimateRating, buildRecap, DEFAULT_MAX_PLIES, MAX_MOMENT_WORDS } from '../src/recap.js';
-import { createBlunderTracker, winProb } from '../src/blunder.js';
+import { createBlunderTracker, winProb, BLUNDER_KEY } from '../src/blunder.js';
 import { applyMove, positionKey, sanOf } from '../src/san.js';
 import { findOverlay } from '../src/overlay.js';
 import { createDom, createClock, tick } from './fakedom.js';
@@ -498,3 +498,244 @@ test('content.js integration: game over (neg:game-over) shows recap with zero St
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('blunder.js alertsEnabled: false suppresses request() & onVerdict while still firing onMoveJudged via cache/flushCached', async () => {
+  const g = playLine(['e2e4', 'e7e5', 'd1h5', 'b8c6']);
+  const k = (f) => positionKey(f);
+  const cache = new Map([
+    [k(g.fens[0]), { evalCp: 25, best: { from: 'e2', to: 'e4' }, lines: [{ best: { from: 'e2', to: 'e4' }, evalCp: 25 }] }],
+  ]);
+  let requests = 0;
+  const verdicts = [];
+  const judged = [];
+  const rec = createGameRecorder();
+  let alerts = false;
+
+  const tr = createBlunderTracker({
+    peek: (f) => cache.get(k(f)) || null,
+    request: async () => { requests++; throw new Error('must not request when alertsEnabled is false'); },
+    enabled: () => true,
+    alertsEnabled: () => alerts,
+    onVerdict: (v) => verdicts.push(v),
+    onMoveJudged: (e) => { judged.push(e); rec.recordMove(e); },
+    setTimer: () => 1,
+    clearTimer: () => {},
+  });
+
+  tr.observe({ fen: g.fens[0], moves: [], orient: 'w' });
+  // 1. e4: scored synchronously from MultiPV line
+  tr.observe({ fen: g.fens[1], moves: g.sans.slice(0, 1), orient: 'w' });
+  // 1... e5: g.fens[2] not yet cached -> queued passively (0 request() calls)
+  tr.observe({ fen: g.fens[2], moves: g.sans.slice(0, 2), orient: 'w' });
+  assert.equal(requests, 0);
+  assert.equal(rec.size, 1);
+
+  // Simulate user-turn controller caching g.fens[2], then flushCached()
+  cache.set(k(g.fens[2]), {
+    evalCp: 30,
+    best: { from: 'g1', to: 'f3' },
+    lines: [{ best: { from: 'g1', to: 'f3' }, evalCp: 30 }, { best: { from: 'd1', to: 'h5' }, evalCp: -450 }],
+  });
+  tr.flushCached();
+  assert.equal(requests, 0);
+  assert.equal(rec.size, 2, '1... e5 scored passively once turn analysis cached fens[2]');
+
+  // 2. Qh5?? (blunder in MultiPV line): recorded in onMoveJudged, NO verdict emitted
+  tr.observe({ fen: g.fens[3], moves: g.sans.slice(0, 3), orient: 'w' });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(requests, 0);
+  assert.equal(verdicts.length, 0, 'alertsEnabled: false suppresses live blunder verdict');
+  assert.equal(tr.verdict, null);
+  assert.deepEqual(rec.snapshot().map((e) => [e.ply, e.mover, e.san]), [
+    [1, 'user', 'e4'],
+    [2, 'opp', 'e5'],
+    [3, 'user', 'Qh5'],
+  ]);
+  assert.equal(rec.snapshot()[2].classification, 'blunder');
+});
+
+test('content.js regression: blunderAlerts: false from start AND mid-game toggle OFF keep zero extra engine calls/marks while preserving post-game recap (PR #51 QA)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  // Game: 1. e4 e5 2. Qh5?? Nc6 3. Qxf7+ (5 plies; user blunders on Qh5, then plays Qxf7+ after toggling off)
+  const g = playLine(['e2e4', 'e7e5', 'd1h5', 'b8c6', 'h5f7']);
+  const k = (f) => positionKey(f);
+  const workerEvals = {
+    [k(g.fens[0])]: [
+      'info depth 10 multipv 1 score cp 25 pv e2e4 e7e5',
+      'info depth 10 multipv 2 score cp 20 pv d2d4 d7d5',
+      'bestmove e2e4',
+    ],
+    [k(g.fens[1])]: [
+      'info depth 10 multipv 1 score cp -25 pv e7e5 g1f3',
+      'bestmove e7e5',
+    ],
+    [k(g.fens[2])]: [
+      'info depth 10 multipv 1 score cp 30 pv g1f3 b8c6',
+      'info depth 10 multipv 2 score cp -450 pv d1h5 g7g6',
+      'bestmove g1f3',
+    ],
+    [k(g.fens[3])]: [
+      'info depth 10 multipv 1 score cp 460 pv b8c6 g2g3',
+      'bestmove b8c6',
+    ],
+    [k(g.fens[4])]: [
+      'info depth 10 multipv 1 score cp 200 pv h5f7 e8d8',
+      'info depth 10 multipv 2 score cp -470 pv f1c4 g8f6',
+      'bestmove h5f7',
+    ],
+  };
+
+  let goFens = [];
+  const storageListeners = [];
+  const store = { [BLUNDER_KEY]: false };
+  const storage = {
+    get: async (keys) => (typeof keys === 'string' && keys in store ? { [keys]: store[keys] } : {}),
+    set: async (o) => Object.assign(store, o),
+  };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: { local: storage, onChanged: { addListener: (fn) => storageListeners.push(fn) } },
+  };
+
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    constructor() { this.fen = START; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('position fen ')) this.fen = s.slice('position fen '.length).split(' moves ')[0];
+      else if (s.startsWith('go')) {
+        goFens.push(k(this.fen));
+        const lines = workerEvals[k(this.fen)] || ['info depth 10 multipv 1 score cp 0 pv e2e4', 'bestmove e2e4'];
+        for (const l of lines) say(l);
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  const settle = async (clock, ms = 1000, step = 40) => {
+    for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
+  };
+  const el = (dom, tag, cls = '', text = '') => {
+    const n = dom.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+
+  try {
+    // Case 1: blunderAlerts: false from game start
+    content.__resetEngine();
+    goFens = [];
+    const dom1 = createDom();
+    const clock1 = createClock();
+    globalThis.MutationObserver = dom1.MutationObserver;
+    const page1 = dom1.makeLivePage({ moveListEmpty: true });
+    dom1.body.appendChild(el(dom1, 'button', 'abort-button', 'Abort'));
+
+    const w1 = content.start(dom1.doc, { setTimer: clock1.setTimer, clearTimer: clock1.clearTimer, now: clock1.now, loc: { pathname: '/game/live/6001' }, chromeApi: api, storage });
+    await settle(clock1, 1000);
+
+    // 1. e4
+    dom1.movePiece('e2', 'e4'); page1.addMove('e4');
+    await settle(clock1, 600);
+    // 1... e5
+    dom1.movePiece('e7', 'e5'); page1.addMove('e5');
+    await settle(clock1, 1000);
+    // 2. Qh5?? (user blunder)
+    dom1.movePiece('d1', 'h5'); page1.addMove('Qh5');
+    await settle(clock1, 600);
+    // Zero blunder marks & banner during play
+    assert.equal(findOverlay(page1.board)?.querySelector('[data-chessmate-marks]') || null, null, 'blunderAlerts: false -> no blunder marks');
+    assert.ok(!dom1.doc.querySelector('[data-chessmate-banner]') || dom1.doc.querySelector('[data-chessmate-banner]').style.display === 'none', 'blunderAlerts: false -> no blunder banner');
+
+    // 2... Nc6
+    dom1.movePiece('b8', 'c6'); page1.addMove('Nc6');
+    await settle(clock1, 1000);
+
+    // Zero extra low-priority backfill searches (only user-turn fens[0], fens[2], fens[4] were analyzed)
+    assert.equal(goFens.includes(k(g.fens[1])), false, 'no low-priority engine call on fens[1]');
+    assert.equal(goFens.includes(k(g.fens[3])), false, 'no low-priority engine call on fens[3]');
+    assert.deepEqual(goFens, [k(g.fens[0]), k(g.fens[2]), k(g.fens[4])]);
+
+    // Trigger neg:game-over -> POST-GAME RECAP STILL APPEARS!
+    const modal1 = el(dom1, 'div', 'game-over-modal-component', 'Black Won by Resignation');
+    dom1.body.appendChild(modal1);
+    await settle(clock1, 500);
+
+    const rec1 = dom1.doc.querySelector('[data-chessmate-recap]');
+    assert.ok(rec1 && rec1.style.display === 'flex', 'POST-GAME RECAP shown when blunderAlerts is false');
+    assert.match(rec1.textContent, /Move 2: Qh5\?\?/);
+    assert.match(dom1.doc.querySelector('[data-chessmate-recap-stats]')?.textContent || '', /\d+% · ~\d+/);
+    assert.equal(goFens.length, 3, 'zero post-game Stockfish calls');
+    w1.stop();
+
+    // Case 2: blunderAlerts starts true, user blunders (banner + marks shown), then toggled OFF mid-game
+    content.__resetEngine();
+    goFens = [];
+    store[BLUNDER_KEY] = true;
+    const dom2 = createDom();
+    const clock2 = createClock();
+    globalThis.MutationObserver = dom2.MutationObserver;
+    const page2 = dom2.makeLivePage({ moveListEmpty: true });
+    dom2.body.appendChild(el(dom2, 'button', 'abort-button', 'Abort'));
+
+    const w2 = content.start(dom2.doc, { setTimer: clock2.setTimer, clearTimer: clock2.clearTimer, now: clock2.now, loc: { pathname: '/game/live/6002' }, chromeApi: api, storage });
+    await settle(clock2, 1000);
+
+    // 1. e4 e5 2. Qh5?? (user blunder -> marks + banner visible)
+    dom2.movePiece('e2', 'e4'); page2.addMove('e4');
+    await settle(clock2, 600);
+    dom2.movePiece('e7', 'e5'); page2.addMove('e5');
+    await settle(clock2, 1000);
+    dom2.movePiece('d1', 'h5'); page2.addMove('Qh5');
+    await settle(clock2, 600);
+
+    assert.ok(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]'), 'blunder mark shown while blunderAlerts is true');
+    assert.equal(dom2.doc.querySelector('[data-chessmate-banner]')?.style.display, 'block', 'blunder banner shown while blunderAlerts is true');
+
+    // Toggle blunderAlerts OFF mid-game via storage.onChanged
+    store[BLUNDER_KEY] = false;
+    for (const fn of storageListeners) fn({ [BLUNDER_KEY]: { newValue: false } }, 'local');
+    await tick();
+
+    // Marks & banner clear immediately!
+    assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]') || null, null, 'blunder marks cleared immediately when toggled off');
+    assert.equal(dom2.doc.querySelector('[data-chessmate-banner]')?.style.display, 'none', 'blunder banner cleared immediately when toggled off');
+
+    // Play 2... Nc6 3. Qxf7+ after toggling off -> zero low-priority backfill on fens[3]/fens[5], moves still recorded
+    const goCountAtToggle = goFens.length;
+    dom2.movePiece('b8', 'c6'); page2.addMove('Nc6');
+    await settle(clock2, 1000);
+    dom2.pieces.f7.remove();
+    dom2.movePiece('h5', 'f7'); page2.addMove('Qxf7+');
+    await settle(clock2, 600);
+
+    assert.equal(goFens.slice(goCountAtToggle).includes(k(g.fens[3])), false, 'no low-priority backfill on fens[3] after toggle off');
+    assert.equal(goFens.slice(goCountAtToggle).includes(k(g.fens[5])), false, 'no low-priority backfill on fens[5] after toggle off');
+    assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]') || null, null, 'still no blunder marks after toggle off');
+
+    // Game over -> POST-GAME RECAP shows with moves from both before (Qh5??) and after (Qxf7+) toggle off!
+    dom2.body.appendChild(el(dom2, 'div', 'game-over-modal-component', 'Checkmate'));
+    await settle(clock2, 500);
+    const rec2 = dom2.doc.querySelector('[data-chessmate-recap]');
+    assert.ok(rec2 && rec2.style.display === 'flex', 'POST-GAME RECAP shown after mid-game blunderAlerts toggle off');
+    assert.match(rec2.textContent, /Move 2: Qh5\?\?/);
+    assert.match(rec2.textContent, /Move 3: Qxf7\+/);
+    w2.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
