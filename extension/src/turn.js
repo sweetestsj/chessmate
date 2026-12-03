@@ -14,7 +14,6 @@ function insertFigurine(text, letter) {
   const m = /^(\d*(?:\.|…)+)(.*)$/.exec(text);
   if (m) return m[1] + insertFigurine(m[2], letter);
   if (/^[a-h](?:x[a-h])?[18]=?[QRBN][+#!?]*$/i.test(text)) return text;
-  if (/^[a-h](?:x[a-h])?[18][+#!?]*$/.test(text)) return text.replace(/^([a-h](?:x[a-h])?[18])/, '$1' + letter);
   return text.startsWith(letter) ? text : letter + text;
 }
 

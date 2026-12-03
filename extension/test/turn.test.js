@@ -150,4 +150,17 @@ test('moveText ignores HTML comment nodes, avoids doubling figurine letters, and
   assert.equal(moveText(mkEl('div', {}, [txt('♘f3')])), 'f3');
   assert.equal(moveText(mkEl('div', {}, [txt('\uE005f3')])), 'f3');
   assert.equal(moveText(node('♘f3')), 'f3');
+
+  // Back-rank piece moves (target rank 1 or 8) must NOT be rewritten as promotions
+  assert.equal(moveText(node('d1+', 'Q')), 'Qd1+');
+  assert.equal(moveText(node('a8', 'B')), 'Ba8');
+  assert.equal(moveText(node('h1#', 'R')), 'Rh1#');
+  assert.equal(moveText(node('b8', 'N')), 'Nb8');
+  assert.equal(moveText(node('e1', 'K')), 'Ke1');
+  assert.equal(moveText(node('1...d8+', 'Q')), '1...Qd8+');
+  assert.equal(moveText(node('1...Qd8+', 'Q')), '1...Qd8+');
+  assert.equal(moveText(mkEl('div', { 'data-figurine': 'Q' }, [txt('d1+')])), 'Qd1+');
+  assert.equal(moveText(mkEl('div', {}, [fig('B', [txt('a8')])])), 'Ba8');
+  assert.equal(moveText(mkEl('div', {}, [fig('R', [txt('axb8')])])), 'Raxb8');
+  assert.equal(moveText(mkEl('div', {}, [txt('e8='), fig('Q'), txt('+')])), 'e8=Q+');
 });
