@@ -7,7 +7,11 @@ const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
-const BAR_HEIGHT = 96;  // compact control bar height (header + 5-vibe pills)
+const BAR_BASE_HEIGHT = 96;  // compact bar height without opening row (backwards compatible)
+const OPENING_ROW_HEIGHT = 32;
+const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row)
+const WARN_EST_HEIGHT = 56;
+const BANNER_EST_HEIGHT = 48;
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -172,6 +176,7 @@ function findAvoidRects(doc) {
 }
 
 export function reasonLine(source, reason) {
+  if (source === 'book') return { text: 'Source: Opening Book', link: null };
   if (source === 'llm') return { text: 'Source: AI', link: null };
   if (source === 'engine' && !reason) return { text: 'Source: Engine', link: null };
   if (!reason || reason === 'no key') return { text: 'Source: Engine · no API key · ', link: 'add an API key in options' };
@@ -185,20 +190,31 @@ export const setAttrIfChanged = (el, k, v) => { v = String(v); if (getAttr(el, k
 export const setTextIfChanged = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 const setStyleIfChanged = (el, k, v) => { v = String(v); if (el.style[k] !== v) el.style[k] = v; };
 
-export function createPanel({ doc = document, getBoard = () => null, openOptions = () => {}, modes = [], getMode = () => null, onModeChange = () => {} } = {}) {
+export function createPanel({
+  doc = document,
+  getBoard = () => null,
+  openOptions = () => {},
+  modes = [],
+  getMode = () => null,
+  onModeChange = () => {},
+  openings = [],
+  getOpening = () => 'any',
+  onOpeningChange = () => {},
+} = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, hasSuggestion = false, bannerSpec = null, warningText = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, hasSuggestion = false, bannerSpec = null, warningText = null, animKey = null;
   let barVisible = false, barStatus = '';
   const sticky = () => !!(bannerSpec || warningText);
   const idleDisplay = () => (sticky() ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => modes.find((m) => m.id === id)?.label || '';
+  const openingLabelById = (id) => openings.find((o) => o.id === id)?.label || '';
 
   function build() {
     root = doc.createElement('div');
     root.setAttribute(PANEL_ATTR, '');
     Object.assign(root.style, {
       position: 'fixed', zIndex: '2147483000', pointerEvents: 'none', display: 'none',
-      boxSizing: 'border-box', padding: '10px 12px', borderRadius: '8px', maxHeight: '60vh', overflow: 'hidden',
+      boxSizing: 'border-box', padding: '10px 12px', borderRadius: '8px', maxHeight: '75vh', overflow: 'hidden',
       background: 'rgba(30,29,27,0.96)', color: '#f4f4f4', font: '14px/1.45 system-ui, sans-serif',
       border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 2px 10px rgba(0,0,0,0.45)',
     });
@@ -215,8 +231,17 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     els.title.textContent = 'ChessMate';
     els.toggle.setAttribute('role', 'button');
     els.toggle.addEventListener('click', (e) => { e.preventDefault?.(); e.stopPropagation?.(); setCollapsed(!collapsed); });
-    els.move = add(root, 'div', { fontSize: '22px', fontWeight: '700', margin: '4px 0 2px' });
+
+    els.move = add(root, 'div', { display: 'none', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: '4px 0 2px' });
     els.move.setAttribute('data-chessmate-move', '');
+    els.moveText = add(els.move, 'span', { fontSize: '22px', fontWeight: '700', lineHeight: '1.2' });
+    els.bookBadge = add(els.move, 'span', {
+      display: 'none', fontSize: '10px', fontWeight: '700', letterSpacing: '0.02em',
+      padding: '2px 6px', borderRadius: '999px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      maxWidth: '165px', background: 'rgba(129,182,76,0.18)', color: '#a9df75', border: '1px solid rgba(129,182,76,0.45)',
+    });
+    els.bookBadge.setAttribute('data-chessmate-book-badge', '');
+
     els.body = add(root, 'div', {});
     els.body.setAttribute('data-chessmate-body', '');
     els.whyLabel = add(els.body, 'div', { fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7' });
@@ -228,6 +253,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     Object.assign(els.link.style, { pointerEvents: 'auto', color: '#9ccc65', cursor: 'pointer', textDecoration: 'underline' });
     els.link.setAttribute('role', 'button');
     els.link.addEventListener('click', (e) => { e.preventDefault(); openOptions(); });
+
     // compact segmented Vibe selector: outside the collapsible body (index 3)
     els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto', margin: '6px 0 0' });
     els.modes.setAttribute('role', 'radiogroup');
@@ -249,6 +275,49 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
       els.modeBtns[m.id] = b;
     }
+
+    // compact Opening selector row: outside the collapsible body (index 4)
+    els.openingRow = add(root, 'div', {
+      display: openings.length ? 'flex' : 'none', alignItems: 'center', gap: '6px',
+      margin: '6px 0 0', pointerEvents: 'auto',
+    });
+    els.openingRow.setAttribute('data-chessmate-opening-row', '');
+    els.openingLabel = add(els.openingRow, 'span', {
+      fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+    });
+    els.openingLabel.textContent = 'Opening';
+    els.openingSelect = add(els.openingRow, 'select', {
+      flex: '1', minWidth: '0', pointerEvents: 'auto', cursor: 'pointer',
+      background: '#2a2926', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.18)',
+      borderRadius: '4px', padding: '3px 6px', fontSize: '11px', fontWeight: '600',
+    });
+    els.openingSelect.setAttribute('data-chessmate-opening', '');
+    els.openingSelect.setAttribute('aria-label', 'Opening pattern');
+    const groups = new Map();
+    for (const o of openings) {
+      const opt = doc.createElement('option');
+      opt.value = o.id;
+      opt.setAttribute('value', o.id);
+      opt.textContent = o.label;
+      if (o.title) opt.setAttribute('title', o.title);
+      if (o.group) {
+        let grp = groups.get(o.group);
+        if (!grp) {
+          grp = doc.createElement('optgroup');
+          grp.setAttribute('label', o.group);
+          groups.set(o.group, grp);
+          els.openingSelect.appendChild(grp);
+        }
+        grp.appendChild(opt);
+      } else {
+        els.openingSelect.appendChild(opt);
+      }
+    }
+    els.openingSelect.addEventListener('change', (e) => {
+      e?.stopPropagation?.();
+      onOpeningChange(els.openingSelect.value);
+    });
+
     // fair-play warning (live games vs a person): always visible, not part of the collapsible body, no dismiss control
     els.warn = add(root, 'div', { display: 'none', margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35',
       color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none' });
@@ -256,6 +325,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     els.warn.setAttribute('data-chessmate-warning', 'live-game');
     applyWarning();
     applyMode(activeMode ?? getMode());
+    applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyBanner();
     applyCollapsed();
     (doc.body || doc.documentElement).appendChild(root);
@@ -280,19 +350,29 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
+  function applyOpening(id) {
+    activeOpening = id || 'any';
+    if (!els || !els.openingSelect) return;
+    if (els.openingSelect.value !== activeOpening) els.openingSelect.value = activeOpening;
+    if (!hasSuggestion && collapsed) applyCollapsed();
+  }
+
   function applyCollapsed() {
     if (!els) return;
     setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion ? 'none' : 'block');
-    setStyleIfChanged(els.move, 'display', hasSuggestion ? 'block' : 'none');
+    setStyleIfChanged(els.move, 'display', hasSuggestion ? 'flex' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
+    setStyleIfChanged(els.openingRow, 'display', openings.length && (hasSuggestion || !collapsed) ? 'flex' : 'none');
     if (hasSuggestion) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
       setStyleIfChanged(root, 'padding', '10px 12px');
       setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'suggestion');
     } else {
-      const lbl = collapsed && modes.length ? modeLabelById(activeMode ?? getMode()) : '';
-      const statusTxt = collapsed && lbl ? (barStatus ? `${barStatus} · ${lbl}` : lbl) : barStatus;
+      const modeLbl = collapsed && modes.length ? modeLabelById(activeMode ?? getMode()) : '';
+      const curOp = activeOpening ?? getOpening();
+      const opLbl = collapsed && openings.length && curOp && curOp !== 'any' ? openingLabelById(curOp) : '';
+      const statusTxt = collapsed ? [barStatus, modeLbl, opLbl].filter(Boolean).join(' · ') : barStatus;
       if (statusTxt) {
         setTextIfChanged(els.status, statusTxt);
         setStyleIfChanged(els.status, 'display', 'inline');
@@ -313,15 +393,14 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', label: 'Opponent blunder' },
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
-  // while it is active the panel is a flex column and CSS `order` puts the banner right under the header.
-  // While the banner or the fair-play warning is shown the panel is a flex column and CSS `order` puts them under the header.
+  // while the banner or the fair-play warning is shown the panel is a flex column and CSS `order` puts them under the header.
   function applyLayout() {
     if (!els) return;
     const flex = sticky();
     setStyleIfChanged(root, 'flexDirection', flex ? 'column' : '');
     if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
     setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
-    for (const e of [els.move, els.body, els.modes]) setStyleIfChanged(e, 'order', flex ? '1' : '');
+    for (const e of [els.move, els.body, els.modes, els.openingRow]) setStyleIfChanged(e, 'order', flex ? '1' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -362,6 +441,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     applyCollapsed();
     if (!bannerSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
     else if (!bannerSpec) setStyleIfChanged(root, 'display', sticky() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
   }
 
   /** Persistent, prominent warning (not collapsible/dismissable). Pass null to remove. */
@@ -375,6 +455,7 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     if (warningText) { place(); setStyleIfChanged(root, 'display', 'flex'); }
     else if (!sticky() && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
     applyLayout();
+    if (root.style.display !== 'none') place();
   }
 
   function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
@@ -404,11 +485,13 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
     const b = getBoard();
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
-    const estHeight = hasSuggestion ? EST_HEIGHT : (collapsed ? 42 : BAR_HEIGHT);
+    const baseBarHeight = collapsed ? 42 : (openings.length ? BAR_HEIGHT : BAR_BASE_HEIGHT);
+    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0) + (bannerSpec ? BANNER_EST_HEIGHT : 0);
+    const estHeight = (hasSuggestion ? EST_HEIGHT : baseBarHeight) + stickyExtra;
     const avoidRects = !hasSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !hasSuggestion
       ? choosePanelPosition({ boardRect: rect, vw, vh, width: PANEL_WIDTH, estHeight, anchorTop: findMoveListBottom(doc), avoidRects })
-      : panelPosition(rect, vw, vh, PANEL_WIDTH, findMoveListBottom(doc));
+      : panelPosition(rect, vw, vh, PANEL_WIDTH, findMoveListBottom(doc), estHeight);
     setStyleIfChanged(root, 'left', `${p.left}px`);
     setStyleIfChanged(root, 'top', `${p.top}px`);
     setStyleIfChanged(root, 'width', `${p.width}px`);
@@ -429,21 +512,27 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       hasSuggestion = true;
       show();
       applyCollapsed();
-      setTextIfChanged(els.move, heading(best, san));
+      setTextIfChanged(els.moveText, heading(best, san));
+      setTextIfChanged(els.bookBadge, '');
+      setStyleIfChanged(els.bookBadge, 'display', 'none');
       setTextIfChanged(els.text, 'Thinking…');
       setTextIfChanged(els.note, note || '');
       setTextIfChanged(els.hint, '');
     },
-    result(best, { text, source, reason, san, note } = {}) {
+    result(best, { text, source, reason, san, note, badge } = {}) {
       hasSuggestion = true;
       show();
       applyCollapsed();
-      setTextIfChanged(els.move, heading(best, san));
+      setTextIfChanged(els.moveText, heading(best, san));
+      const badgeText = badge ? String(badge) : '';
+      setTextIfChanged(els.bookBadge, badgeText);
+      setStyleIfChanged(els.bookBadge, 'display', badgeText ? 'inline-block' : 'none');
       setTextIfChanged(els.note, note || '');
       setTextIfChanged(els.text, text || '');
       setHint(source, reason);
     },
     setMode(id) { applyMode(id); },
+    setOpening(id) { applyOpening(id); },
     setBarVisible,
     setBanner,
     setWarning,
@@ -457,7 +546,10 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
       if (root) {
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();
-        for (const k of ['text', 'note', 'move', 'hint']) setTextIfChanged(els[k], '');
+        setTextIfChanged(els.moveText, '');
+        setTextIfChanged(els.bookBadge, '');
+        setStyleIfChanged(els.bookBadge, 'display', 'none');
+        for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
       }
     },
     destroy() { if (root) { root.remove(); root = null; els = null; } },
@@ -488,10 +580,17 @@ export async function requestRationale(input, { sendMessage, fallback = explainM
 export function createPanelFlow({ panel, explain, instantExplain = explainMove, shouldUseAi = () => Boolean(explain) }) {
   let gen = 0;
   return {
-    show(best, res, fen, { mode, idea, note } = {}) {
+    show(best, res, fen, { mode, idea, note, badge, source, text, san: givenSan } = {}) {
       const my = ++gen;
-      let san = null;
-      try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
+      let san = givenSan || null;
+      if (!san) {
+        try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
+      }
+      if (source === 'book') {
+        const bookText = text || '';
+        panel.result(best, { text: bookText, source: 'book', san, note, badge });
+        return Promise.resolve({ text: bookText, source: 'book' });
+      }
       const input = { ...res, best, fen, mode, idea };
       let instantText = '';
       try { instantText = instantExplain(input); } catch { instantText = explainMove(input); }

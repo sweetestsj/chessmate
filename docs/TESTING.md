@@ -97,7 +97,14 @@ Always-reachable Control Bar + 5-Vibe selector (issues #16, #35)
 - [ ] Switching Vibe on your turn re-renders immediately from the cached MultiPV=5 search (no `"Thinking…"` delay for the move; instant engine `Why` updates at 0ms, AI reloads in background only if `Use AI` is enabled).
 - [ ] When no sound vibe-matching alternative exists (forced mate, single legal move, or alternatives exceed soundness bounds), the panel falls back to Stockfish rank-1 plus a concise fallback note (`"... showing the best move"`).
 - [ ] Reload the page / restart the browser: the chosen Vibe persists (`chessmate.mode`), and a second chess.com tab syncs automatically.
-- [ ] Panel clicks: Vibe pills and collapse/options controls are clickable (`pointer-events: auto`), while the rest of the container lets clicks pass through to chess.com (`pointer-events: none`).
+- [ ] Panel clicks: Vibe pills, Opening `<select>`, and collapse/options controls are clickable (`pointer-events: auto`), while the rest of the container lets clicks pass through to chess.com (`pointer-events: none`).
+
+Opening pattern selector (issue #37)
+- [ ] The compact `Opening` `<select>` row sits cleanly inside the `260px` control bar (grouped into `Any (Engine)`, `White` openings/gambits, and `Black` defenses/gambits), hides cleanly when the bar is collapsed, and persists to `chessmate.opening` across reloads and tabs.
+- [ ] **Pre-game / inactive state (`Ready`):** picking an opening (e.g. `Italian Game` or `Sicilian Defense`) persists immediately while Stockfish, LLM calls, arrows, and blunder marks remain strictly zero/hidden.
+- [ ] **In-book moves:** when playing the matching color and position (including transpositions like `1. e4 Nc6 2. Nf3 e5`), ChessMate draws the book move arrow, displays the SAN heading + `Book · <Opening Name>` badge + `<= 25`-word opening plan, and shows `Source: Opening Book` (zero LLM calls even with `Use AI` enabled).
+- [ ] **Instant live switching:** switching between `Any (Engine)` and a matching opening on your turn re-renders immediately from cached analysis with zero extra engine searches.
+- [ ] **Fallbacks & priorities:** out-of-book lines, opposite color openings, tactical/mate overrides (`mate > 0` or `> 150 cp` book loss), and active opponent-blunder captures override/fall back seamlessly to Stockfish/Vibe (or the emphasised blunder capture).
 
 Blunder detector (issue #18, tuned #33)
 Safe way to test: play an **unrated** game vs a chess.com bot (Computer) and *deliberately* hang a piece, e.g. as White 1.d4 e5 2.dxe5 then later put your bishop/knight/queen on an attacked square. To see an opponent blunder, play a weak bot (Beginner/Easy) and wait for it to hang a minor piece or queen. Do not use this in rated games.

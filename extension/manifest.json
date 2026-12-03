@@ -27,6 +27,7 @@
         "src/engine.js",
         "src/fairplay.js",
         "src/modes.js",
+        "src/openings.js",
         "src/analysis.js",
         "src/blunder.js",
         "src/guard.js",
