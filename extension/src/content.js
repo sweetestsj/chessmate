@@ -1,12 +1,13 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawPieceHint, clearPieceHint } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import { maybeShowBanner, findBanner } from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove } from './openings.js';
+import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { createAnalysisScheduler } from './analysis.js';
-import { BLUNDER_KEY, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
@@ -149,6 +150,23 @@ export function start(doc = document, opts = {}) {
   let modeTouched = false;
   let currentOpening = DEFAULT_OPENING;
   let openingTouched = false;
+  let hintLevel = DEFAULT_HINT_LEVEL;
+  let hintLevelReady = typeof storage?.get !== 'function';
+  let hintLevelTouched = false;
+
+  const aiCache = new Map();
+  const getCachedAi = (k) => aiCache.get(k);
+  const cachePendingAi = (k, promise) => {
+    if (!aiCache.has(k)) {
+      if (aiCache.size >= 32) aiCache.delete(aiCache.keys().next().value);
+      aiCache.set(k, { status: 'pending', promise });
+    }
+  };
+  const cacheDoneAi = (k, result) => {
+    if (!aiCache.has(k) && aiCache.size >= 32) aiCache.delete(aiCache.keys().next().value);
+    aiCache.set(k, { status: 'done', result });
+  };
+
   const setOpening = (id) => {
     const o = normalizeOpening(id);
     if (o === currentOpening) return o;
@@ -156,6 +174,15 @@ export function start(doc = document, opts = {}) {
     panel.setOpening(o);
     suggestions?.redraw();
     return o;
+  };
+  const setHintLevel = (lvl, { redraw = true } = {}) => {
+    const next = normalizeHintLevel(lvl);
+    const changed = next !== hintLevel;
+    hintLevel = next;
+    panel.setHintLevel(next);
+    if (changed) refreshBlunderBanner();
+    if (redraw && changed && active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+    return next;
   };
   const panel = createPanel({
     doc,
@@ -166,6 +193,21 @@ export function start(doc = document, opts = {}) {
     openings: openingList(),
     getOpening: () => currentOpening,
     onOpeningChange: (id) => { if (disabled) return; openingTouched = true; setOpening(id); saveOpening(id, storage); },
+    hintLevels: hintLevelList(),
+    getHintLevel: () => hintLevel,
+    onHintLevelChange: (id) => {
+      if (disabled) return;
+      hintLevelTouched = true;
+      const wasReady = hintLevelReady;
+      const prev = hintLevel;
+      hintLevelReady = true;
+      const next = setHintLevel(id, { redraw: true });
+      if (!wasReady && next === prev) {
+        refreshBlunderBanner();
+        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      }
+      saveHintLevel(id, storage);
+    },
     openOptions: () => send({ type: 'chessmate:openOptions' }).catch(() => {}),
   });
   const flow = createPanelFlow({
@@ -187,9 +229,21 @@ export function start(doc = document, opts = {}) {
     panel.setWarning(live ? LIVE_WARNING_TEXT : null);
   };
 
-  // One cached MultiPV analysis per position; switching mode or opening re-renders from it without re-analysing.
+  // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let blunderOn = true;
+  const formatBlunderBanner = (v) => {
+    if (!v) return null;
+    if (v.kind === 'opp') {
+      const revealMove = hintLevelReady && hintLevel === 'full';
+      return { kind: 'opp', text: bannerText(v, { revealMove }) };
+    }
+    return { kind: v.kind, text: v.text };
+  };
+  const refreshBlunderBanner = () => {
+    if (disabled) return;
+    panel.setBanner(blunder && blunderOn && active ? formatBlunderBanner(blunder) : null);
+  };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
   let threatTouched = false;
@@ -204,8 +258,17 @@ export function start(doc = document, opts = {}) {
   let plannedActive = false;
   let lastMateSig = null;
   let mateActive = false;
+  let lastPieceHintSig = null;
+  let pieceHintActive = false;
 
   let lastState = null;
+
+  const clearPieceHintUi = () => {
+    lastPieceHintSig = null;
+    if (!pieceHintActive) return;
+    pieceHintActive = false;
+    if (board) { try { clearPieceHint(board); } catch { /* ignore */ } }
+  };
 
   const clearMateUi = () => {
     lastMateSig = null;
@@ -225,8 +288,27 @@ export function start(doc = document, opts = {}) {
 
   const moveUciStr = (m) => (!m ? '' : typeof m === 'string' ? m : `${m.from || ''}${m.to || ''}${m.promotion || ''}`);
 
+  const syncPieceHint = (state = lastState) => {
+    if (disabled || !active || !hintLevelReady || hintLevel !== 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
+      clearPieceHintUi();
+      return;
+    }
+    const flipped = orientation(state?.className || board.className || '') === 'b';
+    const fromSq = formatPieceHint(displayedSuggestion.fen, displayedSuggestion.move).from;
+    const sig = `${displayedSuggestion.fen}|${fromSq || ''}|${flipped ? 'b' : 'w'}`;
+    if (sig === lastPieceHintSig) return;
+    lastPieceHintSig = sig;
+    if (fromSq) {
+      pieceHintActive = true;
+      drawPieceHint(board, fromSq, doc, { flipped });
+    } else {
+      pieceHintActive = false;
+      clearPieceHint(board);
+    }
+  };
+
   const syncMateSequence = (state = lastState) => {
-    if (disabled || !active || !board || !displayedSuggestion || (state && !state.userTurn)) {
+    if (disabled || !active || !hintLevelReady || hintLevel === 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
       clearMateUi();
       return;
     }
@@ -237,13 +319,20 @@ export function start(doc = document, opts = {}) {
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
     const pvSig = Array.isArray(pv) ? pv.join(',') : '';
-    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}`;
+    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}|${hintLevel}`;
     if (sig === lastMateSig) return;
     lastMateSig = sig;
     const seq = buildMateSequence(fen, { mate, pv, best: move });
+    if (hintLevel === 'principle') {
+      clearMateSequence(board);
+      const badgeOnly = seq || { mateIn: Math.floor(mate), summary: `Mate in ${Math.floor(mate)}`, steps: [], lineText: '' };
+      mateActive = true;
+      panel.setMateSequence(badgeOnly, { hideLine: true });
+      return;
+    }
     if (seq) {
       mateActive = true;
-      panel.setMateSequence(seq);
+      panel.setMateSequence(seq, { hideLine: false });
       drawMateSequence(board, seq, doc, { flipped });
     } else {
       mateActive = false;
@@ -254,7 +343,7 @@ export function start(doc = document, opts = {}) {
 
   const syncPlannedThreats = (state = lastState) => {
     const hasForcedMate = Number.isFinite(displayedSuggestion?.mate) && displayedSuggestion.mate > 0;
-    if (disabled || !active || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
+    if (disabled || !active || !hintLevelReady || hintLevel !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
       clearPlannedUi();
       return;
     }
@@ -277,13 +366,78 @@ export function start(doc = document, opts = {}) {
 
   suggestions = createSuggestionController({
     render: (sel, res, fen) => {
-      if (!board || disabled || !active) return;
+      if (!board || disabled || !active || !hintLevelReady) return;
       // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
       const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
         ? applyMode('orthodox', res, fen) : null;
       const cachedAnalysis = suggestions.getCached()?.res || res;
       const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines) : null;
-      if (book && !book.outOfBook) {
+      const isBook = !!(book && !book.outOfBook);
+      if (take) sel = take;
+      const move = isBook ? book.move : sel.move;
+      const selMatchesLine = !isBook && sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
+      const mateVal = isBook ? null : (Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null));
+      const matePv = isBook ? [] : (Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []));
+
+      displayedSuggestion = { fen, move, pv: isBook ? null : matePv, mate: mateVal };
+      lastPlannedSig = null;
+      lastMateSig = null;
+      lastPieceHintSig = null;
+
+      if (hintLevel === 'piece') {
+        removeArrow(board);
+        clearMateUi();
+        clearPlannedUi();
+        syncPieceHint();
+        const pieceHint = formatPieceHint(fen, move);
+        flow.show(move, res, fen, {
+          heading: pieceHint.heading,
+          hideBody: true,
+          hideBadge: true,
+          skipAi: true,
+        });
+        return;
+      }
+
+      clearPieceHintUi();
+
+      if (hintLevel === 'principle') {
+        removeArrow(board);
+        if (isBook) {
+          flow.show(book.move, res, fen, {
+            source: 'book',
+            san: book.san,
+            badge: `Book · ${book.openingLabel}`,
+            text: book.note,
+            heading: 'Hint · Idea',
+            formatText: (t) => formatPrincipleHint(t, { fen, move: book.move }),
+          });
+        } else {
+          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}`;
+          const cachedAi = getCachedAi(moveKey);
+          flow.show(
+            sel.move,
+            { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+            fen,
+            {
+              mode: sel.effectiveMode,
+              idea: sel.idea,
+              note: sel.note,
+              heading: 'Hint · Idea',
+              formatText: (t) => formatPrincipleHint(t, { fen, move: sel.move }),
+              cachedResult: cachedAi?.status === 'done' ? cachedAi.result : undefined,
+              explainOverride: cachedAi?.status === 'pending' ? (() => cachedAi.promise) : undefined,
+              onExplainStart: (p) => cachePendingAi(moveKey, p),
+              onResult: (r) => cacheDoneAi(moveKey, r),
+            },
+          );
+        }
+        syncMateSequence();
+        syncPlannedThreats();
+        return;
+      }
+
+      if (isBook) {
         updateArrow(board, book.move, doc, { emphasis: false });
         flow.show(book.move, res, fen, {
           source: 'book',
@@ -291,31 +445,38 @@ export function start(doc = document, opts = {}) {
           badge: `Book · ${book.openingLabel}`,
           text: book.note,
         });
-        displayedSuggestion = { fen, move: book.move, pv: null, mate: null };
-        lastPlannedSig = null;
-        lastMateSig = null;
         syncMateSequence();
         syncPlannedThreats();
         return;
       }
-      if (take) sel = take;
-      const selMatchesLine = sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
-      const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
-      const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
+
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
-      flow.show(sel.move, { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv }, fen, { mode: sel.effectiveMode, idea: sel.idea, note: sel.note });
-      displayedSuggestion = { fen, move: sel.move, pv: matePv, mate: mateVal };
-      lastPlannedSig = null;
-      lastMateSig = null;
+      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}`;
+      const cachedAi = getCachedAi(moveKey);
+      flow.show(
+        sel.move,
+        { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+        fen,
+        {
+          mode: sel.effectiveMode,
+          idea: sel.idea,
+          note: sel.note,
+          cachedResult: cachedAi?.status === 'done' ? cachedAi.result : undefined,
+          explainOverride: cachedAi?.status === 'pending' ? (() => cachedAi.promise) : undefined,
+          onExplainStart: (p) => cachePendingAi(moveKey, p),
+          onResult: (r) => cacheDoneAi(moveKey, r),
+        },
+      );
       syncMateSequence();
       syncPlannedThreats();
     },
     onClear: () => {
       displayedSuggestion = null;
+      clearPieceHintUi();
       clearMateUi();
       clearPlannedUi();
       flow.clear();
-      if (board) { removeArrow(board); clearMateSequence(board); clearPlannedThreats(board); }
+      if (board) { removeArrow(board); clearPieceHint(board); clearMateSequence(board); clearPlannedThreats(board); }
     },
     onMode: (m) => panel.setMode(m),
   });
@@ -354,13 +515,44 @@ export function start(doc = document, opts = {}) {
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
   try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
+  Promise.resolve(safe(() => loadHintLevel(storage))).then((lvl) => {
+    const wasReady = hintLevelReady;
+    const prev = hintLevel;
+    hintLevelReady = true;
+    if (disabled) return;
+    if (!hintLevelTouched && lvl) setHintLevel(lvl, { redraw: false });
+    if (!wasReady || hintLevel !== prev) refreshBlunderBanner();
+    if (active && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
+      suggestions?.redraw();
+      if (suggestions.hasResult) panel.setBarVisible(true, '');
+    }
+  }).catch(() => {
+    const wasReady = hintLevelReady;
+    hintLevelReady = true;
+    if (!disabled && !wasReady) refreshBlunderBanner();
+    if (!disabled && active && (!lastState || lastState.userTurn) && !wasReady) {
+      suggestions?.redraw();
+      if (suggestions.hasResult) panel.setBarVisible(true, '');
+    }
+  });
   try { getSettings(storage).then((s) => { if (s && !disabled) useAi = Boolean(s.useAi); }).catch(() => {}); } catch { /* storage unavailable */ }
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
     if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
     if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
-    if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); });
+    if (ch?.[HINT_LEVEL_KEY]) safe(() => {
+      hintLevelTouched = true;
+      const wasReady = hintLevelReady;
+      const prev = hintLevel;
+      hintLevelReady = true;
+      const next = setHintLevel(normalizeHintLevel(ch[HINT_LEVEL_KEY].newValue), { redraw: true });
+      if (!wasReady && next === prev) {
+        refreshBlunderBanner();
+        if (active && (!lastState || lastState.userTurn)) suggestions?.redraw();
+      }
+    });
+    if (ch?.[SETTINGS_KEY]) safe(() => { useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi); aiCache.clear(); });
     if (ch?.[THREAT_ALERTS_KEY]) safe(() => {
       threatTouched = true;
       threatAlertsReady = true;
@@ -381,7 +573,7 @@ export function start(doc = document, opts = {}) {
     if (disabled) return;
     const prev = blunder;
     blunder = v && blunderOn && active ? v : null;
-    panel.setBanner(blunder ? { kind: blunder.kind, text: blunder.text } : null);
+    refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
       else clearBlunderMarks(board);
@@ -445,6 +637,7 @@ export function start(doc = document, opts = {}) {
     syncBanner(false);
     syncLive(false);
     clearThreatUi();
+    clearPieceHintUi();
     clearMateUi();
     clearPlannedUi();
     try { controller.reset(); } catch { /* ignore */ }
@@ -463,6 +656,7 @@ export function start(doc = document, opts = {}) {
       try { clearThreats(board); } catch { /* ignore */ }
       try { clearPlannedThreats(board); } catch { /* ignore */ }
       try { clearMateSequence(board); } catch { /* ignore */ }
+      try { clearPieceHint(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && activeEpoch === myEpoch));
   }
@@ -513,12 +707,15 @@ export function start(doc = document, opts = {}) {
       plannedActive = false;
       lastMateSig = null;
       mateActive = false;
+      lastPieceHintSig = null;
+      pieceHintActive = false;
+      aiCache.clear();
       tracker.reset();
       controller.reset();
     },
     detach: (b) => {
       deactivate({ keepBar: false });
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearPieceHint(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -544,9 +741,12 @@ export function start(doc = document, opts = {}) {
         controller.notify();
         if (lastState) tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         syncThreats(lastState);
+        syncPieceHint(lastState);
         syncMateSequence(lastState);
         syncPlannedThreats(lastState);
-        const status = lastState && !lastState.userTurn ? 'Waiting for opponent…' : (suggestions.hasResult ? '' : 'Ready');
+        const status = lastState && !lastState.userTurn
+          ? 'Waiting for opponent…'
+          : (suggestions.hasResult && hintLevelReady ? '' : 'Ready');
         panel.setBarVisible(true, status);
         panel.reposition();
       });

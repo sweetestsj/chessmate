@@ -4,6 +4,7 @@ import {
   squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay,
   drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats,
   drawMateSequence, clearMateSequence,
+  drawPieceHint, clearPieceHint,
   showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
 
@@ -281,6 +282,75 @@ test('overlay drawMateSequence/clearMateSequence: dimmed numbered arrows, green 
   ctrl.drawPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5' }]);
   ctrl.drawMateSequence(seq);
   assert.equal(findOverlay(board).children.length, 5);
+  ctrl.clear();
+  assert.equal(findOverlay(board), null);
+});
+
+test('overlay drawPieceHint/clearPieceHint: emerald origin ring only (no arrow/dest), flip-aware, reducedMotion, and 6-layer isolation', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+
+  // Coexistence across all 6 independent SVG layers
+  updateArrow(board, { from: 'g1', to: 'f3' }, doc);
+  showBlunderMarks(board, { kind: 'opp', square: 'd5' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  drawThreats(board, [{ kind: 'hanging', from: 'b4', to: 'c3' }], doc);
+  drawPlannedThreats(board, [{ kind: 'fork', from: 'c7', to: 'd5' }], doc);
+  drawMateSequence(board, {
+    mateIn: 1,
+    steps: [{ ply: 1, side: 'user', from: 'g1', to: 'f3', san: 'Nf3#', uci: 'g1f3', opacity: 1 }],
+  }, doc);
+  const svg = drawPieceHint(board, 'g1', doc);
+
+  assert.equal(svg.children.length, 6, 'all 6 layers live in separate <g> elements');
+  const layer = svg.querySelector('[data-chessmate-piece-hint]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.attrs['data-chessmate-piece-square'], 'g1');
+
+  // Renders ONLY origin square rect + emerald highlight ring circle (zero line/polygon arrow elements!)
+  assert.equal(layer.children.length, 2);
+  const rect = layer.children[0];
+  const ring = layer.children[1];
+  assert.equal(rect.tag, 'rect');
+  assert.equal(ring.tag, 'circle');
+  assert.equal(ring.attrs.stroke, '#10b981');
+  assert.equal(ring.attrs.fill, 'none');
+  assert.ok(ring.children.some((c) => c.tag === 'animate'), 'ring pulses subtly when motion allowed');
+  const g1Center = squareCenter('g1', 'w');
+  assert.equal(Number(ring.attrs.cx), g1Center.x);
+  assert.equal(Number(ring.attrs.cy), g1Center.y);
+
+  // Removing other 5 layers leaves piece-hint intact
+  removeArrow(board);
+  clearBlunderMarks(board);
+  clearThreats(board);
+  clearPlannedThreats(board);
+  clearMateSequence(board);
+  assert.equal(findOverlay(board).children.length, 1);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-piece-hint]'));
+
+  // Flip-aware & reducedMotion via createOverlayController (also accepts { from: 'g1' } object)
+  const ctrl = createOverlayController(board, doc);
+  ctrl.drawPieceHint({ from: 'g1', to: 'f3' }, true, { reducedMotion: true });
+  const flippedLayer = findOverlay(board).querySelector('[data-chessmate-piece-hint]');
+  const g1Flipped = squareCenter('g1', 'b');
+  assert.equal(Number(flippedLayer.children[1].attrs.cx), g1Flipped.x);
+  assert.equal(Number(flippedLayer.children[1].attrs.cy), g1Flipped.y);
+  assert.equal(flippedLayer.children[1].children.length, 0, 'reducedMotion suppresses pulse');
+
+  // Invalid/null square clears cleanly and removes SVG when last layer
+  assert.equal(ctrl.drawPieceHint('z9'), null);
+  assert.equal(findOverlay(board), null);
+  clearPieceHint(board); // safe repeatedly
+  assert.equal(findOverlay(board), null);
+
+  // controller.clear() wipes all 6 layers at once
+  ctrl.updateArrow({ from: 'g1', to: 'f3' });
+  ctrl.showBlunderMarks({ kind: 'user', square: 'e4' }, { setTimer: () => 1, clearTimer: () => {} });
+  ctrl.drawThreats([{ kind: 'hanging', from: 'b4', to: 'c3' }]);
+  ctrl.drawPlannedThreats([{ kind: 'fork', from: 'c7', to: 'd5' }]);
+  ctrl.drawMateSequence({ mateIn: 1, steps: [{ ply: 1, side: 'user', from: 'g1', to: 'f3', san: 'Nf3#', uci: 'g1f3', opacity: 1 }] });
+  ctrl.drawPieceHint('g1');
+  assert.equal(findOverlay(board).children.length, 6);
   ctrl.clear();
   assert.equal(findOverlay(board), null);
 });

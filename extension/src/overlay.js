@@ -75,6 +75,7 @@ const MARKS_ATTR = 'data-chessmate-marks';
 const THREATS_ATTR = 'data-chessmate-threats';
 const PLANNED_ATTR = 'data-chessmate-planned-threats';
 const MATE_SEQ_ATTR = 'data-chessmate-mate-seq';
+const PIECE_HINT_ATTR = 'data-chessmate-piece-hint';
 
 const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
 const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
@@ -84,7 +85,8 @@ const hasAnyLayer = (svg) => !!(
   findChild(svg, MARKS_ATTR) ||
   findChild(svg, THREATS_ATTR) ||
   findChild(svg, PLANNED_ATTR) ||
-  findChild(svg, MATE_SEQ_ATTR)
+  findChild(svg, MATE_SEQ_ATTR) ||
+  findChild(svg, PIECE_HINT_ATTR)
 );
 
 function anim(doc, tag, attrs) {
@@ -607,7 +609,92 @@ export function drawMateSequence(boardEl, sequence, docOrOpts = boardEl?.ownerDo
   return svg;
 }
 
-/** Stateful overlay controller wrapping all five independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence). */
+// ---- piece-hint origin ring layer (issue #43) ---------------------------------------------------------------
+
+/** Remove piece-hint origin highlight. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearPieceHint(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, PIECE_HINT_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace an emerald/green highlight ring on ONLY the origin square `square` (`move.from`) on an isolated
+ * <g data-chessmate-piece-hint> layer. No arrow and no destination square are drawn. Flip-aware, pointer-events none,
+ * respects prefers-reduced-motion, and isolated from all other layers.
+ */
+export function drawPieceHint(boardEl, square, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  const rawSq = typeof square === 'string'
+    ? square.trim().toLowerCase()
+    : (square && typeof square.from === 'string' ? square.from.trim().toLowerCase() : '');
+  if (!rawSq) {
+    clearPieceHint(boardEl);
+    return null;
+  }
+
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const box = squareBox(rawSq, orient);
+  if (!box) {
+    clearPieceHint(boardEl);
+    return null;
+  }
+
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, PIECE_HINT_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(PIECE_HINT_ATTR, '1');
+  g.setAttribute('data-chessmate-piece-square', rawSq);
+  g.setAttribute('pointer-events', 'none');
+
+  const rect = doc.createElementNS(NS, 'rect');
+  rect.setAttribute('x', String(f(box.x)));
+  rect.setAttribute('y', String(f(box.y)));
+  rect.setAttribute('width', String(box.size));
+  rect.setAttribute('height', String(box.size));
+  rect.setAttribute('rx', '1.5');
+  rect.setAttribute('fill', '#10b981');
+  rect.setAttribute('fill-opacity', '0.16');
+
+  const ring = doc.createElementNS(NS, 'circle');
+  ring.setAttribute('cx', String(f(box.cx)));
+  ring.setAttribute('cy', String(f(box.cy)));
+  ring.setAttribute('r', '5.1');
+  ring.setAttribute('fill', 'none');
+  ring.setAttribute('stroke', '#10b981');
+  ring.setAttribute('stroke-width', '1.4');
+  ring.setAttribute('stroke-opacity', '0.95');
+  if (!reduced) {
+    ring.appendChild(anim(doc, 'animate', {
+      attributeName: 'r', values: '4.7;5.4;4.7', dur: '1.5s', repeatCount: 'indefinite',
+    }));
+  }
+
+  g.appendChild(rect);
+  g.appendChild(ring);
+  svg.appendChild(g);
+  return svg;
+}
+
+/** Stateful overlay controller wrapping all six independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, piece hint). */
 export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
   return {
     updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
@@ -635,12 +722,20 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       return drawMateSequence(boardEl, sequence, doc, o);
     },
     clearMateSequence: () => clearMateSequence(boardEl),
+    drawPieceHint: (square, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawPieceHint(boardEl, square, doc, o);
+    },
+    clearPieceHint: () => clearPieceHint(boardEl),
     clear: () => {
       removeArrow(boardEl);
       clearBlunderMarks(boardEl);
       clearThreats(boardEl);
       clearPlannedThreats(boardEl);
       clearMateSequence(boardEl);
+      clearPieceHint(boardEl);
     },
   };
 }
