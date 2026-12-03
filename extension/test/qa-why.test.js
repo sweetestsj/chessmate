@@ -8,7 +8,7 @@ const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const words = (s) => (s.trim() ? s.trim().split(/\s+/).length : 0);
 const KEY = 'AIzaSyQAKEY_1234567890abcdefXYZ';
 const resp = (status, json, rawFail) => ({ ok: status >= 200 && status < 300, status, json: async () => { if (rawFail) throw new SyntaxError('Unexpected token'); return json; } });
-const gem = (fetchImpl) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, timeoutMs: 500 }), fetchImpl });
+const gem = (fetchImpl) => createRationaleService({ getSettings: async () => ({ provider: 'gemini', apiKey: KEY, timeoutMs: 500, useAi: true }), fetchImpl });
 const cand = (parts, extra = {}) => ({ candidates: [{ content: { parts }, ...extra }] });
 const pos = { fen: START, best: 'g1f3', pv: ['g1f3'], evalCp: 20 };
 
@@ -103,8 +103,12 @@ test('gemini: huge / multi-paragraph / injection LLM reply capped <=25 words', a
     assert.equal(r.source, 'llm'); assert.ok(words(r.text) <= MAX_WORDS && r.text.length <= MAX_CHARS);
   }
 });
-test('explain: no key / blank key / settings throws => fallback', async () => {
-  for (const gs of [async () => ({ provider: 'gemini', apiKey: '' }), async () => ({ provider: 'gemini', apiKey: '   ' }), async () => null, async () => { throw new Error('x'); }]) {
+test('explain: useAi false returns engine with 0 fetch; useAi true with no key / blank key / settings throws => fallback', async () => {
+  for (const gs of [async () => ({ provider: 'gemini', apiKey: KEY }), async () => ({ provider: 'gemini', apiKey: KEY, useAi: false })]) {
+    const r = await createRationaleService({ getSettings: gs, fetchImpl: async () => { throw new Error('should not call'); } }).explain(pos);
+    assert.equal(r.source, 'engine'); assert.ok(words(r.text) <= MAX_WORDS);
+  }
+  for (const gs of [async () => ({ provider: 'gemini', apiKey: '', useAi: true }), async () => ({ provider: 'gemini', apiKey: '   ', useAi: true }), async () => { throw new Error('x'); }]) {
     const r = await createRationaleService({ getSettings: gs, fetchImpl: async () => { throw new Error('should not call'); } }).explain(pos);
     assert.equal(r.source, 'fallback'); assert.ok(words(r.text) <= MAX_WORDS);
   }
@@ -269,15 +273,15 @@ test('QA (issue #24): every fallbackText branch + Orthodox prompt examples match
   ];
   for (const b of branches) {
     const t = fallbackText(b);
-    assert.ok(words(t) >= 8 && words(t) <= 20 && words(t) <= MAX_WORDS, `words=${words(t)}: ${t}`);
+    assert.ok(words(t) >= 3 && words(t) <= 20 && words(t) <= MAX_WORDS, `words=${words(t)}: ${t}`);
     assert.ok(t.length <= MAX_CHARS && t.endsWith('.'), t);
     assert.equal(t.split(/[.!?]+/).filter(Boolean).length, 1, `1 sentence expected: ${t}`);
     assert.doesNotMatch(t, /prepare for action|improve your position|set up future play|Stockfish likes/);
   }
-  assert.match(fallbackText({ fen: forkFen, best: 'e4d6' }), /while attacking the queen/);
-  // Capture and check stay prioritized even when evalCp <= -300
+  assert.match(fallbackText({ fen: forkFen, best: 'e4d6' }), /Fork the enemy king and queen/i);
+  // Capture and fork/check stay prioritized even when evalCp <= -300
   assert.match(fallbackText({ fen: 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', best: 'e4d5', evalCp: -500 }), /Capture the pawn/);
-  assert.match(fallbackText({ fen: forkFen, best: 'e4d6', evalCp: -500 }), /Give check/);
+  assert.match(fallbackText({ fen: forkFen, best: 'e4d6', evalCp: -500 }), /Fork the enemy king and queen/i);
 
   const { system } = buildPrompt(pos);
   const examples = system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean);
@@ -399,7 +403,7 @@ test('QA (issue #24): getIdea/buildPrompt/fallbackText handle all IDEAS, edge ev
         const fb = fallbackText(inp);
         assert.doesNotMatch(p.system + p.user, /\bundefined\b/);
         assert.doesNotMatch(fb, /\bundefined\b/);
-        assert.ok(words(fb) >= 8 && words(fb) <= 20 && words(fb) <= MAX_WORDS && fb.length <= MAX_CHARS, fb);
+        assert.ok(words(fb) >= 3 && words(fb) <= 20 && words(fb) <= MAX_WORDS && fb.length <= MAX_CHARS, fb);
       }
     }
   }

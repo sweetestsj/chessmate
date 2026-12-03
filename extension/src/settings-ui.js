@@ -23,7 +23,7 @@ export function validateSettings(v = {}) {
   if (v.endpoint && !parseEndpoint(v.endpoint)) errors.endpoint = 'Endpoint must be a valid https:// URL (http:// is allowed only for localhost).';
   if (v.model && /\s/.test(v.model)) errors.model = 'Model name must not contain spaces.';
   if (v.apiKey && /\s/.test(v.apiKey)) errors.apiKey = 'API key must not contain spaces or line breaks.';
-  if (!v.apiKey) warnings.push('No API key: ChessMate will use its simple built-in explanations.');
+  if (v.useAi && !v.apiKey) warnings.push('AI explanations enabled without an API key: ChessMate will use instant engine explanations until you add a key.');
   return { ok: Object.keys(errors).length === 0, errors, warnings };
 }
 

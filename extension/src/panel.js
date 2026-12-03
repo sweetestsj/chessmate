@@ -1,6 +1,7 @@
 // Side panel (M3). All text goes through textContent, never innerHTML.
 import { moveFacts } from './san.js';
 import { prefersReducedMotion } from './overlay.js';
+import { explainMove } from './explainer.js';
 
 const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
@@ -52,8 +53,9 @@ function findMoveListBottom(doc) {
 
 export function reasonLine(source, reason) {
   if (source === 'llm') return { text: 'Source: AI', link: null };
-  if (!reason || reason === 'no key') return { text: 'Source: basic tip · no API key · ', link: 'add an API key in options' };
-  return { text: `Source: basic tip · AI error: ${String(reason).slice(0, 80)} · `, link: 'check options' };
+  if (source === 'engine' && !reason) return { text: 'Source: Engine', link: null };
+  if (!reason || reason === 'no key') return { text: 'Source: Engine · no API key · ', link: 'add an API key in options' };
+  return { text: `Source: Engine · AI error: ${String(reason).slice(0, 80)} · `, link: 'check options' };
 }
 
 // Idempotent DOM writes (issue #20): setAttribute()/textContent= always queue a MutationRecord, even with an identical
@@ -271,32 +273,49 @@ export function createPanel({ doc = document, getBoard = () => null, openOptions
 
 /**
  * Ask the background service worker for a rationale; local fallback if messaging fails.
- * `fallback` is rationale.js fallbackText. Never rejects.
+ * `fallback` is rationale.js fallbackText / explainer.js explainMove. Never rejects.
  */
-export async function requestRationale(input, { sendMessage, fallback }) {
+export async function requestRationale(input, { sendMessage, fallback = explainMove }) {
   const msg = { type: 'chessmate:explain', input: {
     fen: input.fen, best: input.best, pv: input.pv, eval: input.eval, evalCp: input.evalCp, mate: input.mate,
-    mode: input.mode, idea: input.idea } };
+    lines: input.lines, mode: input.mode, idea: input.idea } };
   try {
     const r = await sendMessage(msg);
     if (r && typeof r.text === 'string' && r.text) {
-      const llm = r.source === 'llm';
-      return llm ? { text: r.text, source: 'llm' } : { text: r.text, source: 'fallback', reason: typeof r.reason === 'string' ? r.reason.slice(0, 80) : undefined };
+      if (r.source === 'llm') return { text: r.text, source: 'llm' };
+      const reason = typeof r.reason === 'string' ? r.reason.slice(0, 80) : undefined;
+      if (r.source === 'engine') return { text: r.text, source: 'engine', ...(reason ? { reason } : {}) };
+      return { text: r.text, source: 'fallback', reason };
     }
   } catch { /* fall through */ }
   return { text: fallback(input), source: 'fallback', reason: 'extension messaging failed' };
 }
 
-/** Panel state driver with stale-result protection. */
-export function createPanelFlow({ panel, explain }) {
+/** Panel state driver with instant engine explanation and stale-result protection. */
+export function createPanelFlow({ panel, explain, instantExplain = explainMove, shouldUseAi = () => Boolean(explain) }) {
   let gen = 0;
   return {
     show(best, res, fen, { mode, idea, note } = {}) {
       const my = ++gen;
       let san = null;
       try { san = moveFacts(fen, best)?.san || null; } catch { /* heading falls back to coordinates */ }
-      panel.thinking(best, san, note);
-      return Promise.resolve(explain({ ...res, best, fen, mode, idea })).then((r) => { if (my === gen) panel.result(best, { ...r, san, note }); });
+      const input = { ...res, best, fen, mode, idea };
+      let instantText = '';
+      try { instantText = instantExplain(input); } catch { instantText = explainMove(input); }
+      panel.result(best, { text: instantText, source: 'engine', san, note });
+      let wantAi = false;
+      try { wantAi = Boolean(shouldUseAi()); } catch { wantAi = false; }
+      if (!wantAi || !explain) return Promise.resolve({ text: instantText, source: 'engine' });
+      return Promise.resolve(explain(input)).then((r) => {
+        if (my !== gen) return;
+        if (r && r.source === 'llm' && r.text) {
+          panel.result(best, { text: r.text, source: 'llm', san, note });
+        } else if (r && r.source === 'engine' && !r.reason) {
+          panel.result(best, { text: instantText, source: 'engine', san, note });
+        } else {
+          panel.result(best, { text: instantText, source: 'fallback', reason: r?.reason, san, note });
+        }
+      });
     },
     clear() { gen++; panel.clear(); },
   };

@@ -14,11 +14,11 @@ Automated: `cd extension && npm test` (node only; no browser). Everything below 
 3. In ChessMate's options page enter:
    - **Provider:** Google Gemini
    - **Endpoint:** leave empty (the built-in Gemini endpoint is used)
-   - **Model:** leave empty for the default (`gemini-flash-latest`), or type another Gemini model id
+   - **Model:** leave empty for the default (`gemini-flash-lite-latest`), or type another Gemini model id
    - **API key:** paste the key, then **Save** (expect "Saved.")
 4. Keep the key private; it is stored only in `chrome.storage.local` and sent only to Google in a request header.
 
-Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku-5-5`, Gemini `gemini-flash-latest` (a Google alias for the newest Flash model; pin e.g. `gemini-3.8-flash` if you want a fixed model).
+Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku-5-5`, Gemini `gemini-flash-lite-latest` (a Google alias for the newest Flash-Lite model; pin e.g. `gemini-3.8-flash` if you want a fixed model).
 
 ## 1. Load the extension
 1. Open `chrome://extensions`, enable **Developer mode** (top right).
@@ -28,10 +28,11 @@ Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku
 ## 2. Configure (options page)
 1. On the extension card: **Details -> Extension options** (opens a tab).
 2. Check the red fair-play notice and green learning-mode notice are always visible.
-3. Pick a provider, optionally a model (blank = default), paste your API key, **Save**. Expect "Saved."
-4. Validation: endpoint `http://example.com` -> "Not saved" with a field error; key with a space -> error; empty key -> saved with the "built-in explanations" note.
-5. Custom endpoint (e.g. `https://openrouter.ai/api/v1/chat/completions`): Chrome shows a **permissions prompt** for that single host. Allow -> "Saved."; Deny -> warning that calls will fail. Built-in provider hosts and empty endpoint must NOT prompt.
-6. Reload the options page: values persist.
+3. Default state: **Use AI (LLM) for explanations** is **unchecked** (instant engine-backed explanations are used by default). Saving with no API key succeeds cleanly with `"Saved."` and no missing-key warning.
+4. Optional AI opt-in: check **Use AI (LLM) for explanations**, pick a provider, optionally a model (blank = default), paste your API key, **Save**. Expect `"Saved."`.
+5. Validation: endpoint `http://example.com` -> "Not saved" with a field error; key with a space -> error; **Use AI** checked with empty key -> saved with a warning that instant engine explanations stay active until a key is added.
+6. Custom endpoint (e.g. `https://openrouter.ai/api/v1/chat/completions`): Chrome shows a **permissions prompt** for that single host. Allow -> "Saved."; Deny -> warning that calls will fail. Built-in provider hosts and empty endpoint must NOT prompt.
+7. Reload the options page: values persist.
 
 ## 3. Verification checklist on chess.com
 Use an **unrated** game vs computer or a puzzle/analysis board (don't use engine help in rated games).
@@ -52,22 +53,22 @@ Engine + overlay (M2)
 - [ ] Arrow clears/updates after each move; survives board re-render, resize, new game (MutationObserver loop doesn't spin CPU).
 - [ ] Clicks on pieces pass through the overlay (pointer-events none).
 
-Panel + LLM (M3)
-- [ ] Side panel appears right of the board (or top-right if narrow), shows "Thinking…" then move + explanation.
-- [ ] Without API key: "Source: basic" and the options link opens the options page.
-- [ ] With a key: "Source: AI", explanation <= 180 chars (<= 25 words); request visible in the service worker Network tab, key only in headers, never in page console.
-- [ ] Wrong key / offline: panel falls back to basic text, no crash.
-- [ ] Rapid moves: stale explanations don't overwrite the newer position.
-- [ ] Each provider you have a key for (OpenAI, Anthropic, Gemini) works.
+Panel + Instant Engine / Opt-in LLM (M3 / issue #26)
+- [ ] Side panel appears right of the board (or bottom-right if narrow) and renders the move + engine-backed explanation **immediately** alongside the arrow (never flashes `"Thinking…"`).
+- [ ] Default (`Use AI` unchecked): source line reads cleanly **`Source: Engine`** (no `"add an API key"` nag), and zero LLM network/messaging calls happen.
+- [ ] With `Use AI` checked + valid API key: engine explanation appears immediately on turn, then upgrades smoothly in the background to `Source: AI` (explanation <= 180 chars / <= 25 words; request visible in the service worker Network tab, key only in headers, never in page console).
+- [ ] With `Use AI` checked + wrong key / offline: panel keeps the instant engine explanation and updates the source line cleanly without crashing.
+- [ ] Rapid moves: stale AI explanations don't overwrite the newer position.
+- [ ] Each provider you have a key for (OpenAI, Anthropic, Gemini) works when `Use AI` is enabled.
 
-"Why this move" panel (issue #12)
+"Why this move" panel (issue #12 / #26)
 - [ ] Heading shows the move in SAN (e.g. `Nf3`, `O-O`, `Qxf7#`), not coordinates; a "Why" label and 1 punchy sentence (<= 25 words) follow.
-- [ ] With a Gemini key: text is 1 crisp, direct sentence (**<= 25 words**, ideally 10–20 words) stating the concrete board effect or chess principle—no generic intros ("This move...", "This follows the principle of..."), no vague filler ("prepare for action"), no markdown, no other moves mentioned. Try 5+ positions incl. a capture, a check, castling.
-- [ ] Source line says "Source: AI"; if the call fails it says e.g. "Source: basic tip · AI error: HTTP 404 This model models/… is no longer available … - set Model in options · check options" (never shows the key). Test with a wrong key, a wrong model name in options, and offline.
-- [ ] Without a key: basic tip is a direct, prefix-free 1-sentence tip <= 25 words (e.g. "Develop your knight off its starting square to control central squares and clear space to castle."), "no API key" + link opens options.
+- [ ] Tactical & positional accuracy (default Engine mode): test positions with checkmate (`Delivers checkmate immediately.`), mate-in-N (`Forces checkmate in N moves.`), knight fork, undefended piece capture, pin/skewer, saving an attacked piece, and quiet opening moves (development/castling/centre space).
+- [ ] With `Use AI` checked and a Gemini key: text is 1 crisp, direct sentence (**<= 25 words**, ideally 10–20 words) stating the concrete board effect or chess principle—no generic intros ("This move...", "This follows the principle of..."), no vague filler ("prepare for action"), no markdown, no other moves mentioned.
+- [ ] Source line says `Source: AI`; if the call fails it says e.g. `Source: Engine · AI error: HTTP 404 ... · check options` (never shows the key). If `Use AI` is checked with no key it says `Source: Engine · no API key · add an API key in options`.
 - [ ] Placement on the play-bots page: panel sits beside the board in the free area of the right column (below the bot chat bubble/"Play Bots" header, around/below the move list, above the bottom buttons). It does NOT cover the chat bubble, header, move list, or buttons. Check at a few window widths/zoom levels; when too narrow it moves to the bottom-right corner, never over the board.
 - [ ] Collapse button (–/+) hides/shows the text; the rest of the page stays clickable (clicks pass through the panel except the button/link).
-- [ ] Verify the Gemini default model (`gemini-flash-latest`, `thinkingLevel: low`) responds; a custom model name in options works.
+- [ ] Verify the Gemini default model (`gemini-flash-lite-latest`, `thinkingLevel: low`) responds when `Use AI` is enabled; a custom model name in options works.
 
 ## Troubleshooting Gemini (HTTP 404 / empty answers)
 Models get retired (e.g. `gemini-2.5-flash` now returns 404 "no longer available to new users"). Check what **your** key can use. Replace `PASTE_REAL_KEY_HERE` with your key (don't paste it into issues or chat):
@@ -87,7 +88,7 @@ Mode toggle: Orthodox vs Gimmicky (issue #16)
 - [ ] A compact segmented control (Orthodox | Gimmicky) sits at the bottom of the ChessMate panel and stays visible when the panel is collapsed (–). Default after a fresh install is Orthodox.
 - [ ] Orthodox: arrow + heading show Stockfish's top move (as before).
 - [ ] Gimmicky: arrow, SAN heading and the "Why" text switch to an unusual-but-sound move (flank pawn push, rook lift, rim knight, fianchetto, queen/king manoeuvre...), never a blunder or a hanging piece. Try the start position, an opening, a middlegame, and a position with a free capture/forced mate (should fall back).
-- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; only the Why text reloads), in both directions, many times in a row.
+- [ ] Switching mode re-renders immediately for the same position (no "Thinking…" analysis delay for the move itself; instant engine Why updates immediately, and AI reloads in the background only if AI explanations are enabled), in both directions, many times in a row.
 - [ ] Toggle while the engine is still thinking, or while the opponent is moving: no stale arrow/text from the other mode; the result shows in the currently selected mode.
 - [ ] When Gimmicky has no sound alternative (forced mate, only move, nothing within ~0.5 pawn), the panel shows the best move plus a yellow italic note "… showing the best move".
 - [ ] Gimmicky "Why" (with an AI key) is 1 crisp sentence (<= 25 words, no generic intros/filler) explaining what the move accomplishes and why it stays sound, mentioning no other move; without a key the basic tip is a direct 1-sentence offbeat rationale <= 25 words (no "Offbeat but sound:" prefix).

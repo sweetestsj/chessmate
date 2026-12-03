@@ -7,7 +7,7 @@ import { handleMessage, register } from '../src/background.js';
 const KEY = 'sk-QA-SECRET-9f8e7d';
 const pos = { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', best: { from: 'e2', to: 'e4', promotion: null }, pv: ['e2e4'], evalCp: 20 };
 const okFetch = (content) => async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content } }] }) });
-const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: async () => ({ provider: 'openai', apiKey: KEY, ...extra }), fetchImpl });
+const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: async () => ({ provider: 'openai', apiKey: KEY, useAi: true, ...extra }), fetchImpl });
 
 function fakeDoc() {
   const mkEl = (tag) => ({ tag, style: {}, children: [], _text: '', attrs: {}, listeners: {},
@@ -66,9 +66,12 @@ test('401/500/offline/timeout/no key/whitespace key', async () => {
   assert.equal((await svc(() => new Promise(() => {}), { timeoutMs: 30 }).explain(pos)).source, 'fallback');
   for (const apiKey of ['', undefined, null]) {
     let called = false;
-    const r = await createRationaleService({ getSettings: async () => ({ apiKey }), fetchImpl: async () => { called = true; } }).explain(pos);
+    const r = await createRationaleService({ getSettings: async () => ({ apiKey, useAi: true }), fetchImpl: async () => { called = true; } }).explain(pos);
     assert.equal(called, false); assert.equal(r.source, 'fallback');
   }
+  let offCalled = false;
+  const rOff = await createRationaleService({ getSettings: async () => ({ apiKey: KEY, useAi: false }), fetchImpl: async () => { offCalled = true; } }).explain(pos);
+  assert.equal(offCalled, false); assert.equal(rOff.source, 'engine');
   assert.equal((await createRationaleService({ getSettings: async () => { throw new Error('storage'); }, fetchImpl: okFetch('x') }).explain(pos)).source, 'fallback');
 });
 
@@ -98,15 +101,16 @@ test('API key never in logs, errors, returned text or panel text', async () => {
 
 test('stale results discarded; clear on opponent turn / board change; late result after clear', async () => {
   const log = []; const pending = [];
-  const panel = { thinking: (b) => log.push('t:' + b), result: (b, r) => log.push('r:' + b + ':' + r.text), clear: () => log.push('c') };
-  const flow = createPanelFlow({ panel, explain: () => new Promise((res) => pending.push(res)) });
+  const panel = { thinking: (b) => log.push('t:' + b), result: (b, r) => log.push('r:' + b + ':' + r.source + ':' + r.text), clear: () => log.push('c') };
+  const flow = createPanelFlow({ panel, instantExplain: (i) => 'E:' + i.best, explain: () => new Promise((res) => pending.push(res)) });
   const a = flow.show('e2e4', {}, 'f1'); const b = flow.show('d2d4', {}, 'f2');
-  pending[1]({ text: 'B' }); await b; pending[0]({ text: 'A-late' }); await a;
-  assert.deepEqual(log.filter((l) => l[0] === 'r'), ['r:d2d4:B']);
-  const c = flow.show('g1f3', {}, 'f3'); flow.clear(); flow.clear(); pending[2]({ text: 'C-late' }); await c;
+  assert.deepEqual(log.filter((l) => l.startsWith('t:')), []);
+  pending[1]({ text: 'B', source: 'llm' }); await b; pending[0]({ text: 'A-late', source: 'llm' }); await a;
+  assert.deepEqual(log.filter((l) => l.startsWith('r:')), ['r:e2e4:engine:E:e2e4', 'r:d2d4:engine:E:d2d4', 'r:d2d4:llm:B']);
+  const c = flow.show('g1f3', {}, 'f3'); flow.clear(); flow.clear(); pending[2]({ text: 'C-late', source: 'llm' }); await c;
   assert.ok(!log.some((l) => l.includes('C-late')));
   // rejected explain must not wedge the flow
-  const d = flow.show('a2a3', {}, 'f4'); pending[3]?.({ text: 'x' });
+  const d = flow.show('a2a3', {}, 'f4'); pending[3]?.({ text: 'x', source: 'llm' });
   await d.catch(() => {});
 });
 

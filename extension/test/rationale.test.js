@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPrompt, sanitize, fallbackText, createRationaleService, getSettings, saveSettings, buildRequest, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
+import { buildPrompt, sanitize, fallbackText, createRationaleService, getSettings, saveSettings, buildRequest, MAX_WORDS, MAX_CHARS, SETTINGS_KEY } from '../src/rationale.js';
 
 const KEY = 'sk-SECRET-123';
 const pos = { fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', best: { from: 'e2', to: 'e4', promotion: null }, pv: ['e2e4', 'e7e5'], evalCp: 35 };
 const ok = (content) => async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content } }] }) });
-const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: async () => ({ provider: 'openai', apiKey: KEY, ...extra }), fetchImpl });
+const svc = (fetchImpl, extra = {}) => createRationaleService({ getSettings: async () => ({ provider: 'openai', apiKey: KEY, useAi: true, ...extra }), fetchImpl });
 
 test('prompt contains fen/best/pv/eval, anti-filler rules, few-shot examples, and forbids other moves', () => {
   const { system, user } = buildPrompt(pos);
@@ -33,10 +33,19 @@ test('llm success', async () => {
   const r = await svc(ok('**It** controls the centre.')).explain(pos);
   assert.deepEqual(r, { text: 'It controls the centre.', source: 'llm' });
 });
-test('no key -> fallback, no fetch', async () => {
+test('useAi false or omitted -> engine explanation immediately with zero fetch even when apiKey is set', async () => {
+  for (const s of [{ apiKey: KEY }, { apiKey: KEY, useAi: false }, { apiKey: KEY, useAi: undefined }]) {
+    let called = false;
+    const r = await createRationaleService({ getSettings: async () => s, fetchImpl: async () => { called = true; } }).explain(pos);
+    assert.equal(r.source, 'engine');
+    assert.equal(called, false);
+    assert.match(r.text, /central space/i);
+  }
+});
+test('no key (with useAi: true) -> fallback, no fetch', async () => {
   let called = false;
-  const r = await createRationaleService({ getSettings: async () => ({ apiKey: '' }), fetchImpl: async () => { called = true; } }).explain(pos);
-  assert.equal(r.source, 'fallback'); assert.equal(called, false);
+  const r = await createRationaleService({ getSettings: async () => ({ apiKey: '', useAi: true }), fetchImpl: async () => { called = true; } }).explain(pos);
+  assert.equal(r.source, 'fallback'); assert.equal(r.reason, 'no key'); assert.equal(called, false);
 });
 test('http error, throw, empty, timeout -> fallback', async () => {
   const bad = [async () => ({ ok: false, status: 500, json: async () => ({}) }), async () => { throw new Error('boom ' + KEY); }, ok('   ')];
@@ -65,10 +74,18 @@ test('anthropic/gemini response parsing', async () => {
   const g = await svc(async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Gem ok.' }] } }] }) }), { provider: 'gemini' }).explain(pos);
   assert.equal(a.text, 'Anth ok.'); assert.equal(g.text, 'Gem ok.');
 });
-test('settings with injectable storage', async () => {
+test('settings with injectable storage and backwards-compatible useAi normalization', async () => {
+  assert.equal(SETTINGS_KEY, 'chessmate.settings');
   const mem = {}; const storage = { get: async (k) => ({ [k]: mem[k] }), set: async (o) => Object.assign(mem, o) };
-  assert.equal((await getSettings(storage)).apiKey, '');
+  const def = await getSettings(storage);
+  assert.equal(def.apiKey, '');
+  assert.equal(def.useAi, false);
   await saveSettings({ provider: 'gemini', apiKey: 'x', bogus: 1 }, storage);
   const s = await getSettings(storage);
-  assert.equal(s.provider, 'gemini'); assert.equal(s.apiKey, 'x'); assert.equal(s.bogus, undefined);
+  assert.equal(s.provider, 'gemini'); assert.equal(s.apiKey, 'x'); assert.equal(s.useAi, false); assert.equal(s.bogus, undefined);
+  await saveSettings({ provider: 'gemini', apiKey: 'x', useAi: true }, storage);
+  assert.equal((await getSettings(storage)).useAi, true);
+  // legacy stored settings without useAi default safely to false
+  const legacy = { get: async () => ({ [SETTINGS_KEY]: { provider: 'openai', apiKey: 'sk-old' } }), set: async () => {} };
+  assert.equal((await getSettings(legacy)).useAi, false);
 });

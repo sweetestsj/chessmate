@@ -273,6 +273,8 @@ test('live game start (move 0, user as White): activates and renders move 1 reco
   const p = panelOf(dom);
   assert.ok(p && p.style.display !== 'none', 'panel visible on live move 0');
   assert.ok(p.textContent.includes('e4'), 'shows move 1 SAN recommendation');
+  assert.ok(p.textContent.includes('Source: Engine'), 'shows Source: Engine by default');
+  assert.equal(llmCalls, 0, 'useAi: false default triggers 0 LLM calls');
   assert.equal(warnOf(dom).style.display, 'block', 'live warning shown on live vs person');
   watcher.stop();
 });
@@ -465,7 +467,8 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   dom.doc.defaultView = win;
 
   const page = makeLobbyPage(dom);
-  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win });
+  const aiStorage = { get: async () => ({ 'chessmate.settings': { useAi: true } }), set: async () => {} };
+  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage: aiStorage });
   await settle(clock, 1000);
 
   // Lobby state: completely off
