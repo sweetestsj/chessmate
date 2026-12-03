@@ -39,13 +39,17 @@ export async function saveLang(lang, storage = defaultStorage()) {
 
 /** Korean postposition (조사) selector: checks Hangul jongseong (받침) on the last Hangul syllable. */
 export function josa(word, pair = '을/를') {
-  const s = String(word || '').trim();
-  const [withBatchim, withoutBatchim] = pair.split('/');
+  let s = '';
+  try {
+    if (word != null && typeof word !== 'symbol') s = String(word).trim();
+  } catch { s = ''; }
+  const p = typeof pair === 'string' && pair.includes('/') ? pair : '을/를';
+  const [withBatchim, withoutBatchim] = p.split('/');
   if (!s) return withoutBatchim || '';
   const code = s.charCodeAt(s.length - 1);
   if (code >= 0xAC00 && code <= 0xD7A3) {
     const jong = (code - 0xAC00) % 28;
-    if (pair === '으로/로') return jong === 0 || jong === 8 ? '로' : '으로';
+    if (p === '으로/로') return jong === 0 || jong === 8 ? '로' : '으로';
     return jong === 0 ? (withoutBatchim || '') : (withBatchim || '');
   }
   return withoutBatchim || '';
@@ -242,6 +246,11 @@ const DICT = Object.freeze({
     'options.plannerOff': 'Threat planner off.',
     'options.feedbackOn': 'Self-play feedback mode on.',
     'options.feedbackOff': 'Self-play feedback mode off.',
+    'options.errProvider': 'Choose a provider.',
+    'options.errEndpoint': 'Endpoint must be a valid https:// URL (http:// is allowed only for localhost).',
+    'options.errModel': 'Model name must not contain spaces.',
+    'options.errApiKey': 'API key must not contain spaces or line breaks.',
+    'options.warnNoKey': 'AI explanations enabled without an API key: ChessMate will use instant engine explanations until you add a key.',
   }),
 
   ko: Object.freeze({
@@ -410,6 +419,11 @@ const DICT = Object.freeze({
     'options.plannerOff': '노림수 플래너 꺼짐.',
     'options.feedbackOn': '혼자 두기 피드백 모드 켜짐.',
     'options.feedbackOff': '혼자 두기 피드백 모드 꺼짐.',
+    'options.errProvider': 'AI 제공자를 선택하세요.',
+    'options.errEndpoint': '엔드포인트는 올바른 https:// URL이어야 합니다 (http://는 localhost만 허용).',
+    'options.errModel': '모델 이름에는 공백을 넣을 수 없습니다.',
+    'options.errApiKey': 'API 키에는 공백이나 줄바꿈을 넣을 수 없습니다.',
+    'options.warnNoKey': 'API 키 없이 AI 설명이 켜져 있어 키를 입력할 때까지 즉각 엔진 설명이 사용됩니다.',
   }),
 });
 

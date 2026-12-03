@@ -8,7 +8,7 @@ import {
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
 } from './feedback.js';
 import {
-  LANG_KEY, DEFAULT_LANG, normalizeLang,
+  LANG_KEY, DEFAULT_LANG, normalizeLang, t,
 } from './i18n.js';
 
 export {
@@ -34,13 +34,14 @@ export function parseEndpoint(endpoint) {
 }
 
 /** Validate form values. Returns { ok, errors: {field: msg}, warnings: [msg] }. */
-export function validateSettings(v = {}) {
+export function validateSettings(v = {}, opts = {}) {
+  const l = normalizeLang(opts?.lang ?? v?.lang);
   const errors = {}, warnings = [];
-  if (!Object.hasOwn(PROVIDERS, v.provider)) errors.provider = 'Choose a provider.';
-  if (v.endpoint && !parseEndpoint(v.endpoint)) errors.endpoint = 'Endpoint must be a valid https:// URL (http:// is allowed only for localhost).';
-  if (v.model && /\s/.test(v.model)) errors.model = 'Model name must not contain spaces.';
-  if (v.apiKey && /\s/.test(v.apiKey)) errors.apiKey = 'API key must not contain spaces or line breaks.';
-  if (v.useAi && !v.apiKey) warnings.push('AI explanations enabled without an API key: ChessMate will use instant engine explanations until you add a key.');
+  if (!Object.hasOwn(PROVIDERS, v.provider)) errors.provider = t('options.errProvider', {}, l);
+  if (v.endpoint && !parseEndpoint(v.endpoint)) errors.endpoint = t('options.errEndpoint', {}, l);
+  if (v.model && /\s/.test(v.model)) errors.model = t('options.errModel', {}, l);
+  if (v.apiKey && /\s/.test(v.apiKey)) errors.apiKey = t('options.errApiKey', {}, l);
+  if (v.useAi && !v.apiKey) warnings.push(t('options.warnNoKey', {}, l));
   return { ok: Object.keys(errors).length === 0, errors, warnings };
 }
 

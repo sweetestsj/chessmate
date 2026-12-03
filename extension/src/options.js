@@ -114,7 +114,7 @@ async function init() {
   $('save').addEventListener('click', async () => {
     const v = { useAi: $('useAi').checked };
     for (const f of FIELDS) v[f] = $(f).value.trim();
-    const r = validateSettings(v);
+    const r = validateSettings(v, { lang: currentLang });
     for (const f of FIELDS) $(`err-${f}`).textContent = r.errors[f] || '';
     if (!r.ok) { setStatus(t('options.notSaved', {}, currentLang), 'error'); return; }
     const granted = await requestHost(v.endpoint);

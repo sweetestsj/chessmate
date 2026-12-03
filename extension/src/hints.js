@@ -392,45 +392,88 @@ function redactOnceKo(text, { fen, move } = {}) {
   if (!out) return '';
 
   out = out.replace(/^(?:이유|힌트|팁|아이디어|참고|Why|Hint|Tip|Idea)\s*:\s*/i, '');
-  out = out.replace(/[a-h][1-8]\s*[-–]\s*[a-h][1-8]\s*(?:폰\s*사슬|대각선)/gi, (m) => (m.includes('대각선') ? '대각선' : '중앙 폰 사슬'));
-  out = out.replace(/[a-h][1-8]\s*[-–]\s*[a-h][1-8]/gi, '핵심 칸');
 
   const { uci } = extractMoveSquares(move);
   let facts = null;
   try { facts = fen && uci.length >= 4 ? moveFacts(fen, uci) : null; } catch { facts = null; }
 
-  out = out.replace(
-    new RegExp(`${BOUND_L}${CASTLE_CORE}[+#!?]*`, 'g'),
-    '캐슬링',
-  );
-  out = scrubExactAndSan(out, facts?.san || '');
+  const MARK = '\u0001';
+  const PIECE_LAN_EXT_RE = new RegExp(`${BOUND_L}${PIECE_FIG}[a-h][1-8]\\s*[-–→x×]\\s*[a-h][1-8](?:=?${PROMO_FIG})?[+#!?]*${BOUND_R}`, 'g');
+  const PAWN_LAN_EXT_RE = new RegExp(`${BOUND_L}${PAWN_FIG}?[a-h][1-8](?:\\s*[-–→]\\s*[a-h][1-8](?:=?${PROMO_FIG})?|\\s*[x×]\\s*[a-h][1-8](?:=?${PROMO_FIG})?)[+#!?]*${BOUND_R}`, 'g');
+  const PAWN_PROMO_OPT_EQ_RE = new RegExp(`${BOUND_L}${PAWN_FIG}?(?:[a-h][x×])?[a-h][18]=?${PROMO_FIG}[+#!?]*${BOUND_R}`, 'g');
 
-  // Clean natural Korean noun/particle combinations before generic square stripping
+  // 1. Strip piece/pawn LAN (incl. '→' arrows & omitted '=' promotions) and standalone promotions BEFORE square-range replacement
   out = out
+    .replace(PIECE_LAN_EXT_RE, MARK)
+    .replace(PAWN_PROMO_LAN_RE, MARK)
+    .replace(PAWN_PROMO_OPT_EQ_RE, MARK)
+    .replace(PIECE_LAN_RE, MARK);
+
+  // 2. Square ranges (non-LAN) -> diagonal / pawn chain / key squares
+  out = out
+    .replace(/[a-h][1-8]\s*[-–→]\s*[a-h][1-8]\s*(?:폰\s*사슬|대각선)/gi, (m) => (m.includes('대각선') ? '대각선' : '중앙 폰 사슬'))
+    .replace(/[a-h][1-8]\s*[-–→]\s*[a-h][1-8]/gi, '핵심 칸');
+
+  // 3. Castling & square lists (before scrubExactAndSan strips individual SAN squares out of lists like "e4나 d4")
+  out = out
+    .replace(new RegExp(`${BOUND_L}${CASTLE_CORE}[+#!?]*`, 'g'), '캐슬링')
     .replace(/([가-힣]+)\s+[a-h][1-8]\s*(?:과|와)\s*[a-h][1-8](?=\s|[.,]|$)/gi, '$1')
-    .replace(/[a-h][1-8](?:\s*(?:,|과|와|또는|\/)\s*[a-h][1-8])+/gi, '핵심 칸')
+    .replace(/[a-h][1-8](?:\s*(?:,|과|와|나|이나|또는|및|\/)\s*[a-h][1-8])+/gi, '핵심 칸');
+
+  // 4. Mark move-numbered prefixes, exact SAN, UCI, and remaining piece/capture SAN with MARK before square stripping
+  out = out.replace(MOVE_NUM_SAN_RE, '');
+  if (facts?.san) {
+    const esc = facts.san.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`${BOUND_L}${esc}${BOUND_R}`, 'g'), MARK);
+    const baseSan = facts.san.replace(/[+#!?]+$/, '');
+    if (baseSan && baseSan !== facts.san) {
+      const escBase = baseSan.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp(`${BOUND_L}${escBase}[+#!?]*${BOUND_R}`, 'g'), MARK);
+    }
+  }
+  out = out
+    .replace(PIECE_LAN_RE, MARK)
+    .replace(PAWN_LAN_EXT_RE, MARK)
+    .replace(UCI_MOVE_RE, MARK)
+    .replace(CASTLE_SAN_RE, MARK)
+    .replace(PIECE_SAN_RE, MARK)
+    .replace(PAWN_CAP_PROMO_SAN_RE, MARK);
+
+  // 5. Clean natural Korean noun/particle combinations before generic square stripping
+  out = out
     .replace(/\b[a-h][1-8]\s*에\s*있는\s*무방비\s+/gi, '무방비 ')
     .replace(/\b[a-h][1-8]\s*에\s*있는\s+/gi, '')
-    .replace(/안전한\s+[a-h][1-8]\s*칸(으로|로)/gi, '안전한 칸$1')
+    .replace(/안전한\s+[a-h][1-8]\s*칸(으로|로)/gi, '안전한 칸으로')
     .replace(/\b[a-h][1-8]\s*칸/gi, '핵심 칸')
     .replace(/\b[a-h][1-8]\s*(폰|나이트|비숍|룩|퀸|킹|요충지|거점|약점|전진|돌파|반격|핀|포진)/gi, '$1')
     .replace(/(?:약점|거점|요충지)\s+[a-h][1-8](?=을|를|의|에|로|으로|\s|[.,]|$)/gi, (m) => m.replace(/\s+[a-h][1-8]$/, ''))
-    .replace(/(?:백|흑)의\s+[a-h][1-8](?=을|를|\s|[.,]|$)/gi, '상대 칸')
+    .replace(/(?:백|흑)의\s+[a-h][1-8](?=은|는|이|가|을|를|에|에서|의|으로|로|과|와|\s|[.,]|$)/gi, '상대 칸')
     .replace(/[a-h][1-8]의\s+(폰|나이트|비숍|룩|퀸|킹)/gi, '$1')
-    .replace(/[a-h][1-8](은|는|이|가|을|를|에|에서|의|으로|로|과|와)?/gi, (_, particle = '') => {
-      if (particle === '과' || particle === '와') return '핵심 칸과';
-      if (particle === '으로' || particle === '로') return '핵심 칸으로';
-      return particle ? `핵심 칸${particle}` : '핵심 칸';
-    });
+    .replace(/[a-h][1-8]/gi, '핵심 칸');
 
-  // Polish any awkward artifacts left by scrubbing SAN/squares
+  // 6. Remove MARK together with attached Korean particles / orphaned conjunctions ("cxd5를 통해", "Nf3나", "e4 또는 ")
+  out = out
+    .replace(new RegExp(`${MARK}+\\s*(?:을|를)\\s*통해(?:서)?\\s*`, 'g'), ' ')
+    .replace(new RegExp(`(?:,|과|와|이나|나|또는|및)\\s*${MARK}+(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와|나|이나|도|만)?`, 'g'), ' ')
+    .replace(new RegExp(`${MARK}+(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와|나|이나|도|만)?\\s*(?:또는|및|이나|나)?\\s*`, 'g'), ' ')
+    .replace(new RegExp(MARK, 'g'), ' ');
+
+  // 7. Normalize Korean particles (조사) after batchim-ending placeholders (핵심 칸, 상대 칸, 안전한 칸, 캐슬링)
+  const KO_PARTICLES = { 는: '은', 가: '이', 를: '을', 와: '과', 로: '으로' };
+  out = out.replace(
+    /(핵심 칸|상대 칸|안전한 칸|캐슬링)(은|는|이|가|을|를|과|와|으로|(?<!으)로)(?=$|[\s.,;:!?])/g,
+    (_, stem, part) => stem + (KO_PARTICLES[part] || part),
+  );
+
+  // 8. Polish delimiters, doubled placeholders, and any residual orphaned conjunctions/particles
   out = out
     .replace(/\(\s*[,;:\s/—–-]*\s*\)/g, ' ')
     .replace(/\[\s*[,;:\s/—–-]*\s*\]/g, ' ')
     .replace(/핵심 칸의\s*핵심 칸/g, '핵심 칸')
     .replace(/핵심 칸\s+(폰|나이트|비숍|룩|퀸|킹)/g, '$1')
     .replace(/([을를이가은는에의로])\s+\1/g, '$1')
-    .replace(/(?:^|\s)(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와)(?=\s|[.,!?]|$)/g, ' ')
+    .replace(/(?:^|\s)(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와|이나|나|또는|및)(?=\s|[.,!?]|$)/g, ' ')
+    .replace(/^(?:또는|이나|나|및|통해|통해서)\s+/g, '')
     .replace(/\s+([.,;:!?])/g, '$1')
     .replace(/^[\s.,;:!?—–/-]+/, '')
     .replace(/\s+/g, ' ')
@@ -439,6 +482,7 @@ function redactOnceKo(text, { fen, move } = {}) {
   out = firstSentenceOnly(sanitize(out));
   out = scrubExactAndSan(out, facts?.san || '')
     .replace(/[a-h][1-8]/gi, '')
+    .replace(/(?:^|\s)(?:을|를|이|가|은|는|에|에서|의|으로|로|과|와|이나|나|또는|및)(?=\s|[.,!?]|$)/g, ' ')
     .replace(/\s+([.,;:!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();

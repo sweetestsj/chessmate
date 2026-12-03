@@ -13,11 +13,11 @@ import { buildRecap } from '../src/recap.js';
 import { FEEDBACK_MODE_KEY, buildEngineTakeaway, analyzeCompletedGame } from '../src/feedback.js';
 import { modeList, applyMode } from '../src/modes.js';
 import { OPENINGS, START_FEN, openingList, lookupOpeningMove } from '../src/openings.js';
-import { fairplayCopy, createBanner, updateBannerLang } from '../src/fairplay.js';
+import { FAIRPLAY_KEY, fairplayCopy, createBanner, updateBannerLang } from '../src/fairplay.js';
 import { SETTINGS_KEY, buildPrompt, buildPostGamePrompt, explainPostGame } from '../src/rationale.js';
 import { handleMessage } from '../src/background.js';
 import { BAR_HEIGHT, reasonLine, createPanel, requestRationale, requestPostGameCoaching, findPanel } from '../src/panel.js';
-import { LANG_KEY as UI_LANG_KEY, DEFAULT_LANG as UI_DEFAULT_LANG, normalizeLang as uiNormalizeLang } from '../src/settings-ui.js';
+import { LANG_KEY as UI_LANG_KEY, DEFAULT_LANG as UI_DEFAULT_LANG, normalizeLang as uiNormalizeLang, validateSettings } from '../src/settings-ui.js';
 import { createDom, createClock } from './fakedom.js';
 
 const HANGUL_RE = /[\uAC00-\uD7A3]/;
@@ -80,6 +80,11 @@ test('i18n core: normalizeLang (prototype-safe), langList, storage persistence, 
   assert.equal(josa('퀸', '과/와'), '과');
   assert.equal(josa('룩', '으로/로'), '으로');
   assert.equal(josa('나이트', '으로/로'), '로');
+  assert.equal(josa('킹', null), '을');
+  assert.equal(josa('킹', 123), '을');
+  assert.equal(josa('킹', 'badpair'), '을');
+  assert.equal(josa(Object.create(null)), '를');
+  assert.equal(josa(Symbol('x'), '이/가'), '가');
 
   assert.equal(t('mate.badge', { n: 3 }, 'en'), 'MATE IN 3');
   assert.equal(t('mate.badge', { n: 3 }, 'ko'), '3수 메이트');
@@ -216,12 +221,37 @@ test('threats, mate, blunder, recap, feedback, modes, openings, hints: Korean ph
   assert.deepEqual(formatPieceHint(START_FEN, 'g1f3', { lang: 'ko' }), { heading: '나이트를 움직이세요', from: 'g1' });
   assert.equal(formatPieceHint('r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 5', 'e1g1', { lang: 'ko' }).heading, '캐슬링하세요');
 
+  const badParticleRe = /(핵심 칸|상대 칸|안전한 칸|캐슬링)(?:는|가|를|와|(?<!으)로)(?=$|[\s.,;:!?])/;
   for (const koNote of Object.values(OPENING_NOTES_KO)) {
     const redacted = formatPrincipleHint(koNote, { fen: START_FEN, move: 'e2e4', lang: 'ko' });
     assert.ok(redacted.length >= 6 && redacted.length <= MAX_CHARS, `Bad redacted length: ${redacted}`);
     assert.ok(redacted.split(/\s+/).length <= MAX_WORDS, `Too many words: ${redacted}`);
     assert.doesNotMatch(redacted, /\b[a-h][1-8]\b/i, `Leaked square in Korean Idea hint "${redacted}" from "${koNote}"`);
     assert.doesNotMatch(redacted, /\b(?:Nf3|Bg7|O-O)\b/, `Leaked SAN in Korean Idea hint "${redacted}"`);
+    assert.doesNotMatch(redacted, badParticleRe, `Broken Korean particle in "${redacted}" from "${koNote}"`);
+  }
+
+  // LAN / omitted-'=' promo / arrow LAN / Korean particles / orphaned conjunctions regression checks
+  for (const [raw, hintArgs, forbidRe, expectRe] of [
+    ['Qd1-h5로 위협합니다.', {}, /(?:[QN]|=Q|\bh5\b|핵심 칸로)/, /^위협합니다\.$/],
+    ['Ng1-f3로 전개합니다.', {}, /(?:[QN]|=Q|\bf3\b)/, /^전개합니다\.$/],
+    ['Ng1→f3로 전개하세요.', {}, /(?:[QN]|→|\bf3\b)/, /^전개하세요\.$/],
+    ['a7-a8=Q로 승진하세요.', {}, /(?:[QN=]|[a-h][1-8])/, /^승진하세요\.$/],
+    ['e8Q로 승진하세요.', {}, /(?:Q|[a-h][1-8])/, /^승진하세요\.$/],
+    ['axb8Q로 승진하세요.', {}, /(?:ax|Q|[a-h][1-8])/, /^승진하세요\.$/],
+    ['Qd1-h5로 f7을 노립니다.', {}, /(?:Q|핵심 칸로|[a-h][1-8])/, /핵심 칸을 노립니다\.$/],
+    ['O-O가 최선입니다.', {}, /캐슬링가|O-O/, /캐슬링이 최선입니다\.$/],
+    ['O-O-O로 킹을 보호합니다.', {}, /캐슬링로|O-O-O/, /캐슬링으로 킹을 보호합니다\.$/],
+    ['a2-a4로 측면 공간을 잡습니다.', {}, /핵심 칸로|[a-h][1-8]/, /핵심 칸으로 측면 공간을 잡습니다\.$/],
+    ['d5를 통제하면서 e4나 d4로 확장합니다.', { fen: START_FEN, move: 'e2e4' }, /핵심 칸를|\s+나\s+|[a-h][1-8]/, /핵심 칸을 통제하면서 핵심 칸으로 확장합니다\.$/],
+    ['e4 또는 d4로 확장합니다.', {}, /^(?:또는|이나|나)\s|[a-h][1-8]/, /핵심 칸으로 확장합니다\.$/],
+    ['e4 또는 Nf3로 확장합니다.', {}, /또는|[a-h][1-8]|Nf3/, /핵심 칸/],
+    ['cxd5를 통해 중앙을 엽니다.', {}, /^통해\s|cxd5/, /^중앙을 엽니다\.$/],
+  ]) {
+    const out = formatPrincipleHint(raw, { ...hintArgs, lang: 'ko' });
+    assert.doesNotMatch(out, forbidRe, `Leaked/broken output "${out}" from "${raw}"`);
+    assert.match(out, expectRe, `Unexpected output "${out}" from "${raw}"`);
+    assert.doesNotMatch(out, badParticleRe, `Broken Korean particle in "${out}"`);
   }
 
   // 8. Fair-play banner copy & live language update
@@ -599,6 +629,45 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     await settle(clockRace, 300);
     assert.equal(findPanel(domRace.doc).querySelector('[data-chessmate-status]').textContent, '준비됨', 'langTouched keeps manual Korean pick');
     wRace.stop();
+
+    // Part E: syncBanner startup race — loadLang resolves to 'ko' while isDismissed (FAIRPLAY_KEY) is still awaiting
+    content.__resetEngine();
+    let resolveFairplayGet;
+    let resolveBannerLang;
+    const bannerStorage = {
+      get: (k) => {
+        if (k === FAIRPLAY_KEY) return new Promise((r) => { resolveFairplayGet = r; });
+        if (k === LANG_KEY) return new Promise((r) => { resolveBannerLang = r; });
+        if (k === FEEDBACK_MODE_KEY) return Promise.resolve({ [FEEDBACK_MODE_KEY]: false });
+        return Promise.resolve({});
+      },
+      set: async (o) => Object.assign(store, o),
+    };
+    const domBan = createDom();
+    const clockBan = createClock();
+    globalThis.MutationObserver = domBan.MutationObserver;
+    domBan.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    domBan.movePiece('e2', 'e4');
+    domBan.movePiece('e7', 'e5');
+    domBan.body.appendChild(el(domBan, 'button', 'abort-button', 'Abort'));
+
+    const wBan = content.start(domBan.doc, {
+      setTimer: clockBan.setTimer, clearTimer: clockBan.clearTimer, now: clockBan.now,
+      loc: { pathname: '/game/live/4603' }, chromeApi: api, storage: bannerStorage,
+    });
+    await settle(clockBan, 250);
+    assert.equal(typeof resolveFairplayGet, 'function');
+    assert.equal(typeof resolveBannerLang, 'function');
+    // Language resolves to Korean BEFORE fair-play dismissal check resolves
+    resolveBannerLang({ [LANG_KEY]: 'ko' });
+    await tick();
+    resolveFairplayGet({});
+    await tick();
+    const mountedBanner = domBan.doc.querySelector('[data-chessmate-fairplay]');
+    assert.ok(mountedBanner, 'fair-play banner mounted after isDismissed resolved false');
+    assert.ok(mountedBanner.textContent.includes('페어플레이 안내'), 'mounted fair-play banner immediately uses Korean');
+    assert.ok(mountedBanner.textContent.includes('이해했습니다'));
+    wBan.stop();
   } finally {
     content.__resetEngine();
     globalThis.chrome = prevChrome;
@@ -608,7 +677,17 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
   }
 });
 
-test('options.js + options.html: #lang persists chessmate.lang, localizes UI & status messages, and syncs via storage.onChanged', async () => {
+test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang, localizes UI/errors/warnings/status, and syncs via storage.onChanged', async () => {
+  const koBad = validateSettings({ provider: 'bad', endpoint: 'http://evil.com', model: 'a b', apiKey: 'k 1', useAi: true }, { lang: 'ko' });
+  assert.equal(koBad.ok, false);
+  assert.match(koBad.errors.provider, HANGUL_RE);
+  assert.match(koBad.errors.endpoint, HANGUL_RE);
+  assert.match(koBad.errors.model, HANGUL_RE);
+  assert.match(koBad.errors.apiKey, HANGUL_RE);
+  const koWarn = validateSettings({ provider: 'openai', endpoint: '', model: '', apiKey: '', useAi: true }, { lang: 'ko' });
+  assert.equal(koWarn.ok, true);
+  assert.match(koWarn.warnings[0], HANGUL_RE);
+
   const prevDoc = globalThis.document;
   const prevChrome = globalThis.chrome;
 
@@ -663,10 +742,22 @@ test('options.js + options.html: #lang persists chessmate.lang, localizes UI & s
     assert.match(elems.get('fairplayTitle').textContent, /페어플레이 안내/);
     assert.equal(elems.get('status').textContent, '언어: 한국어.');
 
-    // Save button shows localized status
+    // Validation errors in Korean mode
+    elems.get('endpoint').value = 'http://evil.com';
     for (const fn of elems.get('save').listeners.click) await fn();
     await tick();
-    assert.equal(elems.get('status').textContent, '저장되었습니다.');
+    assert.equal(elems.get('status').textContent, '저장 실패: 표시된 입력 항목을 확인하세요.');
+    assert.match(elems.get('err-endpoint').textContent, /엔드포인트.*https/);
+    elems.get('endpoint').value = '';
+
+    // Save button with useAi && !apiKey shows localized saved + Korean warning (no mixed English)
+    elems.get('useAi').checked = true;
+    elems.get('apiKey').value = '';
+    for (const fn of elems.get('save').listeners.click) await fn();
+    await tick();
+    assert.ok(elems.get('status').textContent.startsWith('저장되었습니다.'));
+    assert.match(elems.get('status').textContent, /API 키 없이 AI 설명/);
+    assert.doesNotMatch(elems.get('status').textContent, /AI explanations enabled without an API key/);
 
     // External storage.onChanged switches Options back to English
     for (const fn of onChangedListeners) fn({ [LANG_KEY]: { newValue: 'en' } }, 'local');

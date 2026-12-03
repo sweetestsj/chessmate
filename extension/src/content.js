@@ -159,8 +159,11 @@ export function start(doc = document, opts = {}) {
     bannerAttempted = true;
     const my = ++bannerGen;
     Promise.resolve(maybeShowBanner({ doc, storage, lang: currentLang })).then((b) => {
-      if (b && (!isLiveAssistAllowed() || my !== bannerGen)) {
+      if (!b) return;
+      if (!isLiveAssistAllowed() || my !== bannerGen) {
         try { b.remove(); } catch { /* ignore */ }
+      } else {
+        try { updateBannerLang(doc, currentLang); } catch { /* ignore */ }
       }
     }).catch(() => {});
   };
