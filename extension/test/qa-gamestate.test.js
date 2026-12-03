@@ -72,6 +72,28 @@ const el = (dom, tag, cls = '', text = '', attrs = {}) => {
 
 const panelOf = (dom) => dom.doc.querySelector('[data-chessmate-panel]');
 const warnOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
+const bannerOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-banner'));
+const moveOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-move') !== null);
+const bodyOf = (dom) => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-body') !== null);
+const statusOf = (dom) => panelOf(dom)?.querySelector?.('[data-chessmate-status]') || null;
+const vibesOf = (dom) => panelOf(dom)?.querySelector?.('[role="radiogroup"]') || null;
+
+function assertBarOnly(dom, expectedStatus = 'Ready', { allowWarning = false } = {}) {
+  const p = panelOf(dom);
+  assert.ok(p && p.style.display !== 'none', 'compact control bar stays visible when a board is present');
+  assert.equal(p.getAttribute('data-chessmate-state'), 'bar');
+  assert.ok(vibesOf(dom) && vibesOf(dom).style.display === 'flex', 'vibe selector reachable');
+  assert.equal(statusOf(dom)?.textContent, expectedStatus);
+  assert.equal(moveOf(dom)?.style.display, 'none', 'move heading hidden when bar-only');
+  assert.equal(moveOf(dom)?.textContent, '', 'move heading empty when bar-only');
+  assert.equal(bodyOf(dom)?.style.display, 'none', 'Why body hidden when bar-only');
+  assert.equal(bodyOf(dom)?.children?.[1]?.textContent, '', 'Why text empty');
+  assert.equal(bodyOf(dom)?.children?.[3]?.textContent, '', 'Source hint empty');
+  if (!allowWarning) {
+    assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'no live warning');
+    assert.ok(!bannerOf(dom) || bannerOf(dom).style.display === 'none', 'no blunder banner');
+  }
+}
 
 function resetHarness(mode = 'ok', lm = 'ok') {
   content.__resetEngine();
@@ -278,7 +300,7 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
   const wBot = content.start(domBot.doc, { setTimer: clockBot.setTimer, clearTimer: clockBot.clearTimer, now: clockBot.now, loc: { pathname: '/play/computer' } });
   await settle(clockBot, 1000);
   assert.equal(workersCreated, 0, 'no Stockfish before bot plays e4');
-  assert.ok(!panelOf(domBot) || panelOf(domBot).style.display === 'none');
+  assertBarOnly(domBot, 'Waiting for opponent…');
   domBot.movePiece('e2', 'e4');
   pageBot.addMove('e4');
   await tick();
@@ -358,7 +380,7 @@ test('QA /play/computer lifecycle: bot picker inactive -> active bot game (no li
   const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc });
   await settle(clock, 1000);
   assert.equal(workersCreated, 0, 'no Stockfish on bot picker');
-  assert.ok(!panelOf(dom) || panelOf(dom).style.display === 'none');
+  assertBarOnly(dom, 'Ready');
 
   // Bot game starts
   picker.remove();
@@ -380,7 +402,7 @@ test('QA /play/computer lifecycle: bot picker inactive -> active bot game (no li
   dom.body.appendChild(modal);
   await tick();
   await settle(clock, 500);
-  assert.equal(panelOf(dom).style.display, 'none', 'panel hidden on bot post-game');
+  assertBarOnly(dom, 'Ready');
   assert.equal(findOverlay(page.board), null, 'arrow cleared on bot post-game');
   watcher.stop();
 });
@@ -481,7 +503,7 @@ test('QA active->inactive cancels pending debounce (0 workers), late M4 banner, 
   await tick();
   await settle(clock, 1000);
   assert.equal(workersCreated, 0, 'Stockfish never loaded after early deactivation');
-  assert.ok(!panelOf(dom) || panelOf(dom).style.display === 'none');
+  assertBarOnly(dom, 'Ready');
 
   // Slow storage resolves AFTER deactivation -> banner must NOT remain visible
   if (resolveStorage) resolveStorage({});
@@ -537,14 +559,14 @@ test('QA active->inactive during in-flight engine & LLM cancels scheduler runnin
   await tick(); await settle(clock, 500);
 
   assert.ok(workerStops > stopsBefore, 'loaded engine.stop() called');
-  assert.equal(panelOf(dom).style.display, 'none');
-  assert.equal(warnOf(dom).style.display, 'none');
+  assertBarOnly(dom, 'Ready');
   assert.equal(findOverlay(page.board), null);
   assert.equal(findBanner(dom.doc), null);
 
   if (heldLlmResolve) heldLlmResolve({ text: 'Late stale LLM text', source: 'llm' });
   await tick(); await settle(clock, 500);
-  assert.equal(panelOf(dom).style.display, 'none', 'late LLM must not resurrect panel');
+  assertBarOnly(dom, 'Ready');
+  assert.ok(!panelOf(dom).textContent.includes('Late stale LLM text'), 'late LLM must not resurrect suggestion');
   watcher.stop();
 });
 
@@ -718,7 +740,7 @@ test('QA blunder banner + marks clear on game over and do not bleed into reactiv
   dom.body.appendChild(modal);
   await tick(); await settle(clock, 500);
   assert.equal(findOverlay(page.board), null);
-  assert.equal(panelOf(dom).style.display, 'none');
+  assertBarOnly(dom, 'Ready');
 
   modal.remove();
   win.history.pushState({}, '', '/game/live/910');

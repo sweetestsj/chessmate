@@ -63,6 +63,59 @@ function factsText(f) {
 // Plain-language aims for offbeat ideas live in explainer.js (`IDEAS`).
 void IDEAS;
 
+const VIBE_PROMPTS = {
+  orthodox: {
+    intro: 'Stockfish has ALREADY chosen the best move. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the concrete board effect or actionable chess principle. ',
+    examples: [
+      'Bring your knights and bishops off their starting squares early so they can control important central squares.',
+      'Castle early to tuck your king safely behind pawns while swinging a rook toward the centre.',
+      'Attack the undefended bishop to win material or force a passive retreat.',
+    ],
+    styleLine: () => '',
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the concrete board effect or chess principle behind ${label}.`,
+  },
+  gimmicky: {
+    intro: 'Stockfish confirmed this UNUSUAL, offbeat move is still sound (only slightly behind the top choice). Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the concrete board effect and why this offbeat idea stays sound. ',
+    examples: [
+      'Grab flank space to challenge the enemy pawn chain without weakening your king.',
+      'Route the knight via the edge toward a strong outpost without dropping material.',
+      'Fianchetto the bishop onto the long diagonal to pressure the centre safely from afar.',
+    ],
+    styleLine: (idea) => `Style: unusual but sound move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state what ${label} accomplishes on the board and why it stays sound.`,
+  },
+  aggressive: {
+    intro: 'Stockfish confirmed this AGGRESSIVE, attacking move stays sound while maximizing forward pressure. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the concrete attacking threat, check, or initiative gained. ',
+    examples: [
+      'Deliver check to force the enemy king onto a vulnerable square and keep attacking.',
+      'Push your pawn forward to crack open files near the enemy king right away.',
+      'Aim your pieces toward the enemy king zone to build immediate, forcing tactical pressure.',
+    ],
+    styleLine: (idea) => `Style: aggressive attacking move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the concrete threat or attacking pressure created by ${label}.`,
+  },
+  defensive: {
+    intro: 'Stockfish confirmed this DEFENSIVE move protects your king or pieces cleanly while staying sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating what threat it neutralizes or how it fortifies your position. ',
+    examples: [
+      'Castle early to tuck your king safely behind pawns away from enemy attacking lines.',
+      'Pull your attacked piece back to safety while defending weak squares around your king.',
+      'Push a calm pawn shield to block enemy pins before an attack can form.',
+    ],
+    styleLine: (idea) => `Style: defensive king-safety move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state how ${label} improves king safety or neutralizes enemy threats.`,
+  },
+  solid: {
+    intro: 'Stockfish confirmed this SOLID positional move keeps risks minimal while maintaining a healthy position. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the low-risk positional benefit or simplification achieved. ',
+    examples: [
+      'Develop your minor piece to a safe central square without creating structural pawn weaknesses.',
+      'Trade pieces cleanly to simplify the board and keep your positional risk minimal.',
+      'Centralize your rook onto a safe file to coordinate your pieces without overextending.',
+    ],
+    styleLine: (idea) => `Style: solid low-risk positional move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the calm positional or simplifying benefit behind ${label}.`,
+  },
+};
+
 export function buildPrompt(input) {
   const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
   const bestMove = moveStr(best);
@@ -70,7 +123,8 @@ export function buildPrompt(input) {
   const f = moveFacts(fen, best);
   const label = f?.san || bestMove;
   const line = (pv || []).slice(1, 4).join(' ');
-  const gimmicky = input?.mode === 'gimmicky';
+  const vibe = typeof input?.mode === 'string' && Object.hasOwn(VIBE_PROMPTS, input.mode) ? input.mode : 'orthodox';
+  const vp = VIBE_PROMPTS[vibe];
   const idea = getIdea(input?.idea);
   const guardrails =
     'Start directly with the idea: never use generic intros ("This move...", "This follows the principle of...", "Playing X...", "It is important to...") ' +
@@ -78,27 +132,16 @@ export function buildPrompt(input) {
     'Do not just restate the move or evaluation number. ' +
     'Do NOT mention, list or recommend any other move or candidate, and do not write move sequences. ' +
     'Plain text only: no markdown, no lists, no headings, no preamble.';
-  const system = gimmicky ?
-    'You are a concise chess coach teaching a beginner. Stockfish confirmed this UNUSUAL, offbeat move is still sound (only slightly behind the top choice). ' +
-    `Write ONE crisp, scannable sentence (10-20 words, strictly <= ${MAX_WORDS} words) stating the concrete board effect and why this offbeat idea stays sound. ` +
+  const system =
+    'You are a concise chess coach teaching a beginner. ' + vp.intro +
     guardrails + '\n' +
     'Examples (match this direct tone):\n' +
-    'Grab flank space to challenge the enemy pawn chain without weakening your king.\n' +
-    'Route the knight via the edge toward a strong outpost without dropping material.\n' +
-    'Fianchetto the bishop onto the long diagonal to pressure the centre safely from afar.' :
-    'You are a concise chess coach teaching a beginner. Stockfish has ALREADY chosen the best move. ' +
-    `Write ONE crisp, scannable sentence (10-20 words, strictly <= ${MAX_WORDS} words) stating the concrete board effect or actionable chess principle. ` +
-    guardrails + '\n' +
-    'Examples (match this direct tone):\n' +
-    'Bring your knights and bishops off their starting squares early so they can control important central squares.\n' +
-    'Castle early to tuck your king safely behind pawns while swinging a rook toward the centre.\n' +
-    'Attack the undefended bishop to win material or force a passive retreat.';
+    vp.examples.join('\n');
   const user = `Position (FEN): ${fen}\nRecommended move: ${label}${f ? ` (UCI ${f.uci})` : ''}\n` +
     (f ? `Facts: ${factsText(f)}\n` : '') +
     `Engine evaluation: ${evalText(e)}\n` + (line ? `Engine's expected continuation (UCI, for your understanding only, do not quote): ${line}\n` : '') +
-    (gimmicky ? `Style: unusual but sound move${idea ? `; its idea: ${idea.aim}` : ''}\n` : '') +
-    (gimmicky ? `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state what ${label} accomplishes on the board and why it stays sound.` :
-      `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the concrete board effect or chess principle behind ${label}.`);
+    vp.styleLine(idea) +
+    vp.ask(label);
   return { system, user };
 }
 

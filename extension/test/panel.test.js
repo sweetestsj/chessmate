@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { panelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel } from '../src/panel.js';
+import { panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel } from '../src/panel.js';
+import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
 
 function fakeDoc() {
@@ -150,3 +151,130 @@ test('requestRationale passes through bounded reason', async () => {
   const r = await requestRationale({ best: 'e2e4' }, { sendMessage: async () => ({ text: 'x', source: 'fallback', reason: 'q'.repeat(500) }), fallback: () => 'FB' });
   assert.equal(r.reason.length, 80);
 });
+
+test('setBarVisible keeps compact control bar reachable with Ready/Waiting status, toggles collapse, and hides when disabled', () => {
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+  let cur = 'orthodox';
+  const modes = [
+    { id: 'orthodox', label: 'Orthodox' }, { id: 'gimmicky', label: 'Gimmicky' },
+    { id: 'aggressive', label: 'Aggressive' }, { id: 'defensive', label: 'Defensive' }, { id: 'solid', label: 'Solid' },
+  ];
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board, modes, getMode: () => cur, onModeChange: (id) => { cur = id; panel.setMode(id); } });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  assert.ok(root && root.style.display !== 'none');
+  assert.equal(root.getAttribute('data-chessmate-state'), 'bar');
+  assert.equal(root.style.width, '260px');
+  assert.equal(root.style.pointerEvents, 'none');
+  const status = root.querySelector('[data-chessmate-status]');
+  const group = root.querySelector('[role="radiogroup"]');
+  const move = root.querySelector('[data-chessmate-move]');
+  const body = root.querySelector('[data-chessmate-body]');
+  assert.equal(status.textContent, 'Ready');
+  assert.equal(group.style.display, 'flex');
+  assert.equal(group.style.flexWrap, 'wrap');
+  assert.equal(move.style.display, 'none');
+  assert.equal(body.style.display, 'none');
+
+  // Switch status to opponent turn
+  panel.setBarVisible(true, 'Waiting for opponent…');
+  assert.equal(status.textContent, 'Waiting for opponent…');
+
+  // Collapse in bar-only mode hides pills and keeps compact mode label in status
+  const toggle = root.children[0].children[1];
+  toggle.click();
+  assert.equal(panel.isCollapsed(), true);
+  assert.equal(root.getAttribute('data-chessmate-state'), 'collapsed');
+  assert.equal(group.style.display, 'none');
+  assert.equal(status.textContent, 'Waiting for opponent… · Orthodox');
+
+  // Expand again
+  toggle.click();
+  assert.equal(panel.isCollapsed(), false);
+  assert.equal(root.getAttribute('data-chessmate-state'), 'bar');
+  assert.equal(group.style.display, 'flex');
+
+  // Hide bar completely
+  panel.setBarVisible(false);
+  assert.equal(root.style.display, 'none');
+});
+
+test('choosePanelPosition avoids overlapping lobby setup, Start Game button, bot picker, and game-over modals', () => {
+  const boardRect = { left: 100, right: 660, top: 40, bottom: 600, width: 560, height: 560 };
+  const overlap = (a, b) => a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+
+  // 1. Setup panel / Start Game button occupying standard beside-board slot
+  const setup = { left: 670, top: 80, right: 980, bottom: 520, width: 310, height: 440 };
+  const p1 = choosePanelPosition({ boardRect, vw: 1360, vh: 800, width: 260, estHeight: 96, avoidRects: [setup] });
+  assert.equal(overlap({ ...p1, height: 96 }, boardRect), false, 'clear of board');
+  assert.equal(overlap({ ...p1, height: 96 }, setup), false, 'clear of setup sidebar');
+
+  // 2. Narrow viewport where right-of-setup does not fit, places below setup or corner
+  const startBtn = { left: 670, top: 280, right: 980, bottom: 340, width: 310, height: 60 };
+  const p2 = choosePanelPosition({ boardRect, vw: 1024, vh: 768, width: 260, estHeight: 96, avoidRects: [startBtn] });
+  assert.equal(overlap({ ...p2, height: 96 }, boardRect), false, 'clear of board on 1024px screen');
+  assert.equal(overlap({ ...p2, height: 96 }, startBtn), false, 'clear of Start Game button on 1024px screen');
+
+  // 3. Live DOM check with .new-game-index-component & button.cc-button-primary
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 1280;
+  dom.doc.defaultView.innerHeight = 800;
+  const board = dom.makeBoard();
+  const lobby = dom.createElement('div');
+  lobby.className = 'new-game-index-component';
+  const btn = dom.createElement('button');
+  btn.className = 'cc-button-primary';
+  btn.textContent = 'Start Game';
+  lobby.appendChild(btn);
+  dom.body.append(board, lobby);
+  const btnRect = { left: 690, top: 300, right: 960, bottom: 350, width: 270, height: 50 };
+  const rects = new Map([[board, boardRect], [lobby, setup], [btn, btnRect]]);
+  dom.rect = (el) => rects.get(el) || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board, modes: [{ id: 'orthodox', label: 'Orthodox' }] });
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const placed = { left: parseFloat(root.style.left), top: parseFloat(root.style.top), width: parseFloat(root.style.width), height: 96 };
+  assert.equal(overlap(placed, setup), false, 'DOM bar placement does not cover lobby setup');
+  assert.equal(overlap(placed, btnRect), false, 'DOM bar placement does not cover Start Game');
+});
+
+test('regression: choosePanelPosition avoids narrow-viewport board overlap, handles {left,top,right,bottom} rects, and clears multiple obstacles regardless of order', () => {
+  const overlap = (a, b) => a.left < b.left + b.width && a.left + a.width > b.left && a.top < b.top + b.height && a.top + a.height > b.top;
+
+  // 1. Narrow viewport with compact estHeight and room below the board
+  const narrowBoard = { left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 };
+  const pNarrow = choosePanelPosition({ boardRect: narrowBoard, vw: 500, vh: 700, width: 260, estHeight: 96, avoidRects: [] });
+  assert.equal(overlap({ ...pNarrow, height: 96 }, narrowBoard), false, 'narrow viewport places bar clear of boardRect');
+  assert.ok(pNarrow.top >= narrowBoard.bottom, `expected below board (${narrowBoard.bottom}), got top=${pNarrow.top}`);
+
+  // 1b. Narrow viewport where bottom is tight but room exists above the board
+  const tightBottomBoard = { left: 20, right: 460, top: 120, bottom: 590, width: 440, height: 470 };
+  const pAbove = choosePanelPosition({ boardRect: tightBottomBoard, vw: 500, vh: 640, width: 260, estHeight: 96, avoidRects: [] });
+  assert.equal(overlap({ ...pAbove, height: 96 }, tightBottomBoard), false, 'narrow viewport uses space above board when bottom is tight');
+
+  // 2. Partial rect defined with {left,top,right,bottom} (no width/height)
+  const stdBoard = { left: 100, right: 700, top: 50, bottom: 650, width: 600, height: 600 };
+  const partialObstacle = { left: 716, top: 80, right: 1016, bottom: 520 };
+  const pPartial = choosePanelPosition({ boardRect: stdBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [partialObstacle] });
+  assert.equal(overlap({ ...pPartial, height: 96 }, { left: 716, top: 80, width: 300, height: 440 }), false, 'partial avoidRect without width/height is avoided');
+  assert.equal(overlap({ ...pPartial, height: 96 }, stdBoard), false);
+
+  // 3. Multi-obstacle order independence ([btn, setup] vs [setup, btn])
+  const tallBoard = { left: 100, right: 700, top: 50, bottom: 750, width: 600, height: 700 };
+  const btn = { left: 730, top: 380, right: 980, bottom: 430, width: 250, height: 50 };
+  const setup = { left: 716, top: 80, right: 1150, bottom: 720, width: 434, height: 640 };
+  const pOrderA = choosePanelPosition({ boardRect: tallBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [setup, btn] });
+  const pOrderB = choosePanelPosition({ boardRect: tallBoard, vw: 1400, vh: 800, width: 260, estHeight: 96, avoidRects: [btn, setup] });
+  for (const [label, pos] of [['[setup, btn]', pOrderA], ['[btn, setup]', pOrderB]]) {
+    const box = { ...pos, height: 96 };
+    assert.equal(overlap(box, tallBoard), false, `${label}: clear of board`);
+    assert.equal(overlap(box, setup), false, `${label}: clear of enclosing setup`);
+    assert.equal(overlap(box, btn), false, `${label}: clear of button`);
+  }
+});
+
+

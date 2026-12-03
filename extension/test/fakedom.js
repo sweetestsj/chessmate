@@ -49,7 +49,7 @@ const parseSelector = (sel) => sel.split(',').map((s) => s.trim().split(/\s+/).m
 export class Element {
   constructor(dom, tag, ns) {
     this.dom = dom; this.nodeType = 1; this.tagName = String(tag).toUpperCase(); this.tag = String(tag).toLowerCase(); this.namespaceURI = ns || null;
-    this.parentNode = null; this.childNodes = []; this._attrs = new Map();
+    this.parentNode = null; this.childNodes = []; this._attrs = new Map(); this._listeners = {};
     const css = new Map();
     this.style = new Proxy({}, {
       set: (_, k, v) => { v = String(v); if (css.get(k) !== v) { css.set(k, v); dom._record({ type: 'attributes', target: this, attributeName: 'style' }); } return true; },
@@ -88,7 +88,9 @@ export class Element {
     added.forEach((c) => { c.parentNode = this; this.childNodes.push(c); });
     if (old.length || added.length) this.dom._record({ type: 'childList', target: this, addedNodes: added, removedNodes: old });
   }
-  addEventListener() {}
+  addEventListener(t, fn) { if (typeof fn === 'function') (this._listeners[t] ||= []).push(fn); }
+  dispatchEvent(ev) { for (const fn of this._listeners[ev?.type] || []) fn(ev); }
+  click() { this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} }); }
   getBoundingClientRect() { return this.dom.rect(this); }
   contains(n) { for (let p = n; p; p = p.parentNode) if (p === this) return true; return false; }
   _matchCompound(m) {

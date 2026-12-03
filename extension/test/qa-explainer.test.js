@@ -6,7 +6,7 @@ import { explainMove, sanitize, IDEAS, MAX_WORDS, MAX_CHARS } from '../src/expla
 import { moveFacts } from '../src/san.js';
 import {
   PROVIDERS, DEFAULT_SETTINGS, SETTINGS_KEY,
-  buildRequest, createRationaleService, getSettings, saveSettings,
+  buildPrompt, buildRequest, createRationaleService, fallbackText, getSettings, saveSettings,
 } from '../src/rationale.js';
 import { createPanel, createPanelFlow, requestRationale, reasonLine } from '../src/panel.js';
 import { createSuggestionController, applyMode, MODES } from '../src/modes.js';
@@ -524,11 +524,16 @@ test('QA panelFlow + content.js: useAi:true instant render -> background AI upgr
     await tick();
     for (let t = 0; t < 400; t += 40) { clock2.advance(40); await tick(); }
     assert.equal(evaluateGameState(dom2.doc, { pathname: '/play/computer' }).active, false);
-    assert.equal(p2.style.display, 'none');
+    assert.ok(p2.style.display !== 'none', 'control bar remains reachable on game over');
+    assert.equal(p2.getAttribute('data-chessmate-state'), 'bar');
+    assert.equal(p2.children.find((c) => c.getAttribute('data-chessmate-move') !== null)?.style.display, 'none');
+    assert.equal(p2.children.find((c) => c.getAttribute('data-chessmate-body') !== null)?.style.display, 'none');
 
     heldExplain({ text: 'SHOULD NOT RESURRECT', source: 'llm' });
     await tick();
-    assert.equal(p2.style.display, 'none');
+    assert.equal(p2.getAttribute('data-chessmate-state'), 'bar');
+    assert.equal(p2.children.find((c) => c.getAttribute('data-chessmate-move') !== null)?.style.display, 'none');
+    assert.equal(p2.children.find((c) => c.getAttribute('data-chessmate-body') !== null)?.style.display, 'none');
     assert.doesNotMatch(p2.textContent, /SHOULD NOT RESURRECT/);
 
     // Remove game-over modal, toggle useAi off via storage.onChanged (newValue: undefined), make another move -> 0 explain calls
@@ -644,3 +649,33 @@ test('QA Gemini default & options.js DOM wiring: gemini-flash-lite-latest, think
     globalThis.chrome = prevChrome;
   }
 });
+
+test('5-vibe prompt + 0ms explainer + fallback respect <=25 words, <=180 chars, 1 sentence across aggressive/defensive/solid', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const underAttack = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const cases = [
+    { fen: italian, best: 'f3g5', mode: 'aggressive', idea: 'king-attack', expectRe: /king|pressure|attack|threat|zone|check|f7/i },
+    { fen: italian, best: 'e1g1', mode: 'defensive', idea: 'castle-safety', expectRe: /king|safe|castle|rook|shelter/i },
+    { fen: underAttack, best: 'b1c3', mode: 'solid', idea: 'solid-development', expectRe: /solid|safe|develop|centre|center|risk|control/i },
+    { fen: italian, best: 'a2a3', mode: 'gimmicky', idea: 'flank-pawn', expectRe: /sound|flank|space|pawn/i },
+    { fen: START, best: 'e2e4', mode: 'orthodox', expectRe: /centre|center|pawn|control/i },
+  ];
+
+  for (const c of cases) {
+    const exp = explainMove({ fen: c.fen, best: c.best, mode: c.mode, idea: c.idea, evalCp: 25 });
+    assertCleanWhy(exp, `explainMove(${c.mode})`);
+    assert.match(exp, c.expectRe);
+
+    const fb = fallbackText({ fen: c.fen, best: c.best, mode: c.mode, idea: c.idea, evalCp: 25 });
+    assertCleanWhy(fb, `fallbackText(${c.mode})`);
+
+    const prompt = buildPrompt({ fen: c.fen, best: c.best, mode: c.mode, idea: c.idea, evalCp: 25, pv: [c.best] });
+    assert.ok(prompt.system.includes(String(MAX_WORDS)), `system enforces MAX_WORDS for ${c.mode}`);
+    if (c.mode !== 'orthodox') {
+      const styleWord = c.mode === 'gimmicky' ? 'unusual' : c.mode;
+      assert.match(prompt.user, new RegExp(styleWord, 'i'), `prompt includes style for ${c.mode}`);
+    }
+    assert.match(prompt.system, /10-20 words/i);
+  }
+});
+

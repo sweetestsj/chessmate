@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { explainMove, sanitize, IDEAS, MAX_WORDS, MAX_CHARS } from '../src/explainer.js';
-import { fallbackText, createRationaleService, SETTINGS_KEY } from '../src/rationale.js';
+import { buildPrompt, fallbackText, createRationaleService, SETTINGS_KEY } from '../src/rationale.js';
+import { applyMode, modeList } from '../src/modes.js';
 import { createDom, createClock, tick } from './fakedom.js';
 import { realEngine } from './sf-helper.js';
 
@@ -525,3 +526,60 @@ test('real Stockfish under Node: accurate <=25w explanations on classic tactical
   }
   console.log('Real Stockfish explainer examples:\n' + report.join('\n'));
 });
+
+test('5-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) across all vibes', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const samples = [
+    { mode: 'orthodox', fen: START, best: 'e2e4', idea: null, evalCp: 30 },
+    { mode: 'gimmicky', fen: italian, best: 'a2a3', idea: 'flank-pawn', evalCp: 10 },
+    { mode: 'aggressive', fen: italian, best: 'f3g5', idea: 'king-attack', evalCp: 20 },
+    { mode: 'aggressive', fen: italian, best: 'c4f7', idea: 'check', evalCp: 10 },
+    { mode: 'defensive', fen: castlePos, best: 'e1g1', idea: 'castle-safety', evalCp: 25 },
+    { mode: 'defensive', fen: castlePos, best: 'a2a3', idea: 'prophylaxis', evalCp: 15 },
+    { mode: 'solid', fen: italian, best: 'b1c3', idea: 'safe-development', evalCp: 25 },
+    { mode: 'solid', fen: italian, best: 'd2d3', idea: 'solid-structure', evalCp: 20 },
+  ];
+
+  assert.equal(modeList().length, 5);
+  for (const s of samples) {
+    const why = explainMove(s);
+    checkFormat(why, `${s.mode}/${s.idea}`);
+    const fallbackNoIdea = explainMove({ fen: s.fen, best: s.best, mode: s.mode, evalCp: s.evalCp });
+    checkFormat(fallbackNoIdea, `${s.mode}/none`);
+    const prompt = buildPrompt({ ...s, pv: [s.best] });
+    assert.ok(prompt.system.includes(`<= ${MAX_WORDS} words`));
+    assert.equal(prompt.system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean).length, 3);
+  }
+  assert.ok(IDEAS['castle-safety'] && IDEAS['king-attack'] && IDEAS['safe-development']);
+});
+
+test('Real Stockfish WASM: 5-vibe explainMove outputs <=25w 1-sentence explanations across vibes', { timeout: 120000 }, async () => {
+  const fixtures = [
+    { name: 'italian', fen: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4' },
+    { name: 'castle_or_dev', fen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5' },
+  ];
+  const eng = realEngine();
+  try {
+    for (const fx of fixtures) {
+      const res = await eng.analyze(fx.fen, { depth: 10, multipv: 5 });
+      for (const m of modeList()) {
+        const sel = applyMode(m.id, res, fx.fen);
+        assert.ok(sel && sel.move, `${fx.name}/${m.id}`);
+        const why = explainMove({
+          fen: fx.fen,
+          best: sel.move,
+          evalCp: sel.evalCp,
+          mate: sel.mate,
+          pv: sel.pv,
+          mode: sel.effectiveMode,
+          idea: sel.idea,
+        });
+        checkFormat(why, `${fx.name}/${m.id}`);
+      }
+    }
+  } finally {
+    eng.dispose();
+  }
+});
+

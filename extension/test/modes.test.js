@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gimmickScore, selectGimmicky, applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, MAX_MULTIPV, modeList,
+import { gimmickScore, aggressiveScore, defensiveScore, solidScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid,
+  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, MAX_MULTIPV, modeList,
   loadMode, saveMode, createSuggestionController } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
@@ -239,12 +240,13 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   panel.thinking('e2e4', 'e4');
   const root = doc.body.children[0];
   const radios = findAll(root, (e) => e.attrs.role === 'radio');
-  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky']);
-  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['true', 'false']);
+  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
+  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['true', 'false', 'false', 'false', 'false']);
   radios[1].listeners.click({});
-  assert.deepEqual(picked, ['gimmicky']);
+  radios[2].listeners.click({});
+  assert.deepEqual(picked, ['gimmicky', 'aggressive']);
   panel.setMode('gimmicky');
-  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'true']);
+  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false']);
   assert.equal(radios[1].style.pointerEvents, undefined);
   const group = findAll(root, (e) => e.attrs.role === 'radiogroup')[0];
   assert.equal(group.style.pointerEvents, 'auto'); assert.ok(group.style.display === 'flex');
@@ -253,7 +255,7 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   assert.equal(body.style.display, 'none');
   assert.ok(!findAll(body, (e) => e === group).length, 'control is outside the collapsible body');
   radios[0].listeners.keydown({ key: 'Enter' });
-  assert.deepEqual(picked, ['gimmicky', 'orthodox']);
+  assert.deepEqual(picked, ['gimmicky', 'aggressive', 'orthodox']);
 });
 
 test('panel: no modes -> control hidden (backwards compatible); setMode before build is remembered', () => {
@@ -263,7 +265,7 @@ test('panel: no modes -> control hidden (backwards compatible); setMode before b
   assert.equal(findAll(doc.body.children[0], (e) => e.attrs.role === 'radiogroup')[0].style.display, 'none');
   const doc2 = fakeDoc(); const p2 = createPanel({ doc: doc2, modes: modeList(), getMode: () => 'orthodox' });
   p2.setMode('gimmicky'); p2.thinking('e2e4');
-  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'true']);
+  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false']);
 });
 
 test('panelFlow: heading is the selected move, note shown, mode/idea go to the explainer, stale result dropped', async () => {
@@ -320,3 +322,148 @@ test('rationale: gimmicky fallback text is mode-aware, grammatical, prefix-free,
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', mate: -2 }), /mated/);
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky' }), /offbeat/i);
 });
+
+// ---------- 5-Vibe registry, scoring, guardrails, fallbacks, tie-breaks ----------
+test('mode registry lists all 5 vibes and normalizes cleanly', () => {
+  assert.deepEqual(modeList().map((m) => m.id), ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid']);
+  assert.deepEqual(modeList().map((m) => m.label), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
+  for (const id of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid']) {
+    assert.equal(normalizeMode(id), id);
+  }
+  assert.equal(normalizeMode('unknown'), DEFAULT_MODE);
+  assert.equal(AGGRESSIVE.maxLossCp, 50);
+  assert.equal(DEFENSIVE.maxLossCp, 50);
+  assert.equal(SOLID.maxLossCp, 40);
+});
+
+test('aggressiveScore, defensiveScore, and solidScore reward their respective themes and penalize antitheses', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const italianBlk = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4';
+  const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const attackedQ = 'r1bqkbnr/pppp1ppp/2n5/8/3QP3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4';
+  const defendN = '4k3/8/8/4r3/4N3/8/3P4/4K3 w - - 0 20';
+  const tradePos = '4k3/8/8/3n4/2B5/8/8/4K3 w - - 0 30';
+
+  // Aggressive: checks/captures/king-zone attacks beat quiet moves; works for Black; null on invalid
+  assert.ok(aggressiveScore(italian, 'c4f7').score > aggressiveScore(italian, 'd2d3').score);
+  assert.ok(aggressiveScore(italian, 'f3g5').score > aggressiveScore(italian, 'a2a3').score);
+  assert.ok(aggressiveScore(italianBlk, 'c5f2').score > aggressiveScore(italianBlk, 'h7h6').score);
+  assert.equal(aggressiveScore(italian, 'zz'), null);
+
+  // Defensive: castling, saving attacked piece, defending attacked knight, prophylaxis, avoiding weak f4
+  assert.equal(defensiveScore(italian, 'e1g1').idea, 'castle-safety');
+  assert.ok(defensiveScore(italian, 'e1g1').score > defensiveScore(italian, 'f3g5').score);
+  assert.ok(defensiveScore(attackedQ, 'd4d1').tags.includes('save-piece'));
+  assert.ok(defensiveScore(attackedQ, 'd4d1').score > defensiveScore(attackedQ, 'a2a3').score);
+  assert.ok(defensiveScore(defendN, 'd2d3').tags.includes('defend-piece'));
+  assert.ok(defensiveScore(castlePos, 'a2a3').tags.includes('prophylaxis'));
+  assert.ok(defensiveScore(castlePos, 'f2f4').score < defensiveScore(castlePos, 'e1g1').score);
+  assert.equal(defensiveScore(italian, 'zz'), null);
+
+  // Solid: safe minor dev, castling, simplification bonus only when >= -30cp, rim knight penalized
+  assert.ok(solidScore(italian, 'b1c3').score > solidScore(italian, 'b1a3').score);
+  assert.ok(solidScore(italian, 'e1g1').score > solidScore(italian, 'h2h4').score);
+  const simpAhead = solidScore(tradePos, 'c4d5', { topEvalCp: 150 });
+  const simpBehind = solidScore(tradePos, 'c4d5', { topEvalCp: -150 });
+  assert.ok(simpAhead.tags.includes('simplify'));
+  assert.ok(!simpBehind.tags.includes('simplify'));
+  assert.ok(simpAhead.score > simpBehind.score);
+  assert.equal(solidScore('badfen', 'e2e4'), null);
+});
+
+test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary, mate & single-move fallbacks, tie-breaks', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+
+  // 45cp loss allowed by aggressive/defensive/gimmicky (<=50), rejected by solid (<=40)
+  const r45 = res([
+    line('d2d3', 30, 1),
+    line('f3g5', -15, 2), // loss 45 (aggressive)
+    line('e1g1', -15, 3), // loss 45 (defensive & solid!)
+    line('a2a4', -15, 4), // loss 45 (gimmicky)
+  ], italian);
+  assert.equal(uci(selectAggressive(r45, italian)), 'f3g5');
+  assert.equal(uci(selectDefensive(r45, italian)), 'e1g1');
+  assert.equal(uci(selectGimmicky(r45, italian)), 'a2a4');
+  const solid45 = selectSolid(r45, italian);
+  assert.equal(solid45.fallback, true);
+  assert.equal(solid45.fallbackReason, 'no-sound-alternative');
+  assert.equal(solid45.effectiveMode, 'orthodox');
+  assert.equal(uci(solid45), 'd2d3');
+  assert.equal(solid45.line.multipv, 1);
+
+  // Within 40cp loss, Solid picks e1g1 when it outscores rank-1 quiet edge/weakening move
+  const solidFen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const r35 = res([line('h2h3', 35, 1), line('e1g1', 5, 2)], solidFen);
+  const solidPick = selectSolid(r35, solidFen);
+  assert.equal(solidPick.fallback, false);
+  assert.equal(solidPick.effectiveMode, 'solid');
+  assert.equal(uci(solidPick), 'e1g1');
+
+  // Never cross +300cp winning or -300cp losing decisive boundaries
+  const rWin = res([line('d2d3', 320, 1), line('f3g5', 285, 2), line('e1g1', 285, 3)], italian);
+  assert.equal(selectAggressive(rWin, italian).fallback, true);
+  assert.equal(selectDefensive(rWin, italian).fallbackReason, 'no-sound-alternative');
+  assert.equal(selectSolid(rWin, italian).fallbackReason, 'no-sound-alternative');
+
+  const rHold = res([line('d2d3', -280, 1), line('e1g1', -310, 2)], italian);
+  assert.equal(selectDefensive(rHold, italian).fallback, true);
+  assert.equal(selectDefensive(rHold, italian).fallbackReason, 'no-sound-alternative');
+
+  // Forced mate -> fallbackReason 'forced-mate' for all non-orthodox vibes
+  const rMate = res([{ best: mv('c4f7'), evalCp: null, mate: 2, pv: ['c4f7'], multipv: 1 }, line('d2d3', 50, 2)], italian);
+  for (const mode of ['gimmicky', 'aggressive', 'defensive', 'solid']) {
+    const s = applyMode(mode, rMate, italian);
+    assert.equal(s.fallback, true);
+    assert.equal(s.fallbackReason, 'forced-mate');
+    assert.equal(s.effectiveMode, 'orthodox');
+    assert.equal(uci(s), 'c4f7');
+  }
+
+  // Single legal move -> fallbackReason 'single-move'
+  const oneLegal = 'k7/8/1K6/2R5/8/8/8/8 b - - 0 1';
+  const rOne = res([line('a8a7', -900, 1)], oneLegal);
+  for (const mode of ['aggressive', 'defensive', 'solid']) {
+    const s = applyMode(mode, rOne, oneLegal);
+    assert.equal(s.fallback, true);
+    assert.equal(s.fallbackReason, 'single-move');
+    assert.equal(uci(s), 'a8a7');
+  }
+
+  // Deterministic tie-breaks: smaller lossCp beats larger lossCp; equal score & equal lossCp -> lexicographic uci
+  const sym = '4k3/8/8/8/8/8/2P2P2/R3K3 w - - 0 30';
+  assert.equal(solidScore(sym, 'c2c3').score, solidScore(sym, 'f2f3').score);
+  assert.ok(solidScore(sym, 'c2c3').score >= SOLID.minScore);
+  const rTieLoss = res([line('a1a3', 10, 1), line('c2c3', -10, 2), line('f2f3', -5, 3)], sym);
+  assert.equal(uci(selectSolid(rTieLoss, sym)), 'f2f3', 'smaller lossCp breaks score tie');
+  const rTieLex = res([line('a1a3', 10, 1), line('f2f3', -5, 2), line('c2c3', -5, 3)], sym);
+  assert.equal(uci(selectSolid(rTieLex, sym)), 'c2c3', 'lexicographic UCI breaks equal score+loss tie');
+});
+
+test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and solidScore handles null opts', () => {
+  const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  assert.doesNotThrow(() => solidScore(italian, 'b1c3', null));
+  assert.ok(solidScore(italian, 'b1c3', null).score > 0);
+  assert.doesNotThrow(() => solidScore(italian, 'b1c3', { topEvalCp: NaN }));
+
+  // 1) Candidate with NaN evalCp is skipped, never selected
+  const candNan = res([line('d2d3', 30, 1), line('a2a4', NaN, 2)], italian);
+  const s1 = applyMode('gimmicky', candNan, italian);
+  assert.equal(s1.fallback, true);
+  assert.equal(s1.effectiveMode, 'orthodox');
+  assert.equal(uci(s1), 'd2d3');
+
+  // 2) Top line with NaN evalCp must not promote a -900cp blunder line
+  const topNan = res([line('d2d3', NaN, 1), line('a2a4', -900, 2)], italian);
+  const s2 = applyMode('gimmicky', topNan, italian);
+  assert.equal(s2.fallback, true);
+  assert.equal(s2.fallbackReason, 'no-alternatives');
+  assert.equal(s2.effectiveMode, 'orthodox');
+  assert.equal(uci(s2), 'd2d3');
+
+  // 3) Candidate with Infinity / -Infinity is skipped
+  const candInf = res([line('d2d3', 30, 1), line('f3g5', Infinity, 2), line('e1g1', -Infinity, 3)], italian);
+  assert.equal(applyMode('aggressive', candInf, italian).fallback, true);
+  assert.equal(applyMode('defensive', candInf, italian).fallback, true);
+});
+
+

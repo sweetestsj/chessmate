@@ -20,7 +20,7 @@ DIRS.q = DIRS.k = [...DIRS.b, ...DIRS.r];
 const sqName = (f, r) => FILES[f] + (r + 1);
 const colorOf = (p) => (p === p.toUpperCase() ? 'w' : 'b');
 
-/** Plain-language aims and concise offline tips for the offbeat ideas produced by modes.js (`idea` tags). */
+/** Plain-language aims and concise offline tips for the vibe ideas produced by modes.js (`idea` tags). */
 export const IDEAS = {
   'flank-pawn': {
     aim: 'gains flank space for a later break',
@@ -61,6 +61,93 @@ export const IDEAS = {
   edge: {
     aim: 'tucks the piece onto the edge where it stays surprisingly useful',
     tip: 'Slide the piece to the edge where it stays active and hard to challenge.',
+  },
+  // Aggressive vibe ideas
+  check: {
+    aim: 'delivers a forcing check to seize the attacking initiative',
+    tip: 'Deliver check to force a reply and keep pressing your attack.',
+  },
+  promotion: {
+    aim: 'promotes a pawn to unleash overwhelming attacking force',
+    tip: 'Promote the pawn to launch a decisive attacking surge.',
+  },
+  threat: {
+    aim: 'creates a direct attacking threat against an enemy piece',
+    tip: 'Launch a direct threat to seize the initiative and force a concession.',
+  },
+  'king-attack': {
+    aim: 'aims firepower directly at the enemy king zone',
+    tip: 'Aim your pieces toward the enemy king to build a direct attack.',
+  },
+  capture: {
+    aim: 'opens attacking lines with an active capture',
+    tip: 'Capture actively to open attacking lines and maintain the initiative.',
+  },
+  'pawn-storm': {
+    aim: 'storms forward with a pawn to crack open the enemy king',
+    tip: 'Storm forward with your pawn to pry open lines against the enemy king.',
+  },
+  'pawn-break': {
+    aim: 'strikes the enemy pawn chain aggressively to open lines',
+    tip: 'Challenge the enemy pawn chain immediately to rip open attacking lines.',
+  },
+  'forward-attack': {
+    aim: 'advances actively into enemy territory to build attacking pressure',
+    tip: 'Push forward into enemy territory to crank up the attacking pressure.',
+  },
+  // Defensive vibe ideas
+  'castle-safety': {
+    aim: 'castles the king safely behind a protective pawn shield',
+    tip: 'Castle now to tuck your king safely away from enemy threats.',
+  },
+  'save-piece': {
+    aim: 'rescues a threatened piece to a secure square',
+    tip: 'Pull your threatened piece back to safety while keeping your position solid.',
+  },
+  'defend-piece': {
+    aim: 'reinforces a vulnerable piece or blocks an immediate threat',
+    tip: 'Reinforce your vulnerable point and neutralize the immediate threat cleanly.',
+  },
+  'king-shelter': {
+    aim: 'strengthens protective cover around your king',
+    tip: 'Shore up your king shelter to keep every critical square protected.',
+  },
+  prophylaxis: {
+    aim: 'prevents enemy threats and pins before they take shape',
+    tip: 'Play a prophylactic move to shut down enemy attacking ideas early.',
+  },
+  'retreat-safety': {
+    aim: 'withdraws an exposed piece to a well-defended square',
+    tip: 'Withdraw the exposed piece to a secure square and consolidate.',
+  },
+  'eliminate-threat': {
+    aim: 'removes a dangerous attacker near your camp',
+    tip: 'Remove the dangerous attacker to relieve pressure on your position.',
+  },
+  // Solid vibe ideas
+  'safe-development': {
+    aim: 'develops a minor piece calmly onto a safe, active square',
+    tip: 'Develop your minor piece smoothly onto a safe square without taking risks.',
+  },
+  'centre-control': {
+    aim: 'stakes a low-risk positional claim in the centre',
+    tip: 'Claim central space calmly to anchor your position on solid ground.',
+  },
+  'solid-structure': {
+    aim: 'supports the centre with a sturdy pawn structure',
+    tip: 'Fortify your pawn structure to keep the centre rock solid.',
+  },
+  'castle-solid': {
+    aim: 'castles calmly to safeguard the king and connect rooks',
+    tip: 'Castle smoothly to safeguard your king and connect your rooks.',
+  },
+  simplify: {
+    aim: 'simplifies cleanly with a low-risk trade',
+    tip: 'Trade cleanly to simplify the position and keep risks minimal.',
+  },
+  coordination: {
+    aim: 'coordinates pieces calmly along safe central lines',
+    tip: 'Coordinate your pieces calmly along safe central squares without overextending.',
   },
 };
 
@@ -619,11 +706,23 @@ export function explainMove(input) {
       t = 'Only sound move—alternatives lose significant ground.';
     }
 
-    // n. Gimmicky mode (when not mate/getting mated and not severely losing on quiet move)
+    // n. Vibe-aware explanations (gimmicky, aggressive, defensive, solid)
     const underPressure = cp != null && cp <= -300 && !f.captured && !f.check;
+    const g = getIdea(idea);
     if (!t && mode === 'gimmicky' && !underPressure) {
-      const g = getIdea(idea);
       t = g ? g.tip : `Play an offbeat ${f.piece} line that surprises your opponent while staying sound.`;
+    } else if (!t && mode === 'aggressive' && !underPressure) {
+      t = g ? g.tip : `Press forward actively with your ${f.piece} to build attacking pressure.`;
+    } else if (!t && mode === 'defensive') {
+      if (g) t = g.tip;
+      else if (f.castle) t = 'Castle now to tuck your king safely away from enemy threats.';
+      else if (underPressure) t = `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
+      else t = `Keep your ${f.piece} guarding key squares and protect your king.`;
+    } else if (!t && mode === 'solid' && !underPressure) {
+      if (g) t = g.tip;
+      else if (f.castle) t = 'Castle smoothly to safeguard your king and connect your rooks.';
+      else if (f.develops) t = `Develop your ${f.piece} smoothly onto a safe square without taking risks.`;
+      else t = `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
     }
 
     // o. Opening & positional principles
@@ -666,12 +765,18 @@ export function explainMove(input) {
     }
   } else {
     // No valid moveFacts (missing/invalid FEN or move)
+    const g = getIdea(idea);
     if (isTopLine && lineList.length >= 2 && typeof lineList[0]?.evalCp === 'number' && typeof lineList[1]?.evalCp === 'number' &&
       lineList[0].evalCp - lineList[1].evalCp >= 150) {
       t = 'Only sound move—alternatives lose significant ground.';
     } else if (mode === 'gimmicky' && !(cp != null && cp <= -300)) {
-      const g = getIdea(idea);
       t = g ? g.tip : 'Play an offbeat line that surprises your opponent while staying sound.';
+    } else if (mode === 'aggressive' && !(cp != null && cp <= -300)) {
+      t = g ? g.tip : 'Press forward actively to seize the initiative and challenge the enemy king.';
+    } else if (mode === 'defensive') {
+      t = g ? g.tip : 'Protect weak squares and keep your king shielded from enemy threats.';
+    } else if (mode === 'solid' && !(cp != null && cp <= -300)) {
+      t = g ? g.tip : 'Keep your pieces coordinated on safe squares with minimal positional risk.';
     } else if (cp != null && cp <= -300) {
       t = 'Stay solid under pressure by shielding weak squares and defending with your pieces.';
     } else {
