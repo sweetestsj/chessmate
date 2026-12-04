@@ -129,23 +129,24 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   assert.equal(m.permissions.length, 1);
 });
 
-test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, feedbackMode toggle, liveWarning toggle (default OFF), permanent fairplay notice, lang selector, and gemini-flash-lite-latest hint', async () => {
+test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, coachingMode select, liveWarning toggle (default OFF), permanent fairplay notice, lang selector, and gemini-flash-lite-latest hint', async () => {
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
   assert.match(html, /id="fairplay"/);
   assert.match(html, /id="learning"/);
   assert.match(html, /id="useAi"/);
   assert.match(html, /id="threatAlerts"/);
-  assert.match(html, /id="feedbackMode"/);
+  assert.match(html, /id="coachingMode"/);
   assert.match(html, /id="liveWarning"/);
   assert.match(html, /id="lang"/);
   assert.match(html, /Opponent threat alerts/);
-  assert.match(html, /Feedback Mode/);
+  assert.match(html, /Coaching mode/);
+  assert.match(html, /Post-game feedback/);
   assert.match(html, /Show live-game fair-play warning in widget/);
   assert.match(html, /gemini-flash-lite-latest/);
   const js = readFileSync(new URL('../src/options.js', import.meta.url), 'utf8');
   assert.match(js, /useAi/);
   assert.match(js, /threatAlerts/);
-  assert.match(js, /feedbackMode/);
+  assert.match(js, /coachingMode/);
   assert.match(js, /liveWarning/);
   assert.match(js, /lang/);
 
@@ -155,7 +156,7 @@ test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle,
     'introText', 'useAi', 'useAiText', 'providerLabel', 'provider', 'endpointLabel', 'endpoint',
     'modelLabel', 'model', 'apiKeyLabel', 'apiKey', 'blunderAlerts', 'blunderAlertsText',
     'threatAlerts', 'threatAlertsText', 'threatPlanner', 'threatPlannerText',
-    'feedbackMode', 'feedbackModeText', 'liveWarning', 'liveWarningText', 'save', 'status',
+    'coachingModeLabel', 'coachingMode', 'coachingModeDesc', 'liveWarning', 'liveWarningText', 'save', 'status',
     'err-provider', 'err-endpoint', 'err-model', 'err-apiKey',
   ]) {
     const listeners = {};

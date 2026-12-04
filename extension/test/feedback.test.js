@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  COACHING_MODE_KEY,
   FEEDBACK_MODE_KEY,
   DEFAULT_FEEDBACK_MODE,
   normalizeFeedbackMode,
@@ -20,7 +21,7 @@ import {
 } from '../src/settings-ui.js';
 import { buildPostGamePrompt, explainPostGame, sanitizePostGame, SETTINGS_KEY } from '../src/rationale.js';
 import { handleMessage } from '../src/background.js';
-import { createPanel, findPanel, BAR_HEIGHT, FEEDBACK_ROW_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT } from '../src/panel.js';
+import { createPanel, findPanel, BAR_HEIGHT, COACHING_ROW_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT } from '../src/panel.js';
 import { findOverlay } from '../src/overlay.js';
 import { findBanner, LIVE_WARNING_KEY } from '../src/fairplay.js';
 import { applyMove, positionKey, sanOf } from '../src/san.js';
@@ -83,13 +84,14 @@ test('feedbackMode persistence, normalization, settings-ui re-exports, and optio
   assert.equal(await loadFeedbackMode(null), false);
 
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
-  assert.match(html, /id="feedbackMode"/);
-  assert.match(html, /I'll play myself/);
+  assert.match(html, /id="coachingMode"/);
+  assert.match(html, /Post-game feedback/);
 
   const elems = new Map();
   for (const id of [
     'fairplayTitle', 'fairplayText', 'learning', 'useAi', 'provider',
-    'endpoint', 'model', 'apiKey', 'blunderAlerts', 'threatAlerts', 'threatPlanner', 'feedbackMode', 'save', 'status',
+    'endpoint', 'model', 'apiKey', 'blunderAlerts', 'threatAlerts', 'threatPlanner',
+    'coachingModeLabel', 'coachingMode', 'coachingModeDesc', 'save', 'status',
     'err-provider', 'err-endpoint', 'err-model', 'err-apiKey',
   ]) {
     const listeners = {};
@@ -106,12 +108,13 @@ test('feedbackMode persistence, normalization, settings-ui re-exports, and optio
   try {
     await import(`../src/options.js?feedback=${Date.now()}`);
     await tick();
-    assert.equal(elems.get('feedbackMode').checked, false, 'defaults OFF');
-    elems.get('feedbackMode').checked = true;
-    elems.get('feedbackMode').listeners.change();
+    assert.equal(elems.get('coachingMode').value, 'full', 'defaults to full');
+    elems.get('coachingMode').value = 'post_game';
+    elems.get('coachingMode').listeners.change();
     await tick();
+    assert.equal(optMem[COACHING_MODE_KEY], 'post_game');
     assert.equal(optMem[FEEDBACK_MODE_KEY], true);
-    assert.match(elems.get('status').textContent, /Self-play feedback mode on/i);
+    assert.match(elems.get('status').textContent, /Coaching mode: Post-game feedback/i);
   } finally {
     globalThis.document = prevDoc;
     globalThis.chrome = prevChrome;
@@ -438,8 +441,8 @@ test('sanitizePostGame & explainPostGame preserve decimals, move numbers, and ab
   );
 });
 
-// ---- 6. panel.js Self-play toggle pill, loading/feedback card, MO-idempotency & placement height ----
-test('panel: Self-play toggle pill, loading state, POST-GAME FEEDBACK card, MO idempotency, and height math', () => {
+// ---- 6. panel.js Coaching Mode selector (post_game), loading/feedback card, MO-idempotency & placement height ----
+test('panel: Coaching Mode post_game selector, loading state, POST-GAME FEEDBACK card, MO idempotency, and height math', () => {
   const dom = createDom();
   dom.doc.defaultView.innerWidth = 500;
   dom.doc.defaultView.innerHeight = 680;
@@ -447,43 +450,49 @@ test('panel: Self-play toggle pill, loading state, POST-GAME FEEDBACK card, MO i
   dom.rect = () => ({ left: 20, right: 460, top: 40, bottom: 320, width: 440, height: 280 });
   dom.body.appendChild(board);
 
-  let feedbackOn = false;
+  let mode = 'full';
   const changes = [];
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: [
+      { id: 'full', label: 'Full overlay' },
+      { id: 'point', label: 'Point coaching' },
+      { id: 'post_game', label: 'Post-game feedback' },
+      { id: 'disabled', label: 'Disabled' },
+    ],
+    getCoachingMode: () => mode,
+    onCoachingModeChange: (m) => { mode = m; changes.push(m); panel.setCoachingMode(m); },
     modes: [{ id: 'orthodox', label: 'Orthodox' }],
     getMode: () => 'orthodox',
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
     getOpening: () => 'any',
     hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'full', label: 'Arrow' }],
     getHintLevel: () => 'full',
-    getFeedbackMode: () => feedbackOn,
-    onFeedbackModeChange: (v) => { feedbackOn = v; changes.push(v); panel.setFeedbackMode(v); },
   });
 
   panel.setBarVisible(true, 'Ready');
   const root = findPanel(dom.doc);
-  const toggleBtn = root.querySelector('[data-chessmate-feedback-toggle]');
-  assert.ok(toggleBtn, 'Self-play toggle pill rendered');
-  assert.equal(toggleBtn.getAttribute('role'), 'switch');
-  assert.equal(toggleBtn.getAttribute('aria-checked'), 'false');
-  assert.equal(toggleBtn.style.pointerEvents, 'auto');
-  assert.ok(toggleBtn.textContent.includes("I'll play myself"));
+  const selectEl = root.querySelector('[data-chessmate-coaching]');
+  assert.ok(selectEl, 'top-level Coaching Mode selector rendered');
+  assert.equal(selectEl.value, 'full');
+  assert.equal(selectEl.style.pointerEvents, 'auto');
+  assert.equal(root.querySelector('[data-chessmate-coaching-label]')?.textContent, 'Coaching');
 
-  // Height includes FEEDBACK_ROW_HEIGHT (BAR_HEIGHT + FEEDBACK_ROW_HEIGHT)
+  // Height includes COACHING_ROW_HEIGHT inside BAR_HEIGHT
   const topNormal = parseFloat(root.style.top);
-  assert.ok(topNormal + BAR_HEIGHT + FEEDBACK_ROW_HEIGHT <= 680 - 8 + 1);
+  assert.ok(topNormal + BAR_HEIGHT <= 680 - 8 + 1);
 
-  // Toggle ON hides Vibe/Opening/Hint rows cleanly while keeping toggle visible
-  toggleBtn.click();
-  assert.deepEqual(changes, [true]);
+  // Selecting post_game hides Vibe/Opening/Hint rows cleanly while keeping top-level selector visible
+  selectEl.value = 'post_game';
+  selectEl.dispatchEvent({ type: 'change', stopPropagation() {} });
+  assert.deepEqual(changes, ['post_game']);
+  assert.equal(panel.getCoachingMode(), 'post_game');
   assert.equal(panel.getFeedbackMode(), true);
-  assert.equal(toggleBtn.getAttribute('aria-checked'), 'true');
   assert.equal(root.querySelector('[role="radiogroup"]').style.display, 'none');
   assert.equal(root.querySelector('[data-chessmate-opening-row]').style.display, 'none');
   assert.equal(root.querySelector('[data-chessmate-hint-row]').style.display, 'none');
-  assert.equal(root.querySelector('[data-chessmate-feedback-row]').style.display, 'flex');
+  assert.equal(root.querySelector('[data-chessmate-coaching-row]').style.display, 'flex');
 
   // Loading progress state
   panel.setRecap({ loading: true, progressText: 'Analyzing game… (2/5)' });
@@ -510,16 +519,16 @@ test('panel: Self-play toggle pill, loading state, POST-GAME FEEDBACK card, MO i
   assert.equal(recapEl.getAttribute('data-chessmate-recap-loading'), '');
   assert.equal(root.querySelector('[data-chessmate-recap-stats]').textContent, '85% · ~1650');
   assert.equal(root.querySelector('[data-chessmate-recap-takeaway]').textContent, feedbackCard.takeaway);
-  assert.ok(parseFloat(root.style.top) + 42 + FEEDBACK_ROW_HEIGHT + RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT + 34 <= 680 - 8 + 1);
+  assert.ok(parseFloat(root.style.top) + 42 + COACHING_ROW_HEIGHT + RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT + 34 <= 680 - 8 + 1);
 
   // MO idempotency
   const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
   dom.observers.add(spy);
   for (let i = 0; i < 40; i++) {
-    panel.setFeedbackMode(true);
+    panel.setCoachingMode('post_game');
     panel.setRecap(feedbackCard);
   }
-  assert.equal(spy.queue.length, 0, 'repeated setFeedbackMode & setRecap queue 0 DOM mutations');
+  assert.equal(spy.queue.length, 0, 'repeated setCoachingMode & setRecap queue 0 DOM mutations');
 });
 
 // ---- 7. content.js End-to-End Integration ----
@@ -648,9 +657,9 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(findBanner(dom.doc), null, 'ZERO fair-play banner during self-play');
     assert.equal(dom.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'ZERO red live-game warning in self-play');
     assert.equal(dom.doc.querySelector('[data-chessmate-banner]')?.style.display || 'none', 'none', 'ZERO blunder banner');
-    assert.equal(dom.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Recording');
+    assert.equal(dom.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
     assert.equal(dom.doc.querySelector('[role="radiogroup"]')?.style.display, 'none', 'Vibe row hidden in self-play');
-    assert.equal(dom.doc.querySelector('[data-chessmate-feedback-row]')?.style.display, 'flex', 'Self-play toggle remains reachable');
+    assert.equal(dom.doc.querySelector('[data-chessmate-coaching-row]')?.style.display, 'flex', 'Coaching selector remains reachable');
 
     // Trigger neg:game-over -> shows loading, analyzes game with Stockfish, upgrades takeaway with Gemini
     holdGo = true;
@@ -793,7 +802,9 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(goCalls, 1, 'E1: started Stockfish FEN #1');
     assert.equal(domE.doc.querySelector('[data-chessmate-recap]')?.getAttribute('data-chessmate-recap-loading'), 'true');
 
-    domE.doc.querySelector('[data-chessmate-feedback-toggle]').click();
+    const selE1 = domE.doc.querySelector('[data-chessmate-coaching]');
+    selE1.value = 'full';
+    selE1.dispatchEvent({ type: 'change', stopPropagation() {} });
     holdGo = false;
     for (let i = 0; i < 6 && heldGoResolve; i++) {
       const r = heldGoResolve;
@@ -806,7 +817,8 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.ok(stops >= 1, 'E1: toggle-off mid-Stockfish sends stop to worker');
     assert.equal(goCalls, 1, 'E1: toggle-off mid-Stockfish aborts queued FENs');
     assert.equal(llmPostGameCalls, 0, 'E1: toggle-off mid-Stockfish skips post-game LLM');
-    assert.equal(store[FEEDBACK_MODE_KEY], false, 'E1: persists toggle OFF');
+    assert.equal(store[COACHING_MODE_KEY], 'full', 'E1: persists coachingMode full');
+    assert.equal(store[FEEDBACK_MODE_KEY], false, 'E1: syncs legacy feedbackMode false');
     assert.equal(domE.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'E1: loading recap cleared');
     assert.equal(domE.doc.querySelector('[data-chessmate-status]')?.textContent, 'Ready');
     wE.stop();
@@ -817,6 +829,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     holdGo = false; heldGoResolve = null;
     holdPostGameLlm = true; heldPostGameLlmResolve = null;
     storageListeners.length = 0;
+    delete store[COACHING_MODE_KEY];
     store[FEEDBACK_MODE_KEY] = true;
     store[SETTINGS_KEY] = { useAi: true, apiKey: 'sk-test' };
 
@@ -896,7 +909,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     await settle(clockD, 500);
     assert.equal(workersCreated, 0, 'settled feedbackMode: true still 0 Stockfish');
     assert.equal(findOverlay(pageD.board), null, 'settled feedbackMode: true still 0 overlays');
-    assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Recording');
+    assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
 
     // Live storage.onChanged toggles feedbackMode OFF mid-game -> live assistance starts cleanly (liveWarning remains off by default)
     for (const fn of deferredListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: false } }, 'local');
@@ -918,7 +931,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(goCalls, goBeforeToggleOn, 'toggling ON stops new live engine searches');
     assert.equal(findOverlay(pageD.board), null, 'toggling ON clears arrows/threats immediately');
     assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'toggling ON hides live warning immediately');
-    assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Recording');
+    assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
 
     // Enabling liveWarning while feedbackMode is ON keeps warning strictly hidden
     for (const fn of deferredListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
@@ -929,6 +942,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     // #22 gate: lobby & 1-move abort in feedbackMode: true -> ZERO Stockfish/LLM/recap
     content.__resetEngine();
     workersCreated = 0; goCalls = 0; llmPostGameCalls = 0;
+    delete store[COACHING_MODE_KEY];
     store[FEEDBACK_MODE_KEY] = true;
     const domAbort = createDom();
     const clockAbort = createClock();
@@ -962,7 +976,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     });
     await settle(clockLobby, 400);
     assert.equal(workersCreated, 0, 'lobby spawns 0 Stockfish workers');
-    assert.equal(domLobby.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Ready');
+    assert.equal(domLobby.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Ready');
     wLobby.stop();
   } finally {
     content.__resetEngine();

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OPENING_KEY } from '../src/openings.js';
-import { FEEDBACK_MODE_KEY } from '../src/feedback.js';
+import { COACHING_MODE_KEY, FEEDBACK_MODE_KEY } from '../src/feedback.js';
 import { findOverlay } from '../src/overlay.js';
 import { createDom, createClock, tick } from './fakedom.js';
 
@@ -25,8 +25,8 @@ const vibesOf = (dom) => panelOf(dom)?.querySelector('[role="radiogroup"]') || n
 const foldBtnOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-controls-toggle]') || null;
 const openingRowOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-opening-row]') || null;
 const hintRowOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-hint-row]') || null;
-const feedbackRowOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-feedback-row]') || null;
-const feedbackBtnOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-feedback-toggle]') || null;
+const coachingRowOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-coaching-row]') || null;
+const coachingSelectOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-coaching]') || null;
 const langBtnOf = (dom) => panelOf(dom)?.querySelector('[data-chessmate-lang-toggle]') || null;
 
 test('content.js integration: auto-fold after opening phase, manual -/+ override persistence, game-over / lobby / detach reset, and <24 pieces folding (issue #56)', async () => {
@@ -105,7 +105,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(modeRowOf(dom)?.style.display, 'flex');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // 2. Active game starts at move 0 -> moves 1-5 & deep in-book ply 10 stay expanded
     lobby.remove();
@@ -118,7 +118,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'true');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     const friedLiverSteps = [
       ['e2', 'e4', 'e4'],
@@ -141,7 +141,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
       assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'true');
       assert.equal(openingRowOf(dom)?.style.display, 'flex');
       assert.equal(hintRowOf(dom)?.style.display, 'flex');
-      assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+      assert.equal(coachingRowOf(dom)?.style.display, 'flex');
     }
 
     // 3. Move 6+ out of book (6. Nxf7 on opponent turn, then 6...Kxf7 on user turn) -> auto-folds!
@@ -155,9 +155,9 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(modeRowOf(dom)?.style.display, 'flex');
     assert.equal(modeLabelOf(dom)?.style.display, 'block');
     assert.equal(vibesOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
 
     capMove('e8', 'f7');
     page.addMove('Kxf7');
@@ -165,19 +165,19 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     await settle(clock, 800);
     assert.equal(foldBtnOf(dom)?.textContent, '+', 'stays auto-folded on user turn in middlegame');
     assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'false');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
     assert.equal(dom.runaway, false);
 
-    // 4. Manual click on '+' unfolds Hint + Self-play (while Opening stays hidden per #44) and does NOT snap back on next moves!
+    // 4. Manual click on '+' unfolds Hint (while Opening stays hidden per #44) and does NOT snap back on next moves!
     foldBtnOf(dom).click();
     await tick();
     assert.equal(foldBtnOf(dom)?.textContent, '–');
     assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'true');
     assert.equal(openingRowOf(dom)?.style.display, 'none', '#44 Opening stays hidden past opening phase even when manually unfolded');
     assert.equal(hintRowOf(dom)?.style.display, 'flex', 'Hint Ladder becomes reachable on + click');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex', 'Self-play toggle becomes reachable on + click');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // Play 7. Qf3+ (opp turn) and 7...Kg8 (user turn) -> manual unfold MUST persist (no snap back!)
     capMove('d1', 'f3');
@@ -186,7 +186,6 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     await settle(clock, 300);
     assert.equal(foldBtnOf(dom)?.textContent, '–', 'manual unfold persists on opponent turn');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
 
     capMove('f7', 'g8');
     page.addMove('Kg8');
@@ -194,17 +193,16 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     await settle(clock, 500);
     assert.equal(foldBtnOf(dom)?.textContent, '–', 'manual unfold persists on subsequent user turn');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
 
-    // 5. Manual click on '–' folds Hint + Self-play again and persists on next move
+    // 5. Manual click on '–' folds Hint again and persists on next move
     foldBtnOf(dom).click();
     await tick();
     assert.equal(foldBtnOf(dom)?.textContent, '+');
     assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'false');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
-    // 6. Game finishes (neg:game-over) -> resets controlsFoldManual and auto-expands FULL box (Play mode + Opening + Hint + Self-play)!
+    // 6. Game finishes (neg:game-over) -> resets controlsFoldManual and auto-expands FULL box (Play mode + Opening + Hint)!
     const gameOver = el(dom, 'div', 'game-over-modal-component', 'Checkmate');
     dom.body.appendChild(gameOver);
     await tick();
@@ -214,7 +212,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(modeRowOf(dom)?.style.display, 'flex');
     assert.equal(openingRowOf(dom)?.style.display, 'flex', 'game-over restores Opening row');
     assert.equal(hintRowOf(dom)?.style.display, 'flex', 'game-over restores Hint row');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex', 'game-over restores Self-play row');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // 7. New game starts clean (controlsFoldManual cleared), then returns directly to lobby from middlegame -> resets to full box
     gameOver.remove();
@@ -252,7 +250,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(foldBtnOf(dom)?.textContent, '+', 'ply 10 out of book auto-folds in new game');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // Manually click '+' then return directly to lobby without game-over modal -> resets controlsFoldManual & expands full box!
     foldBtnOf(dom).click();
@@ -266,7 +264,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(foldBtnOf(dom)?.textContent, '–', 'returning to lobby expands full box');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // 8. Endgame (< 24 pieces) on /analysis even with 0 moves auto-folds, and restoring 32 pieces auto-expands
     lobby.remove();
@@ -286,7 +284,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(foldBtnOf(dom)?.getAttribute('aria-expanded'), 'false');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     for (const c of [...page.board.children]) c.remove();
     const restoredBoard = dom.makeBoard();
@@ -296,7 +294,7 @@ test('content.js integration: auto-fold after opening phase, manual -/+ override
     assert.equal(foldBtnOf(dom)?.textContent, '–', 'resetting analysis to 32 pieces auto-expands full box');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // 9. Board element replacement (detach -> attach) resets controlsFoldManual cleanly
     foldBtnOf(dom).click(); // manual fold in opening
@@ -412,7 +410,7 @@ test('content.js integration: manual fold during opening, feedbackMode always ke
     assert.equal(foldBtnOf(dom)?.textContent, '+');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     capMove('e2', 'e4');
     page.addMove('e4');
@@ -421,13 +419,13 @@ test('content.js integration: manual fold during opening, feedbackMode always ke
     assert.equal(foldBtnOf(dom)?.textContent, '+', 'manual fold during opening does not auto-unfold on next opening move');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
 
-    // Unfold manually during opening -> restores all 3 rows including Opening
+    // Unfold manually during opening -> restores Opening + Hint while top-level Coaching remains flex
     foldBtnOf(dom).click();
     await tick();
     assert.equal(foldBtnOf(dom)?.textContent, '–');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
     // 3. EN <-> Korean toggle updates fold button title/aria-label with 0 extra engine calls
     const goBeforeLang = goCalls;
@@ -445,41 +443,50 @@ test('content.js integration: manual fold during opening, feedbackMode always ke
     assert.equal(goCalls, goBeforeLang, 'KO -> EN causes 0 extra Stockfish calls');
     assert.equal(foldBtnOf(dom)?.getAttribute('title'), 'Show extra controls');
 
-    // 4. feedbackMode ON via storage.onChanged keeps [data-chessmate-feedback-row] visible even when folded;
-    //    toggling OFF mid-game respects manual fold (stays folded since user manually clicked above)
+    // 4. Switching to post_game via legacy FEEDBACK_MODE_KEY keeps top-level Coaching selector visible even when folded;
+    //    toggling back to full mid-game respects manual fold (stays folded since user manually clicked above)
     for (const fn of storageListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: true } }, 'local');
     await settle(clock, 200);
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex', 'Self-play toggle stays visible in feedbackMode even when folded');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex', 'top-level Coaching selector stays visible in post_game even when folded');
+    assert.equal(coachingSelectOf(dom)?.value, 'post_game');
+    assert.equal(foldBtnOf(dom)?.style.display, 'none');
     assert.equal(modeRowOf(dom)?.style.display, 'none');
     assert.equal(openingRowOf(dom)?.style.display, 'none');
     assert.equal(hintRowOf(dom)?.style.display, 'none');
 
     for (const fn of storageListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: false } }, 'local');
     await settle(clock, 200);
-    assert.equal(foldBtnOf(dom)?.textContent, '+', 'manual fold preserved after exiting feedbackMode mid-game');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'none');
+    assert.equal(coachingSelectOf(dom)?.value, 'full');
+    assert.equal(foldBtnOf(dom)?.style.display, 'block');
+    assert.equal(foldBtnOf(dom)?.textContent, '+', 'manual fold preserved after returning to full mode mid-game');
 
-    // Click '+' then Self-play toggle on panel, end game via modal, then turn Self-play off -> full box restored!
+    // Click '+' then switch Coaching selector on panel to post_game, end game via modal, then switch back to full -> full box restored!
     foldBtnOf(dom).click();
     await tick();
-    feedbackBtnOf(dom).click();
+    const sel = coachingSelectOf(dom);
+    sel.value = 'post_game';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clock, 300);
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
+    assert.equal(foldBtnOf(dom)?.style.display, 'none');
 
-    // End game while in feedbackMode, then turn feedbackMode OFF -> full box shown unfolded!
+    // End game while in post_game, then switch back to full -> full box shown unfolded!
     const modal = el(dom, 'div', 'game-over-modal-component', 'Checkmate');
     dom.body.appendChild(modal);
     await tick();
     await settle(clock, 300);
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
 
-    feedbackBtnOf(dom).click();
+    sel.value = 'full';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clock, 300);
+    assert.equal(store[COACHING_MODE_KEY], 'full');
     assert.equal(store[FEEDBACK_MODE_KEY], false);
-    assert.equal(foldBtnOf(dom)?.textContent, '–', 'turning Self-play off after game-over shows full unfolded box');
+    assert.equal(foldBtnOf(dom)?.style.display, 'block');
+    assert.equal(foldBtnOf(dom)?.textContent, '–', 'returning to full after game-over shows full unfolded box');
     assert.equal(openingRowOf(dom)?.style.display, 'flex');
     assert.equal(hintRowOf(dom)?.style.display, 'flex');
-    assert.equal(feedbackRowOf(dom)?.style.display, 'flex');
+    assert.equal(coachingRowOf(dom)?.style.display, 'flex');
     assert.equal(dom.runaway, false);
 
     watcher.stop();

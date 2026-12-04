@@ -5,20 +5,88 @@ import { legalMoves, applyMove, moveFacts, sanOf, positionKey } from './san.js';
 import { scoreOf, negate, classifyMove } from './blunder.js';
 import { buildRecap } from './recap.js';
 import { sanitize } from './explainer.js';
-import { normalizeLang } from './i18n.js';
+import { normalizeLang, t } from './i18n.js';
 
 export const FEEDBACK_MODE_KEY = 'chessmate.feedbackMode';
 export const DEFAULT_FEEDBACK_MODE = false;
+export const COACHING_MODE_KEY = 'chessmate.coachingMode';
+export const DEFAULT_COACHING_MODE = 'full';
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 export const MAX_TAKEAWAY_WORDS = 25;
 
+export const COACHING_MODES = Object.freeze({
+  full: Object.freeze({
+    id: 'full',
+    label: 'Full overlay',
+    title: 'Full guidance for every move (arrows, Why, threats, hints)',
+  }),
+  point: Object.freeze({
+    id: 'point',
+    label: 'Point coaching',
+    title: 'Play independently with per-move feedback',
+  }),
+  post_game: Object.freeze({
+    id: 'post_game',
+    label: 'Post-game feedback',
+    title: 'Zero live help during play; post-game review & perceived rating after',
+  }),
+  disabled: Object.freeze({
+    id: 'disabled',
+    label: 'Disabled',
+    title: 'Completely off (zero engine, zero overlays, zero LLM, zero recap)',
+  }),
+});
+
 const defaultStorage = () => globalThis.chrome?.storage?.local;
+
+export const normalizeCoachingMode = (v) => (
+  typeof v === 'string' && Object.hasOwn(COACHING_MODES, v) ? v : DEFAULT_COACHING_MODE
+);
+
+export const coachingModeList = (lang = 'en') => {
+  const l = normalizeLang(lang);
+  return Object.values(COACHING_MODES).map(({ id, label, title }) => ({
+    id,
+    label: l === 'en' ? label : t(`coaching.${id}.label`, {}, l),
+    title: l === 'en' ? title : t(`coaching.${id}.title`, {}, l),
+  }));
+};
+
+export async function loadCoachingMode(storage = defaultStorage()) {
+  if (!storage || typeof storage.get !== 'function') return DEFAULT_COACHING_MODE;
+  try {
+    const res = await storage.get(COACHING_MODE_KEY);
+    const raw = res?.[COACHING_MODE_KEY];
+    if (raw !== undefined && raw !== null) return normalizeCoachingMode(raw);
+    const legacy = await storage.get(FEEDBACK_MODE_KEY);
+    if (legacy?.[FEEDBACK_MODE_KEY] === true) return 'post_game';
+    return DEFAULT_COACHING_MODE;
+  } catch {
+    return DEFAULT_COACHING_MODE;
+  }
+}
+
+export async function saveCoachingMode(mode, storage = defaultStorage()) {
+  const m = normalizeCoachingMode(mode);
+  if (!storage) return m;
+  try {
+    await storage.set({
+      [COACHING_MODE_KEY]: m,
+      [FEEDBACK_MODE_KEY]: m === 'post_game',
+    });
+  } catch { /* ignore: applies for this session */ }
+  return m;
+}
 
 export const normalizeFeedbackMode = (v) => (typeof v === 'boolean' ? v : DEFAULT_FEEDBACK_MODE);
 
 export async function loadFeedbackMode(storage = defaultStorage()) {
+  if (!storage || typeof storage.get !== 'function') return DEFAULT_FEEDBACK_MODE;
   try {
-    const v = storage ? (await storage.get(FEEDBACK_MODE_KEY))?.[FEEDBACK_MODE_KEY] : undefined;
+    const res = await storage.get(COACHING_MODE_KEY);
+    const raw = res?.[COACHING_MODE_KEY];
+    if (raw !== undefined && raw !== null) return normalizeCoachingMode(raw) === 'post_game';
+    const v = (await storage.get(FEEDBACK_MODE_KEY))?.[FEEDBACK_MODE_KEY];
     return typeof v === 'boolean' ? v : DEFAULT_FEEDBACK_MODE;
   } catch {
     return DEFAULT_FEEDBACK_MODE;
@@ -29,7 +97,10 @@ export async function saveFeedbackMode(enabled, storage = defaultStorage()) {
   const v = !!enabled;
   if (!storage) return v;
   try {
-    await storage.set({ [FEEDBACK_MODE_KEY]: v });
+    await storage.set({
+      [FEEDBACK_MODE_KEY]: v,
+      [COACHING_MODE_KEY]: v ? 'post_game' : 'full',
+    });
   } catch { /* ignore: applies for this session */ }
   return v;
 }

@@ -251,7 +251,7 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   const group = findAll(root, (e) => e.attrs.role === 'radiogroup')[0];
   assert.equal(group.style.pointerEvents, 'auto'); assert.ok(group.style.display === 'flex');
   panel.setCollapsed(true);
-  const body = root.children[2];
+  const body = findAll(root, (e) => e.attrs['data-chessmate-body'] !== undefined)[0];
   assert.equal(body.style.display, 'none');
   assert.ok(!findAll(body, (e) => e === group).length, 'control is outside the collapsible body');
   radios[0].listeners.keydown({ key: 'Enter' });

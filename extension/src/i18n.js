@@ -85,6 +85,12 @@ const DICT = Object.freeze({
     'panel.title': 'ChessMate',
     'panel.ready': 'Ready',
     'panel.waiting': 'Waiting for opponent…',
+    'panel.coachingLabel': 'Coaching',
+    'panel.disabled': 'Disabled',
+    'panel.pointCoaching': 'Point coaching',
+    'panel.postGameRecording': 'Post-game · Recording',
+    'panel.postGameReady': 'Post-game · Ready',
+    'panel.postGameTag': 'Post-game',
     'panel.selfPlayRecording': 'Self-play · Recording',
     'panel.selfPlayReady': 'Self-play · Ready',
     'panel.selfPlayTag': 'Self-play',
@@ -128,6 +134,7 @@ const DICT = Object.freeze({
     'book.badge': 'Book · {name}',
 
     // Controls
+    'controls.coachingAria': 'Coaching mode',
     'controls.vibeAria': 'Suggestion vibe',
     'controls.openingLabel': 'Opening',
     'controls.openingAria': 'Opening pattern',
@@ -139,6 +146,16 @@ const DICT = Object.freeze({
     'controls.selfPlayOn': 'Self-play ON',
     'controls.selfPlayOff': 'Off',
     'controls.selfPlayTitle': "I'll play myself (Feedback Mode): zero live help during the game, post-game review & perceived rating after",
+
+    // Coaching modes
+    'coaching.full.label': 'Full overlay',
+    'coaching.full.title': 'Full guidance for every move (arrows, Why, threats, hints)',
+    'coaching.point.label': 'Point coaching',
+    'coaching.point.title': 'Play independently with per-move feedback',
+    'coaching.post_game.label': 'Post-game feedback',
+    'coaching.post_game.title': 'Zero live help during play; post-game review & perceived rating after',
+    'coaching.disabled.label': 'Disabled',
+    'coaching.disabled.title': 'Completely off (zero engine, zero overlays, zero LLM, zero recap)',
 
     // Vibes
     'mode.orthodox.label': 'Orthodox',
@@ -242,6 +259,8 @@ const DICT = Object.freeze({
     'options.threatAlerts': 'Opponent threat alerts: highlight mate-in-1 threats, forks, and hanging or attacked pieces with dashed red arrows and a panel callout. Instant (zero engine time). Applies immediately.',
     'options.threatPlanner': 'Threat planner (show planted future threats): visualize follow-up mate threats, forks, and attacked pieces of the suggested move with dashed violet arrows and a panel note. Instant (zero engine time). Applies immediately.',
     'options.feedbackMode': '"I\'ll play myself" (Feedback Mode): zero live suggestions, arrows, threats, blunder marks, or live warnings during play; analyzes the completed game after game over with perceived rating & takeaway. Applies immediately.',
+    'options.coachingModeLabel': 'Coaching mode',
+    'options.coachingModeDesc': 'Full overlay (live guidance per move), Point coaching (play independently with per-move feedback), Post-game feedback (zero live help, post-game analysis & rating), or Disabled (completely off). Applies immediately.',
     'options.liveWarning': 'Show live-game fair-play warning in widget: display the red policy reminder inside the ChessMate panel during live games against a person. Applies immediately.',
     'options.save': 'Save',
     'options.saved': 'Saved.',
@@ -257,6 +276,7 @@ const DICT = Object.freeze({
     'options.plannerOff': 'Threat planner off.',
     'options.feedbackOn': 'Self-play feedback mode on.',
     'options.feedbackOff': 'Self-play feedback mode off.',
+    'options.coachingChanged': 'Coaching mode: {name}.',
     'options.liveWarningOn': 'Live-game fair-play warning in widget on.',
     'options.liveWarningOff': 'Live-game fair-play warning in widget off.',
     'options.errProvider': 'Choose a provider.',
@@ -271,6 +291,12 @@ const DICT = Object.freeze({
     'panel.title': 'ChessMate',
     'panel.ready': '준비됨',
     'panel.waiting': '상대 수 대기 중…',
+    'panel.coachingLabel': '코칭 모드',
+    'panel.disabled': '꺼짐',
+    'panel.pointCoaching': '포인트 코칭',
+    'panel.postGameRecording': '경기 후 피드백 · 기록 중',
+    'panel.postGameReady': '경기 후 피드백 · 준비됨',
+    'panel.postGameTag': '경기 후 피드백',
     'panel.selfPlayRecording': '혼자 두기 · 기록 중',
     'panel.selfPlayReady': '혼자 두기 · 준비됨',
     'panel.selfPlayTag': '혼자 두기',
@@ -314,6 +340,7 @@ const DICT = Object.freeze({
     'book.badge': '북 · {name}',
 
     // Controls
+    'controls.coachingAria': '코칭 모드',
     'controls.vibeAria': '추천 스타일',
     'controls.openingLabel': '오프닝',
     'controls.openingAria': '오프닝 패턴',
@@ -325,6 +352,16 @@ const DICT = Object.freeze({
     'controls.selfPlayOn': '켜짐',
     'controls.selfPlayOff': '꺼짐',
     'controls.selfPlayTitle': '혼자 두기 (피드백 모드): 대국 중 실시간 도움 없이 진행하고, 경기 후 분석과 예상 레이팅을 제공합니다',
+
+    // Coaching modes
+    'coaching.full.label': '전체 오버레이',
+    'coaching.full.title': '매 수마다 화살표, 이유 설명, 위협 알림, 힌트를 모두 표시합니다',
+    'coaching.point.label': '포인트 코칭',
+    'coaching.point.title': '혼자 두면서 매 수마다 간단한 피드백을 받습니다',
+    'coaching.post_game.label': '경기 후 피드백',
+    'coaching.post_game.title': '대국 중 실시간 도움 없이 진행하고, 경기 후 분석과 예상 레이팅을 제공합니다',
+    'coaching.disabled.label': '끄기',
+    'coaching.disabled.title': '완전히 끄기 (엔진, 오버레이, AI, 경기 요약 모두 중지)',
 
     // Vibes
     'mode.orthodox.label': '정석',
@@ -428,6 +465,8 @@ const DICT = Object.freeze({
     'options.threatAlerts': '상대 위협 알림: 1수 메이트 위협, 포크, 방어 없는 기물 공격을 빨간 점선 화살표와 패널로 즉시 표시합니다(엔진 부하 0). 즉시 적용됩니다.',
     'options.threatPlanner': '노림수 플래너 (미래 위협 표시): 추천 수가 만드는 후속 메이트, 포크, 기물 공격을 보라색 점선 화살표와 패널로 표시합니다(엔진 부하 0). 즉시 적용됩니다.',
     'options.feedbackMode': '"혼자 두기" (피드백 모드): 대국 중 추천, 화살표, 위협, 블런더 표시 및 경고를 모두 끄고, 경기 종료 후 전체 분석과 예상 레이팅·피드백을 제공합니다. 즉시 적용됩니다.',
+    'options.coachingModeLabel': '코칭 모드',
+    'options.coachingModeDesc': '전체 오버레이(매 수 실시간 안내), 포인트 코칭(혼자 두며 매 수 피드백), 경기 후 피드백(실시간 도움 없이 경기 후 분석), 또는 끄기(완전 중지) 중 선택합니다. 즉시 적용됩니다.',
     'options.liveWarning': '라이브 게임 시 위젯에 페어플레이 경고 표시: 사람과의 실시간 대국 중 ChessMate 패널에 빨간 페어플레이 경고 문구를 표시합니다. 즉시 적용됩니다.',
     'options.save': '저장',
     'options.saved': '저장되었습니다.',
@@ -443,6 +482,7 @@ const DICT = Object.freeze({
     'options.plannerOff': '노림수 플래너 꺼짐.',
     'options.feedbackOn': '혼자 두기 피드백 모드 켜짐.',
     'options.feedbackOff': '혼자 두기 피드백 모드 꺼짐.',
+    'options.coachingChanged': '코칭 모드: {name}.',
     'options.liveWarningOn': '위젯 내 라이브 게임 페어플레이 경고 켜짐.',
     'options.liveWarningOff': '위젯 내 라이브 게임 페어플레이 경고 꺼짐.',
     'options.errProvider': 'AI 제공자를 선택하세요.',

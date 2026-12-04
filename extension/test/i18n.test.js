@@ -10,7 +10,7 @@ import { hintLevelList, formatPieceHint, formatPrincipleHint } from '../src/hint
 import { buildMateSequence } from '../src/mate.js';
 import { lossText, bannerText } from '../src/blunder.js';
 import { buildRecap } from '../src/recap.js';
-import { FEEDBACK_MODE_KEY, buildEngineTakeaway, analyzeCompletedGame } from '../src/feedback.js';
+import { COACHING_MODE_KEY, FEEDBACK_MODE_KEY, coachingModeList, buildEngineTakeaway, analyzeCompletedGame } from '../src/feedback.js';
 import { modeList, applyMode } from '../src/modes.js';
 import { OPENINGS, START_FEN, openingList, lookupOpeningMove } from '../src/openings.js';
 import { FAIRPLAY_KEY, LIVE_WARNING_KEY, fairplayCopy, createBanner, updateBannerLang } from '../src/fairplay.js';
@@ -361,6 +361,10 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: coachingModeList(),
+    getCoachingModes: coachingModeList,
+    getCoachingMode: () => (fb ? 'post_game' : 'full'),
+    onCoachingModeChange: (v) => { fb = v === 'post_game'; panel.setCoachingMode(v); },
     modes: modeList(),
     getModes: modeList,
     getMode: () => 'orthodox',
@@ -370,8 +374,6 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
     hintLevels: hintLevelList(),
     getHintLevels: hintLevelList,
     getHintLevel: () => 'full',
-    getFeedbackMode: () => fb,
-    onFeedbackModeChange: (v) => { fb = v; panel.setFeedbackMode(v); },
   });
 
   panel.setBarVisible(true, 'Ready');
@@ -386,7 +388,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.equal(langBtn.style.height, '22px');
   assert.equal(langBtn.style.order, '1');
   assert.equal(toggleBtn.style.order, '2');
-  assert.equal(BAR_HEIGHT, 176, 'BAR_HEIGHT includes mode label (18px) with 0px vertical overhead from lang toggle');
+  assert.equal(BAR_HEIGHT, 208, 'BAR_HEIGHT includes coaching row (32px) and mode label (18px) with 0px vertical overhead from lang toggle');
   const modeLabelEl = root.querySelector('[data-chessmate-mode-label]');
   const foldBtn = root.querySelector('[data-chessmate-controls-toggle]');
   assert.ok(modeLabelEl && modeLabelEl.textContent === 'Play mode');
@@ -421,11 +423,11 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txt.includes('노림수'));
   assert.ok(txt.includes('2수 메이트'));
   assert.ok(txt.includes('경기 요약') && txt.includes('블런더'));
+  assert.ok(txt.includes('코칭 모드') && txt.includes('전체 오버레이') && txt.includes('포인트 코칭') && txt.includes('경기 후 피드백') && txt.includes('끄기'));
   assert.ok(txt.includes('플레이 모드'));
   assert.ok(txt.includes('정석') && txt.includes('변칙') && txt.includes('견고함'));
   assert.ok(txt.includes('오프닝') && txt.includes('이탈리안 게임'));
   assert.ok(txt.includes('힌트') && txt.includes('기물') && txt.includes('화살표'));
-  assert.ok(txt.includes('혼자 두기'));
 
   // Folded controls also translate tooltips live and stay MO-idempotent
   panel.setControlsFolded(true);
@@ -641,7 +643,7 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     await settle(clockFb, 500);
     const fbPanel = findPanel(domFb.doc);
     assert.equal(workersCreated, 0, 'feedbackMode active play: 0 engine workers');
-    assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, 'Self-play · Recording');
+    assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, 'Post-game · Recording');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-label]').style.display, 'none');
 
@@ -650,7 +652,7 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     await tick();
     assert.equal(workersCreated, 0, 'feedbackMode active play KO toggle: still 0 engine workers');
     assert.equal(findOverlay(pageFb.board), null);
-    assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, '혼자 두기 · 기록 중');
+    assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, '경기 후 피드백 · 기록 중');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-label]').style.display, 'none');
 
@@ -762,7 +764,7 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     'introText', 'useAi', 'useAiText', 'providerLabel', 'provider', 'endpointLabel', 'endpoint',
     'modelLabel', 'model', 'apiKeyLabel', 'apiKey', 'blunderAlerts', 'blunderAlertsText',
     'threatAlerts', 'threatAlertsText', 'threatPlanner', 'threatPlannerText',
-    'feedbackMode', 'feedbackModeText', 'liveWarning', 'liveWarningText', 'save', 'status',
+    'coachingModeLabel', 'coachingMode', 'coachingModeDesc', 'liveWarning', 'liveWarningText', 'save', 'status',
     'err-provider', 'err-endpoint', 'err-model', 'err-apiKey',
   ]) {
     const listeners = {};
@@ -772,6 +774,14 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     };
     if (id === 'provider') {
       node.options = [makeOpt('openai', 'OpenAI-compatible'), makeOpt('anthropic', 'Anthropic'), makeOpt('gemini', 'Google Gemini')];
+    }
+    if (id === 'coachingMode') {
+      node.options = [
+        makeOpt('full', 'Full overlay'),
+        makeOpt('point', 'Point coaching'),
+        makeOpt('post_game', 'Post-game feedback'),
+        makeOpt('disabled', 'Disabled'),
+      ];
     }
     if (id === 'lang') {
       node.options = [makeOpt('en', 'English (EN)'), makeOpt('ko', '한국어 (Korean)')];
@@ -795,6 +805,8 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     await tick();
     assert.equal(elems.get('lang').value, 'en');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate settings');
+    assert.equal(elems.get('coachingMode').value, 'full');
+    assert.equal(elems.get('coachingModeLabel').textContent, 'Coaching mode');
     assert.equal(elems.get('liveWarning').checked, false);
     assert.match(elems.get('liveWarningText').textContent, /Show live-game fair-play warning in widget/);
 
@@ -804,6 +816,8 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     await tick();
     assert.equal(mem[LANG_KEY], 'ko');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate 설정');
+    assert.equal(elems.get('coachingModeLabel').textContent, '코칭 모드');
+    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
     assert.equal(elems.get('save').textContent, '저장');
     assert.match(elems.get('fairplayTitle').textContent, /페어플레이 안내/);
     assert.match(elems.get('liveWarningText').textContent, /라이브 게임 시 위젯에 페어플레이 경고 표시/);
@@ -843,6 +857,8 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     await tick();
     assert.equal(elems.get('lang').value, 'en');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate settings');
+    assert.equal(elems.get('coachingModeLabel').textContent, 'Coaching mode');
+    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['Full overlay', 'Point coaching', 'Post-game feedback', 'Disabled']);
     assert.match(elems.get('liveWarningText').textContent, /Show live-game fair-play warning in widget/);
     assert.equal(elems.get('liveWarning').checked, true);
     assert.equal(elems.get('save').textContent, 'Save');

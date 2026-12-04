@@ -6,6 +6,7 @@ import {
 } from './threats.js';
 import {
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
+  COACHING_MODE_KEY, DEFAULT_COACHING_MODE, COACHING_MODES, normalizeCoachingMode, coachingModeList, loadCoachingMode, saveCoachingMode,
 } from './feedback.js';
 import {
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
@@ -18,6 +19,7 @@ export {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, normalizeThreatPlanner,
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
+  COACHING_MODE_KEY, DEFAULT_COACHING_MODE, COACHING_MODES, normalizeCoachingMode, coachingModeList, loadCoachingMode, saveCoachingMode,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
   LANG_KEY, DEFAULT_LANG, normalizeLang,
 };

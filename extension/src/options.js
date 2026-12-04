@@ -2,7 +2,9 @@ import { getSettings, saveSettings } from './rationale.js';
 import { validateSettings, permissionOrigin } from './settings-ui.js';
 import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
 import { loadThreatAlerts, saveThreatAlerts, loadThreatPlanner, saveThreatPlanner } from './threats.js';
-import { loadFeedbackMode, saveFeedbackMode } from './feedback.js';
+import {
+  COACHING_MODE_KEY, FEEDBACK_MODE_KEY, normalizeCoachingMode, normalizeFeedbackMode, loadCoachingMode, saveCoachingMode,
+} from './feedback.js';
 import { fairplayCopy, LIVE_WARNING_KEY, normalizeLiveWarning, loadLiveWarning, saveLiveWarning } from './fairplay.js';
 import { LANG_KEY, DEFAULT_LANG, LANGUAGES, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 
@@ -41,7 +43,8 @@ function applyOptionsLang(lang) {
   setTxt('blunderAlertsText', t('options.blunderAlerts', {}, l));
   setTxt('threatAlertsText', t('options.threatAlerts', {}, l));
   setTxt('threatPlannerText', t('options.threatPlanner', {}, l));
-  setTxt('feedbackModeText', t('options.feedbackMode', {}, l));
+  setTxt('coachingModeLabel', t('options.coachingModeLabel', {}, l));
+  setTxt('coachingModeDesc', t('options.coachingModeDesc', {}, l));
   setTxt('liveWarningText', t('options.liveWarning', {}, l));
   setTxt('save', t('options.save', {}, l));
   const ep = $('endpoint');
@@ -51,6 +54,14 @@ function applyOptionsLang(lang) {
     const keyMap = { openai: 'options.providerOpenai', anthropic: 'options.providerAnthropic', gemini: 'options.providerGemini' };
     for (const opt of Array.from(prov.options)) {
       if (Object.hasOwn(keyMap, opt.value)) opt.textContent = t(keyMap[opt.value], {}, l);
+    }
+  }
+  const cm = $('coachingMode');
+  if (cm && cm.options) {
+    for (const opt of Array.from(cm.options)) {
+      const k = `coaching.${opt.value}.label`;
+      const tr = t(k, {}, l);
+      if (tr !== k) opt.textContent = tr;
     }
   }
   const langEl = $('lang');
@@ -77,6 +88,11 @@ async function init() {
     globalThis.chrome?.storage?.onChanged?.addListener?.((ch, area) => {
       if (area !== 'local') return;
       if (ch?.[LANG_KEY]) currentLang = applyOptionsLang(normalizeLang(ch[LANG_KEY].newValue));
+      if (ch?.[COACHING_MODE_KEY] && $('coachingMode')) {
+        $('coachingMode').value = normalizeCoachingMode(ch[COACHING_MODE_KEY].newValue);
+      } else if (ch?.[FEEDBACK_MODE_KEY] && $('coachingMode')) {
+        $('coachingMode').value = normalizeFeedbackMode(ch[FEEDBACK_MODE_KEY].newValue) ? 'post_game' : 'full';
+      }
       if (ch?.[LIVE_WARNING_KEY] && $('liveWarning')) {
         $('liveWarning').checked = normalizeLiveWarning(ch[LIVE_WARNING_KEY].newValue);
       }
@@ -107,12 +123,14 @@ async function init() {
       setStatus(t(plannerEl.checked ? 'options.plannerOn' : 'options.plannerOff', {}, currentLang), 'ok');
     });
   }
-  const feedbackEl = $('feedbackMode');
-  if (feedbackEl) {
-    feedbackEl.checked = await loadFeedbackMode();
-    feedbackEl.addEventListener('change', () => {
-      saveFeedbackMode(feedbackEl.checked);
-      setStatus(t(feedbackEl.checked ? 'options.feedbackOn' : 'options.feedbackOff', {}, currentLang), 'ok');
+  const coachingEl = $('coachingMode');
+  if (coachingEl) {
+    coachingEl.value = await loadCoachingMode();
+    coachingEl.addEventListener('change', async () => {
+      const next = await saveCoachingMode(coachingEl.value);
+      coachingEl.value = next;
+      const name = t(`coaching.${next}.label`, {}, currentLang);
+      setStatus(t('options.coachingChanged', { name }, currentLang), 'ok');
     });
   }
   const liveWarningEl = $('liveWarning');
