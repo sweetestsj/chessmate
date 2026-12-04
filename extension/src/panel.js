@@ -3,16 +3,18 @@ import { moveFacts } from './san.js';
 import { prefersReducedMotion } from './overlay.js';
 import { explainMove } from './explainer.js';
 import { normalizeLang, DEFAULT_LANG, t } from './i18n.js';
+import { DEFAULT_COACHING_MODE, normalizeCoachingMode, coachingModeList } from './feedback.js';
 
 const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
-const BAR_BASE_HEIGHT = 96;  // compact bar height without mode-label/opening/hint rows (backwards compatible)
+const BAR_BASE_HEIGHT = 96;  // compact bar height without coaching/mode-label/opening/hint rows (backwards compatible)
+export const COACHING_ROW_HEIGHT = 32;
 export const MODE_LABEL_HEIGHT = 18;
 export const OPENING_ROW_HEIGHT = 32;
 export const HINT_ROW_HEIGHT = 30;
-export const BAR_HEIGHT = BAR_BASE_HEIGHT + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + mode label + 5-vibe pills + opening row + hint row)
+export const BAR_HEIGHT = BAR_BASE_HEIGHT + COACHING_ROW_HEIGHT + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + coaching row + mode label + 5-vibe pills + opening row + hint row)
 let nextModeLabelId = 0;
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
@@ -21,7 +23,6 @@ const MATE_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
 export const RECAP_BASE_HEIGHT = 48;
 export const RECAP_ROW_HEIGHT = 32;
-export const FEEDBACK_ROW_HEIGHT = 28;
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -205,6 +206,11 @@ export function createPanel({
   doc = document,
   getBoard = () => null,
   openOptions = () => {},
+  coachingModes = [],
+  getCoachingMode = undefined,
+  onCoachingModeChange = undefined,
+  getCoachingModes = undefined,
+  coachingControl = undefined,
   modes = [],
   getMode = () => null,
   onModeChange = () => {},
@@ -229,15 +235,26 @@ export function createPanel({
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
-  let openingGroups = [], openingOpts = [];
+  let openingGroups = [], openingOpts = [], coachingOpts = [];
   let activeLang = normalizeLang(typeof getLang === 'function' ? getLang() : lang);
-  let feedbackControlShown = typeof feedbackToggle === 'boolean'
-    ? feedbackToggle
-    : Boolean(typeof onFeedbackModeChange === 'function' || typeof getFeedbackMode === 'function');
-  let activeFeedbackMode = typeof getFeedbackMode === 'function' ? Boolean(getFeedbackMode()) : false;
-  const sticky = () => !!(bannerSpec || warningText || threatList.length || recapSpec);
-  const useFlex = () => !!(sticky() || plannedList.length || mateSeq);
-  const idleDisplay = () => (sticky() || plannedList.length || mateSeq ? 'flex' : (barVisible ? 'block' : 'none'));
+  let coachingControlShown = typeof coachingControl === 'boolean'
+    ? coachingControl
+    : Boolean(
+        coachingModes.length
+        || typeof onCoachingModeChange === 'function'
+        || typeof getCoachingMode === 'function'
+        || typeof onFeedbackModeChange === 'function'
+        || typeof getFeedbackMode === 'function'
+        || (typeof feedbackToggle === 'boolean' && feedbackToggle)
+      );
+  let activeCoachingMode = typeof getCoachingMode === 'function'
+    ? normalizeCoachingMode(getCoachingMode())
+    : (typeof getFeedbackMode === 'function' ? (getFeedbackMode() ? 'post_game' : 'full') : DEFAULT_COACHING_MODE);
+  const isFullCoaching = () => activeCoachingMode === 'full';
+  const isDisabledCoaching = () => activeCoachingMode === 'disabled';
+  const sticky = () => !isDisabledCoaching() && !!(bannerSpec || warningText || (isFullCoaching() && threatList.length) || recapSpec);
+  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isFullCoaching() && (plannedList.length || mateSeq)));
+  const idleDisplay = () => (useFlex() ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
     const hit = dyn?.find((m) => m.id === id) || modes.find((m) => m.id === id);
@@ -314,6 +331,42 @@ export function createPanel({
     };
     els.langBtn.addEventListener('click', toggleLang);
 
+    // Top-level Coaching Mode selector row: right under header, outside collapsible body (index 1)
+    els.coachingRow = add(root, 'div', {
+      display: coachingControlShown ? 'flex' : 'none', alignItems: 'center', gap: '6px',
+      margin: '6px 0 0', pointerEvents: 'auto',
+    });
+    els.coachingRow.setAttribute('data-chessmate-coaching-row', '');
+    els.coachingLabel = add(els.coachingRow, 'span', {
+      fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+    });
+    els.coachingLabel.setAttribute('data-chessmate-coaching-label', '');
+    els.coachingLabel.textContent = t('panel.coachingLabel', {}, activeLang);
+    els.coachingSelect = add(els.coachingRow, 'select', {
+      flex: '1', minWidth: '0', pointerEvents: 'auto', cursor: 'pointer',
+      background: '#2a2926', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.18)',
+      borderRadius: '4px', padding: '3px 6px', fontSize: '11px', fontWeight: '600',
+    });
+    els.coachingSelect.setAttribute('data-chessmate-coaching', '');
+    els.coachingSelect.setAttribute('aria-label', t('controls.coachingAria', {}, activeLang));
+    const resolvedCoaching = coachingModes.length ? coachingModes : coachingModeList(activeLang);
+    coachingOpts = [];
+    for (const cm of resolvedCoaching) {
+      const opt = doc.createElement('option');
+      opt.value = cm.id;
+      opt.setAttribute('value', cm.id);
+      opt.textContent = cm.label;
+      if (cm.title) opt.setAttribute('title', cm.title);
+      coachingOpts.push({ opt, orig: cm });
+      els.coachingSelect.appendChild(opt);
+    }
+    els.coachingSelect.addEventListener('change', (e) => {
+      e?.stopPropagation?.();
+      const next = normalizeCoachingMode(els.coachingSelect.value);
+      if (typeof onCoachingModeChange === 'function') onCoachingModeChange(next);
+      else if (typeof onFeedbackModeChange === 'function') onFeedbackModeChange(next === 'post_game');
+    });
+
     els.move = add(root, 'div', { display: 'none', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: '4px 0 2px' });
     els.move.setAttribute('data-chessmate-move', '');
     els.moveText = add(els.move, 'span', { fontSize: '22px', fontWeight: '700', lineHeight: '1.2' });
@@ -336,7 +389,7 @@ export function createPanel({
     els.link.setAttribute('role', 'button');
     els.link.addEventListener('click', (e) => { e.preventDefault(); openOptions(); });
 
-    // compact segmented Vibe selector: outside the collapsible body (index 3)
+    // compact segmented Vibe selector: outside the collapsible body (index 4)
     els.modeRow = add(root, 'div', {
       display: modes.length ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
       margin: '6px 0 0', pointerEvents: 'auto', position: 'relative',
@@ -390,7 +443,7 @@ export function createPanel({
       try { onControlsFoldChange?.(next); } catch { /* ignore */ }
     });
 
-    // compact Opening selector row: outside the collapsible body (index 4)
+    // compact Opening selector row: outside the collapsible body (index 5)
     els.openingRow = add(root, 'div', {
       display: openings.length && openingVisible ? 'flex' : 'none', alignItems: 'center', gap: '6px',
       margin: '6px 0 0', pointerEvents: 'auto',
@@ -436,7 +489,7 @@ export function createPanel({
       onOpeningChange(els.openingSelect.value);
     });
 
-    // compact 3-pill Hint Ladder row: outside the collapsible body (index 5)
+    // compact 3-pill Hint Ladder row: outside the collapsible body (index 6)
     els.hintRow = add(root, 'div', {
       display: hintLevels.length ? 'flex' : 'none', alignItems: 'center', gap: '6px',
       margin: '6px 0 0', pointerEvents: 'auto',
@@ -472,48 +525,16 @@ export function createPanel({
       els.hintBtns[h.id] = b;
     }
 
-    // compact "I'll play myself" (Self-play / Feedback Mode) toggle pill row (index 6)
-    els.feedbackRow = add(root, 'div', {
-      display: feedbackControlShown ? 'flex' : 'none', alignItems: 'center', margin: '6px 0 0', pointerEvents: 'auto',
-    });
-    els.feedbackRow.setAttribute('data-chessmate-feedback-row', '');
-    els.feedbackBtn = add(els.feedbackRow, 'button', {
-      flex: '1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px',
-      boxSizing: 'border-box', cursor: 'pointer', userSelect: 'none', pointerEvents: 'auto',
-      padding: '4px 8px', fontSize: '11px', fontWeight: '600', lineHeight: '1.2', borderRadius: '4px',
-      background: 'rgba(255,255,255,0.06)', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.16)',
-    });
-    els.feedbackBtn.setAttribute('type', 'button');
-    els.feedbackBtn.setAttribute('role', 'switch');
-    els.feedbackBtn.setAttribute('tabindex', '0');
-    els.feedbackBtn.setAttribute('aria-checked', 'false');
-    els.feedbackBtn.setAttribute('data-chessmate-feedback-toggle', '');
-    els.feedbackBtn.setAttribute('title', t('controls.selfPlayTitle', {}, activeLang));
-    els.feedbackBtnLabel = add(els.feedbackBtn, 'span', { whiteSpace: 'nowrap' });
-    els.feedbackBtnLabel.textContent = t('controls.selfPlayLabel', {}, activeLang);
-    els.feedbackBtnState = add(els.feedbackBtn, 'span', {
-      fontSize: '10px', fontWeight: '700', opacity: '0.85', whiteSpace: 'nowrap',
-    });
-    els.feedbackBtnState.textContent = t('controls.selfPlayOff', {}, activeLang);
-    const toggleFeedback = (e) => {
-      e?.preventDefault?.();
-      e?.stopPropagation?.();
-      const cur = activeFeedbackMode;
-      if (typeof onFeedbackModeChange === 'function') onFeedbackModeChange(!cur);
-    };
-    els.feedbackBtn.addEventListener('click', toggleFeedback);
-    els.feedbackBtn.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') toggleFeedback(e); });
-
     // fair-play warning (live games vs a person): always visible, not part of the collapsible body, no dismiss control
     els.warn = add(root, 'div', { display: 'none', margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35',
-      color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none' });
+      color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none', order: '0' });
     els.warn.setAttribute('role', 'alert');
     els.warn.setAttribute('data-chessmate-warning', 'live-game');
+    applyCoachingMode(activeCoachingMode);
     applyWarning();
     applyMode(activeMode ?? getMode());
     applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyHintLevel(activeHintLevel ?? getHintLevel() ?? 'full');
-    applyFeedbackMode(activeFeedbackMode);
     applyBanner();
     applyThreat();
     applyMate();
@@ -525,7 +546,7 @@ export function createPanel({
 
   function applyWarning() {
     if (!els || !els.warn) return;
-    if (warningText) { setTextIfChanged(els.warn, `⛔ ${warningText}`); setStyleIfChanged(els.warn, 'display', 'block'); }
+    if (warningText && !isDisabledCoaching()) { setTextIfChanged(els.warn, `⛔ ${warningText}`); setStyleIfChanged(els.warn, 'display', 'block'); }
     else { setStyleIfChanged(els.warn, 'display', 'none'); setTextIfChanged(els.warn, ''); }
   }
 
@@ -562,25 +583,27 @@ export function createPanel({
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
-  function applyFeedbackMode(enabled) {
-    activeFeedbackMode = !!enabled;
-    if (!els || !els.feedbackBtn) return;
-    const on = activeFeedbackMode;
-    setAttrIfChanged(els.feedbackBtn, 'aria-checked', String(on));
-    setStyleIfChanged(els.feedbackBtn, 'background', on ? 'rgba(129,182,76,0.22)' : 'rgba(255,255,255,0.06)');
-    setStyleIfChanged(els.feedbackBtn, 'color', on ? '#dcfce7' : '#f4f4f4');
-    setStyleIfChanged(els.feedbackBtn, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
-    if (els.feedbackBtnState) {
-      setTextIfChanged(els.feedbackBtnState, on ? t('controls.selfPlayOn', {}, activeLang) : t('controls.selfPlayOff', {}, activeLang));
-    }
+  function applyCoachingMode(mode) {
+    activeCoachingMode = normalizeCoachingMode(mode);
+    if (root) setAttrIfChanged(root, 'data-chessmate-coaching-mode', activeCoachingMode);
+    if (!els || !els.coachingSelect) return;
+    if (els.coachingSelect.value !== activeCoachingMode) els.coachingSelect.value = activeCoachingMode;
   }
 
   function applyCollapsed() {
     if (!els) return;
-    const showControls = !activeFeedbackMode && (hasSuggestion || !collapsed);
+    const isFull = isFullCoaching();
+    const isDisabled = isDisabledCoaching();
+    const isPostGame = activeCoachingMode === 'post_game';
+    const isPoint = activeCoachingMode === 'point';
+    const showSug = isFull && hasSuggestion;
+    const showControls = isFull && (hasSuggestion || !collapsed);
     const showSecondary = showControls && !controlsFolded;
-    setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion || bodyHidden || activeFeedbackMode ? 'none' : 'block');
-    setStyleIfChanged(els.move, 'display', hasSuggestion && !activeFeedbackMode ? 'flex' : 'none');
+    if (els.coachingRow) {
+      setStyleIfChanged(els.coachingRow, 'display', coachingControlShown && (showSug || !collapsed) ? 'flex' : 'none');
+    }
+    setStyleIfChanged(els.body, 'display', collapsed || !showSug || bodyHidden ? 'none' : 'block');
+    setStyleIfChanged(els.move, 'display', showSug ? 'flex' : 'none');
     setStyleIfChanged(els.modeRow, 'display', modes.length && showControls ? 'flex' : 'none');
     setStyleIfChanged(els.modeLabel, 'display', modes.length && showControls ? 'block' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && showControls ? 'flex' : 'none');
@@ -594,29 +617,42 @@ export function createPanel({
     }
     setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showSecondary ? 'flex' : 'none');
     setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showSecondary ? 'flex' : 'none');
-    if (els.feedbackRow) setStyleIfChanged(els.feedbackRow, 'display', feedbackControlShown && !collapsed && (activeFeedbackMode || !controlsFolded) ? 'flex' : 'none');
-    if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && !activeFeedbackMode && mateSeq ? 'flex' : 'none');
-    if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && !activeFeedbackMode && plannedList.length > 0 ? 'flex' : 'none');
-    if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && recapSpec ? 'flex' : 'none');
-    if (hasSuggestion && !activeFeedbackMode) {
+    if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isFull && mateSeq ? 'flex' : 'none');
+    if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isFull && plannedList.length > 0 ? 'flex' : 'none');
+    if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && !isDisabled && recapSpec ? 'flex' : 'none');
+    if (showSug) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
       setStyleIfChanged(root, 'padding', '10px 12px');
       setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'suggestion');
     } else {
       let statusTxt = barStatus;
-      if (collapsed) {
-        if (activeFeedbackMode) {
-          const spTag = t('panel.selfPlayTag', {}, activeLang);
-          statusTxt = barStatus && /self-play|혼자 두기/i.test(barStatus) ? barStatus : [barStatus, spTag].filter(Boolean).join(' · ');
-        } else {
-          const modeLbl = modes.length ? modeLabelById(activeMode ?? getMode()) : '';
-          const curOp = activeOpening ?? getOpening();
-          const opLbl = openings.length && curOp && curOp !== 'any' ? openingLabelById(curOp) : '';
-          const curHint = activeHintLevel ?? getHintLevel();
-          const hintLbl = hintLevels.length && curHint && curHint !== 'full' ? hintLabelById(curHint) : '';
-          statusTxt = [barStatus, modeLbl, opLbl, hintLbl].filter(Boolean).join(' · ');
+      if (isDisabled) {
+        statusTxt = t('panel.disabled', {}, activeLang);
+      } else if (isPostGame) {
+        if (barStatus === 'Post-game · Recording' || barStatus === '경기 후 피드백 · 기록 중') {
+          statusTxt = t('panel.postGameRecording', {}, activeLang);
+        } else if (barStatus === 'Post-game · Ready' || barStatus === '경기 후 피드백 · 준비됨') {
+          statusTxt = t('panel.postGameReady', {}, activeLang);
+        } else if (collapsed) {
+          const pgTag = t('panel.postGameTag', {}, activeLang);
+          statusTxt = barStatus && /post-game|경기 후|self-play|혼자 두기/i.test(barStatus)
+            ? barStatus
+            : [barStatus, pgTag].filter(Boolean).join(' · ');
+        } else if (!barStatus || barStatus === 'Ready' || barStatus === '준비됨') {
+          statusTxt = t('panel.postGameReady', {}, activeLang);
         }
+      } else if (isPoint) {
+        if (!barStatus || barStatus === 'Ready' || barStatus === '준비됨' || barStatus === 'Point coaching' || barStatus === '포인트 코칭') {
+          statusTxt = t('panel.pointCoaching', {}, activeLang);
+        }
+      } else if (collapsed) {
+        const modeLbl = modes.length ? modeLabelById(activeMode ?? getMode()) : '';
+        const curOp = activeOpening ?? getOpening();
+        const opLbl = openings.length && curOp && curOp !== 'any' ? openingLabelById(curOp) : '';
+        const curHint = activeHintLevel ?? getHintLevel();
+        const hintLbl = hintLevels.length && curHint && curHint !== 'full' ? hintLabelById(curHint) : '';
+        statusTxt = [barStatus, modeLbl, opLbl, hintLbl].filter(Boolean).join(' · ');
       }
       if (statusTxt) {
         setTextIfChanged(els.status, statusTxt);
@@ -657,7 +693,9 @@ export function createPanel({
     const flex = useFlex();
     setStyleIfChanged(root, 'flexDirection', flex ? 'column' : '');
     if (root.style.display !== 'none') setStyleIfChanged(root, 'display', flex ? 'flex' : 'block');
-    setStyleIfChanged(els.head, 'order', flex ? '-1' : '');
+    setStyleIfChanged(els.head, 'order', flex ? '-2' : '');
+    if (els.coachingRow) setStyleIfChanged(els.coachingRow, 'order', flex ? '-1' : '');
+    if (els.warn) setStyleIfChanged(els.warn, 'order', flex ? '0' : '');
     if (els.recap) setStyleIfChanged(els.recap, 'order', flex ? '1' : '');
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
@@ -666,12 +704,11 @@ export function createPanel({
     setStyleIfChanged(els.modeRow, 'order', flex ? '5' : '');
     setStyleIfChanged(els.openingRow, 'order', flex ? '6' : '');
     setStyleIfChanged(els.hintRow, 'order', flex ? '7' : '');
-    if (els.feedbackRow) setStyleIfChanged(els.feedbackRow, 'order', flex ? '8' : '');
   }
   function applyBanner() {
     if (!els) return;
     const variant = bannerSpec?.variant;
-    const b = variant && Object.hasOwn(BANNERS, variant) ? BANNERS[variant] : null;
+    const b = !isDisabledCoaching() && variant && Object.hasOwn(BANNERS, variant) ? BANNERS[variant] : null;
     if (!els.banner) {
       if (!b) { applyLayout(); return; }
       els.banner = doc.createElement('div');
@@ -727,12 +764,12 @@ export function createPanel({
           text: String(spec.text),
         }
       : null;
-    if (bannerSpec && !root) build();
+    if (bannerSpec && !isDisabledCoaching() && !root) build();
     if (!root) return;
-    if (bannerSpec) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
+    if (bannerSpec && !isDisabledCoaching()) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
     applyBanner();
     applyCollapsed();
-    if (!bannerSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!bannerSpec || isDisabledCoaching()) && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
     else if (!bannerSpec) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -742,11 +779,11 @@ export function createPanel({
     const t = text ? String(text) : null;
     if (t === warningText) return;
     warningText = t;
-    if (warningText && !root) build();
+    if (warningText && !isDisabledCoaching() && !root) build();
     if (!root) return;
     applyWarning();
-    if (warningText) { place(); setStyleIfChanged(root, 'display', 'flex'); }
-    else if (!useFlex() && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    if (warningText && !isDisabledCoaching()) { place(); setStyleIfChanged(root, 'display', 'flex'); }
+    else if (!useFlex() && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
     applyLayout();
     if (root.style.display !== 'none') place();
   }
@@ -768,7 +805,7 @@ export function createPanel({
 
   function applyThreat() {
     if (!els) return;
-    const has = threatList.length > 0;
+    const has = isFullCoaching() && threatList.length > 0;
     if (!els.threat) {
       if (!has) { applyLayout(); return; }
       els.threat = doc.createElement('div');
@@ -812,21 +849,23 @@ export function createPanel({
     const next = normalizeThreatsInput(threats);
     const nextSig = next.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
     const curSig = threatList.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
-    if (nextSig === curSig && (!next.length ? (!root || root.style.display === (hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay())) : (root && root.style.display !== 'none'))) return;
+    const showSug = isFullCoaching() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && ((!next.length || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     threatList = next;
-    if (threatList.length && !root) build();
+    if (threatList.length && isFullCoaching() && !root) build();
     if (!root) return;
-    if (threatList.length) show();
+    if (threatList.length && isFullCoaching()) show();
     applyThreat();
     applyCollapsed();
-    if (!threatList.length && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
-    else if (!threatList.length) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if ((!threatList.length || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!threatList.length || !isFullCoaching()) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
   function applyPlanned() {
     if (!els) return;
-    const has = plannedList.length > 0;
+    const has = isFullCoaching() && plannedList.length > 0;
     if (!els.planned) {
       if (!has) { applyLayout(); return; }
       els.planned = doc.createElement('div');
@@ -870,15 +909,16 @@ export function createPanel({
     const next = normalizeThreatsInput(threats);
     const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
     const curSig = plannedList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
-    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && (!next.length ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    const showSug = isFullCoaching() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && ((!next.length || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     plannedList = next;
-    if (plannedList.length && !root) build();
+    if (plannedList.length && isFullCoaching() && !root) build();
     if (!root) return;
-    if (plannedList.length) show();
+    if (plannedList.length && isFullCoaching()) show();
     applyPlanned();
     applyCollapsed();
-    if (!plannedList.length && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!plannedList.length || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -922,7 +962,7 @@ export function createPanel({
 
   function applyMate() {
     if (!els) return;
-    const has = !!mateSeq;
+    const has = isFullCoaching() && !!mateSeq;
     if (!els.mate) {
       if (!has) { applyLayout(); return; }
       els.mate = doc.createElement('div');
@@ -970,15 +1010,16 @@ export function createPanel({
     const next = normalizeMateSequence(seq, opts);
     const nextSig = mateSeqSig(next);
     const curSig = mateSeqSig(mateSeq);
-    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && (!next ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    const showSug = isFullCoaching() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && ((!next || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     mateSeq = next;
-    if (mateSeq && !root) build();
+    if (mateSeq && isFullCoaching() && !root) build();
     if (!root) return;
-    if (mateSeq) show();
+    if (mateSeq && isFullCoaching()) show();
     applyMate();
     applyCollapsed();
-    if (!mateSeq && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!mateSeq || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -1047,7 +1088,7 @@ export function createPanel({
 
   function applyRecap() {
     if (!els) return;
-    const has = !!recapSpec;
+    const has = !isDisabledCoaching() && !!recapSpec;
     if (!els.recap) {
       if (!has) { applyLayout(); return; }
       els.recap = doc.createElement('div');
@@ -1229,15 +1270,16 @@ export function createPanel({
     const next = normalizeRecap(recap);
     const nextSig = recapSig(next);
     const curSig = recapSig(recapSpec);
-    const expectedDisp = hasSuggestion ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && (!next ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    const showSug = isFullCoaching() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (nextSig === curSig && ((!next || isDisabledCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     recapSpec = next;
-    if (recapSpec && !root) build();
+    if (recapSpec && !isDisabledCoaching() && !root) build();
     if (!root) return;
-    if (recapSpec) show();
+    if (recapSpec && !isDisabledCoaching()) show();
     applyRecap();
     applyCollapsed();
-    if (!recapSpec && !hasSuggestion) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!recapSpec || isDisabledCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -1262,15 +1304,29 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
-  function setFeedbackMode(enabled) {
-    const next = !!enabled;
-    const prevShown = feedbackControlShown;
-    feedbackControlShown = feedbackControlShown || next;
-    if (next === activeFeedbackMode && prevShown === feedbackControlShown && root) return;
-    applyFeedbackMode(next);
-    if (!root) return;
+  function setCoachingMode(mode) {
+    const next = normalizeCoachingMode(mode);
+    const prevShown = coachingControlShown;
+    if (next !== DEFAULT_COACHING_MODE) coachingControlShown = true;
+    if (next === activeCoachingMode && prevShown === coachingControlShown && root) return next;
+    applyCoachingMode(next);
+    if (!root) return next;
+    applyWarning();
+    applyBanner();
+    applyThreat();
+    applyMate();
+    applyPlanned();
+    applyRecap();
+    applyLayout();
     applyCollapsed();
+    const showSug = isFullCoaching() && hasSuggestion;
+    setStyleIfChanged(root, 'display', showSug || useFlex() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
     if (root.style.display !== 'none') place();
+    return next;
+  }
+
+  function setFeedbackMode(enabled) {
+    return setCoachingMode(enabled ? 'post_game' : 'full');
   }
 
   function applyLang() {
@@ -1292,6 +1348,20 @@ export function createPanel({
       }
     }
     setTextIfChanged(els.whyLabel, t('panel.why', {}, l));
+
+    if (els.coachingRow && els.coachingSelect) {
+      if (els.coachingLabel) setTextIfChanged(els.coachingLabel, t('panel.coachingLabel', {}, l));
+      setAttrIfChanged(els.coachingSelect, 'aria-label', t('controls.coachingAria', {}, l));
+      const dynCoaching = typeof getCoachingModes === 'function' ? getCoachingModes(l) : null;
+      for (const item of coachingOpts) {
+        const cm = item.orig;
+        const d = dynCoaching?.find((x) => x.id === cm.id);
+        const lbl = d?.label ?? t(`coaching.${cm.id}.label`, {}, l);
+        const ttl = d?.title ?? t(`coaching.${cm.id}.title`, {}, l);
+        setTextIfChanged(item.opt, lbl && lbl !== `coaching.${cm.id}.label` ? lbl : cm.label);
+        if (ttl && ttl !== `coaching.${cm.id}.title`) setAttrIfChanged(item.opt, 'title', ttl);
+      }
+    }
 
     if (els.modeLabel) setTextIfChanged(els.modeLabel, t('panel.modeLabel', {}, l));
     if (els.modes && els.modeBtns) {
@@ -1342,13 +1412,7 @@ export function createPanel({
       }
     }
 
-    if (els.feedbackBtn) {
-      setAttrIfChanged(els.feedbackBtn, 'title', t('controls.selfPlayTitle', {}, l));
-      if (els.feedbackBtnLabel) setTextIfChanged(els.feedbackBtnLabel, t('controls.selfPlayLabel', {}, l));
-      applyFeedbackMode(activeFeedbackMode);
-    }
-
-    if (hasSuggestion && !bodyHidden) {
+    if (hasSuggestion && isFullCoaching() && !bodyHidden) {
       if (isThinking) setTextIfChanged(els.text, t('panel.thinking', {}, l));
       else if (lastSource !== null) setHint(lastSource, lastReason);
     }
@@ -1382,7 +1446,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || hasSuggestion || sticky() || plannedList.length || mateSeq) {
+    if (barVisible || (isFullCoaching() && hasSuggestion) || sticky() || (isFullCoaching() && (plannedList.length || mateSeq))) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -1396,35 +1460,41 @@ export function createPanel({
     const b = getBoard();
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
-    const showSecondary = !controlsFolded;
+    const isFull = isFullCoaching();
+    const isDisabled = isDisabledCoaching();
+    const coachingH = coachingControlShown ? COACHING_ROW_HEIGHT : 0;
+    const showSecondary = isFull && !controlsFolded;
     const baseBarHeight = collapsed
       ? 42
-      : activeFeedbackMode
-        ? (42 + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0))
+      : !isFull
+        ? (42 + coachingH)
         : (BAR_BASE_HEIGHT
+            + coachingH
             + (modes.length ? MODE_LABEL_HEIGHT : 0)
             + (showSecondary && openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0)
-            + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
-            + (showSecondary && feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0));
+            + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0));
     const sugHeight = EST_HEIGHT
+      + coachingH
       + (modes.length ? MODE_LABEL_HEIGHT : 0)
       + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
-      + (showSecondary && feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0)
       - (openings.length && (!openingVisible || controlsFolded) ? OPENING_ROW_HEIGHT : 0);
-    const recapHeight = recapSpec && !collapsed
+    const recapHeight = !isDisabled && recapSpec && !collapsed
       ? (recapSpec.loading
           ? RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT
           : RECAP_BASE_HEIGHT + Math.max(1, recapSpec.moments.length) * RECAP_ROW_HEIGHT + (recapSpec.takeaway ? 34 : 0))
       : 0;
-    const stickyExtra = (warningText ? WARN_EST_HEIGHT : 0)
-      + (bannerSpec ? BANNER_EST_HEIGHT : 0)
-      + (threatList.length ? THREAT_EST_HEIGHT : 0)
-      + (mateSeq && !collapsed && !activeFeedbackMode ? MATE_EST_HEIGHT : 0)
-      + (plannedList.length && !collapsed && !activeFeedbackMode ? PLANNED_EST_HEIGHT : 0)
-      + recapHeight;
-    const estHeight = (hasSuggestion && !activeFeedbackMode ? sugHeight : baseBarHeight) + stickyExtra;
-    const avoidRects = !hasSuggestion || activeFeedbackMode ? findAvoidRects(doc) : [];
-    const p = avoidRects.length || !hasSuggestion || activeFeedbackMode
+    const stickyExtra = isDisabled
+      ? 0
+      : ((warningText ? WARN_EST_HEIGHT : 0)
+        + (bannerSpec ? BANNER_EST_HEIGHT : 0)
+        + (isFull && threatList.length ? THREAT_EST_HEIGHT : 0)
+        + (isFull && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
+        + (isFull && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
+        + recapHeight);
+    const showSuggestion = isFull && hasSuggestion;
+    const estHeight = (showSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
+    const avoidRects = !showSuggestion ? findAvoidRects(doc) : [];
+    const p = avoidRects.length || !showSuggestion
       ? choosePanelPosition({ boardRect: rect, vw, vh, width: PANEL_WIDTH, estHeight, anchorTop: findMoveListBottom(doc), avoidRects })
       : panelPosition(rect, vw, vh, PANEL_WIDTH, findMoveListBottom(doc), estHeight);
     setStyleIfChanged(root, 'left', `${p.left}px`);
@@ -1455,7 +1525,9 @@ export function createPanel({
       lastSource = null;
       lastReason = null;
       mateSeq = null;
-      show();
+      if (isFullCoaching()) show();
+      else if (!root && barVisible) build();
+      if (!root) return;
       applyMate();
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san));
@@ -1471,7 +1543,9 @@ export function createPanel({
       hasSuggestion = true;
       bodyHidden = !!hideBody;
       isThinking = false;
-      show();
+      if (isFullCoaching()) show();
+      else if (!root && barVisible) build();
+      if (!root) return;
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san, customHeading));
       setStyleIfChanged(els.moveText, 'fontSize', customHeading ? '17px' : '22px');
@@ -1489,6 +1563,8 @@ export function createPanel({
         setHint(source, reason);
       }
     },
+    setCoachingMode,
+    getCoachingMode: () => activeCoachingMode,
     setMode(id) { applyMode(id); },
     setOpening(id) { applyOpening(id); },
     setOpeningVisible,
@@ -1498,7 +1574,7 @@ export function createPanel({
     setHintLevel(id) { applyHintLevel(id); },
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setFeedbackMode,
-    getFeedbackMode: () => activeFeedbackMode,
+    getFeedbackMode: () => activeCoachingMode === 'post_game',
     setLang,
     getLang: () => activeLang,
     setBarVisible,

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
-  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, FEEDBACK_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
+  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, COACHING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
 } from '../src/panel.js';
 import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
@@ -145,9 +145,9 @@ test('panel: SAN heading, Why label, collapse toggle, error reason line', async 
   const toggle = root.children[0].children[1];
   toggle.listeners.click({});
   assert.equal(panel.isCollapsed(), true);
-  assert.equal(root.children[2].style.display, 'none');
+  assert.equal(root.children[3].style.display, 'none');
   toggle.listeners.click({});
-  assert.equal(root.children[2].style.display, 'block');
+  assert.equal(root.children[3].style.display, 'block');
 });
 
 test('requestRationale passes through bounded reason', async () => {
@@ -561,7 +561,7 @@ test('panel: MATE IN X badge + SAN preview line renders cleanly, survives result
 
 test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT placement, hideBody/heading, and mate badge without SAN line', async () => {
   const { BAR_HEIGHT } = await import('../src/panel.js');
-  assert.equal(BAR_HEIGHT, 176);
+  assert.equal(BAR_HEIGHT, 208);
 
   const dom = createDom();
   dom.doc.defaultView.innerWidth = 500;
@@ -580,6 +580,7 @@ test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT pl
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes: [{ id: 'orthodox', label: 'Orthodox' }],
     getMode: () => 'orthodox',
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
@@ -609,7 +610,7 @@ test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT pl
   assert.equal(panel.getHintLevel(), 'principle');
   assert.deepEqual(pills.map((p) => p.getAttribute('aria-checked')), ['false', 'true', 'false']);
 
-  // Sticky BAR_HEIGHT (176) + warning (56) + banner (48) = 280 accounted for in place()
+  // Sticky BAR_HEIGHT (208) + warning (56) + banner (48) = 312 accounted for in place()
   panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
   panel.setBanner({ kind: 'user', text: 'Blunder' });
   const barTop = parseFloat(root.style.top);
@@ -775,6 +776,7 @@ test('panel: setRecap/getRecap renders POST-GAME RECAP card, handles dismiss (po
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes: [{ id: 'orthodox', label: 'Orthodox' }],
     getMode: () => 'orthodox',
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
@@ -867,9 +869,9 @@ test('panel: setRecap/getRecap renders POST-GAME RECAP card, handles dismiss (po
   assert.ok(recapEl.textContent.includes('Clean game'));
 });
 
-test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-labelledby, live setLang, feedbackMode hide, MO idempotency, and place() height (issue #55)', () => {
+test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-labelledby, live setLang, coachingMode hide, MO idempotency, and place() height (issue #55)', () => {
   assert.equal(MODE_LABEL_HEIGHT, 18);
-  assert.equal(BAR_HEIGHT, 96 + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + 30);
+  assert.equal(BAR_HEIGHT, 96 + COACHING_ROW_HEIGHT + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT);
 
   const dom = createDom();
   dom.doc.defaultView.innerWidth = 500;
@@ -889,14 +891,20 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: [
+      { id: 'full', label: 'Full overlay' },
+      { id: 'point', label: 'Point coaching' },
+      { id: 'post_game', label: 'Post-game feedback' },
+      { id: 'disabled', label: 'Disabled' },
+    ],
+    getCoachingMode: () => (fb ? 'post_game' : 'full'),
+    onCoachingModeChange: (m) => { fb = m === 'post_game'; panel.setCoachingMode(m); },
     modes,
     getMode: () => 'orthodox',
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
     getOpening: () => 'any',
     hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
     getHintLevel: () => 'full',
-    getFeedbackMode: () => fb,
-    onFeedbackModeChange: (v) => { fb = v; panel.setFeedbackMode(v); },
   });
 
   panel.setBarVisible(true, 'Ready');
@@ -933,12 +941,12 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
   panel.setLang('en');
   assert.equal(modeLabel.textContent, 'Play mode');
 
-  // Hides cleanly when feedbackMode === true alongside the mode pills, and restores on false
-  panel.setFeedbackMode(true);
+  // Hides cleanly when coachingMode !== 'full' alongside the mode pills, and restores on 'full'
+  panel.setCoachingMode('post_game');
   assert.equal(modeRow.style.display, 'none');
   assert.equal(modeLabel.style.display, 'none');
   assert.equal(group.style.display, 'none');
-  panel.setFeedbackMode(false);
+  panel.setCoachingMode('full');
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(modeLabel.style.display, 'block');
   assert.equal(group.style.display, 'flex');
@@ -953,21 +961,21 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
 
   panel.result('e2e4', { san: 'e4', text: 'Push central pawn.', source: 'engine' });
   panel.setCollapsed(true);
-  assert.equal(root.children[2].style.display, 'none');
+  assert.equal(root.querySelector('[data-chessmate-body]').style.display, 'none');
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(modeLabel.style.display, 'block');
   panel.setCollapsed(false);
   panel.clear();
 
-  // MO idempotency: repeated setLang / setBarVisible / setFeedbackMode queue 0 DOM mutations
+  // MO idempotency: repeated setLang / setBarVisible / setCoachingMode queue 0 DOM mutations
   const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
   dom.observers.add(spy);
   for (let i = 0; i < 40; i++) {
     panel.setLang('en');
     panel.setBarVisible(true, 'Ready');
-    panel.setFeedbackMode(false);
+    panel.setCoachingMode('full');
   }
-  assert.equal(spy.queue.length, 0, 'repeated en / bar / feedbackMode calls queue 0 DOM mutations');
+  assert.equal(spy.queue.length, 0, 'repeated en / bar / coachingMode calls queue 0 DOM mutations');
   panel.setLang('ko');
   spy.queue.length = 0;
   for (let i = 0; i < 40; i++) panel.setLang('ko');
@@ -984,13 +992,12 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
   const pNoModes = createPanel({
     doc: domNoModes.doc,
     getBoard: () => boardNoModes,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes: [],
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
     getOpening: () => 'any',
     hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
     getHintLevel: () => 'full',
-    getFeedbackMode: () => false,
-    onFeedbackModeChange: () => {},
   });
   pNoModes.setBarVisible(true, 'Ready');
   const rootNoModes = findPanel(domNoModes.doc);
@@ -1009,17 +1016,18 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
     'suggestion mode place() adds MODE_LABEL_HEIGHT when modes present',
   );
 
-  // Narrow-viewport obstacle avoidance regression: 18px extra height prevents placing below board where 176px bar would clip vh=700
+  // Narrow-viewport obstacle avoidance regression: height prevents placing below board where BAR_HEIGHT would clip vh=700
   const domTight = createDom();
   domTight.doc.defaultView.innerWidth = 500;
   domTight.doc.defaultView.innerHeight = 700;
   const boardTight = domTight.makeBoard();
-  const tightBoardRect = { left: 20, right: 460, top: 200, bottom: 520, width: 440, height: 320 };
+  const tightBoardRect = { left: 20, right: 460, top: 230, bottom: 520, width: 440, height: 290 };
   domTight.rect = () => tightBoardRect;
   domTight.body.appendChild(boardTight);
   const pTight = createPanel({
     doc: domTight.doc,
     getBoard: () => boardTight,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes,
     getMode: () => 'orthodox',
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
@@ -1040,9 +1048,9 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
   assert.equal(findPanel(domKo.doc).querySelector('[data-chessmate-mode-label]').textContent, '플레이 모드');
 });
 
-test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), setControlsFolded/isControlsFolded, place() height without double-subtraction, feedbackMode, EN/KO tooltips, and MO idempotency (issue #56)', () => {
+test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), setControlsFolded/isControlsFolded, place() height without double-subtraction, coachingMode, EN/KO tooltips, and MO idempotency (issue #56)', () => {
   assert.equal(HINT_ROW_HEIGHT, 30);
-  assert.equal(FEEDBACK_ROW_HEIGHT, 28);
+  assert.equal(COACHING_ROW_HEIGHT, 32);
 
   const dom = createDom();
   dom.doc.defaultView.innerWidth = 500;
@@ -1063,6 +1071,14 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   const panel = createPanel({
     doc: dom.doc,
     getBoard: () => board,
+    coachingModes: [
+      { id: 'full', label: 'Full overlay' },
+      { id: 'point', label: 'Point coaching' },
+      { id: 'post_game', label: 'Post-game feedback' },
+      { id: 'disabled', label: 'Disabled' },
+    ],
+    getCoachingMode: () => (fb ? 'post_game' : 'full'),
+    onCoachingModeChange: (m) => { fb = m === 'post_game'; panel.setCoachingMode(m); },
     modes,
     getMode: () => 'orthodox',
     openings: [
@@ -1076,8 +1092,6 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
       { id: 'full', label: 'Arrow' },
     ],
     getHintLevel: () => 'full',
-    getFeedbackMode: () => fb,
-    onFeedbackModeChange: (v) => { fb = v; panel.setFeedbackMode(v); },
     onControlsFoldChange: (folded) => { foldEvents.push(folded); },
   });
 
@@ -1086,13 +1100,13 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
 
   panel.setBarVisible(true, 'Ready');
   const root = findPanel(dom.doc);
+  const coachingRow = root.querySelector('[data-chessmate-coaching-row]');
   const modeRow = root.querySelector('[data-chessmate-mode-row]');
   const modeLabel = root.querySelector('[data-chessmate-mode-label]');
   const vibesGroup = root.querySelector('[role="radiogroup"]');
   const foldBtn = root.querySelector('[data-chessmate-controls-toggle]');
   const openingRow = root.querySelector('[data-chessmate-opening-row]');
   const hintRow = root.querySelector('[data-chessmate-hint-row]');
-  const feedbackRow = root.querySelector('[data-chessmate-feedback-row]');
 
   assert.ok(foldBtn, 'controls fold toggle button exists');
   assert.equal(foldBtn.parentNode, modeRow, 'sits inside modeRow header alongside Play mode');
@@ -1104,13 +1118,13 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   assert.equal(foldBtn.getAttribute('aria-expanded'), 'true');
   assert.equal(foldBtn.getAttribute('aria-label'), 'Hide extra controls');
   assert.equal(foldBtn.getAttribute('title'), 'Hide extra controls');
+  assert.equal(coachingRow.style.display, 'flex');
   assert.equal(openingRow.style.display, 'flex');
   assert.equal(hintRow.style.display, 'flex');
-  assert.equal(feedbackRow.style.display, 'flex');
 
-  const barTopUnfolded = parseFloat(root.style.top); // 460 - (176 + 28) - 16 = 240
+  const barTopUnfolded = parseFloat(root.style.top); // 460 - 208 - 16 = 236
 
-  // Clicking controlsToggle folds secondary selectors while keeping Play mode visible
+  // Clicking controlsToggle folds secondary selectors while keeping Coaching and Play mode visible
   foldBtn.click();
   assert.deepEqual(foldEvents, [true]);
   assert.equal(panel.isControlsFolded(), true);
@@ -1118,19 +1132,19 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   assert.equal(foldBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(foldBtn.getAttribute('aria-label'), 'Show extra controls');
   assert.equal(foldBtn.getAttribute('title'), 'Show extra controls');
+  assert.equal(coachingRow.style.display, 'flex');
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(modeLabel.style.display, 'block');
   assert.equal(vibesGroup.style.display, 'flex');
   assert.equal(openingRow.style.display, 'none');
   assert.equal(hintRow.style.display, 'none');
-  assert.equal(feedbackRow.style.display, 'none');
 
-  // Bar mode place() height decreases by OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT (90px)
+  // Bar mode place() height decreases by OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT (62px)
   const barTopFolded = parseFloat(root.style.top);
   assert.equal(
     barTopFolded - barTopUnfolded,
-    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
-    'bar mode place() subtracts Opening + Hint + Feedback heights when folded',
+    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT,
+    'bar mode place() subtracts Opening + Hint heights when folded',
   );
 
   // Clicking again unfolds secondary selectors and fires callback
@@ -1141,7 +1155,6 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   assert.equal(foldBtn.getAttribute('aria-expanded'), 'true');
   assert.equal(openingRow.style.display, 'flex');
   assert.equal(hintRow.style.display, 'flex');
-  assert.equal(feedbackRow.style.display, 'flex');
   assert.equal(parseFloat(root.style.top), barTopUnfolded);
 
   // No double-subtraction of OPENING_ROW_HEIGHT when openingVisible is already false
@@ -1151,7 +1164,7 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   panel.setControlsFolded(true);
   assert.equal(
     parseFloat(root.style.top) - barTopOpeningHidden,
-    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    HINT_ROW_HEIGHT,
     'bar mode place() does NOT double-subtract OPENING_ROW_HEIGHT when openingVisible === false',
   );
   assert.equal(parseFloat(root.style.top), barTopFolded);
@@ -1165,8 +1178,8 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   const sugTopFolded = parseFloat(root.style.top);
   assert.equal(
     sugTopFolded - sugTopUnfolded,
-    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
-    'suggestion mode place() adjusts by Opening + Hint + Feedback heights when folded',
+    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT,
+    'suggestion mode place() adjusts by Opening + Hint heights when folded',
   );
   panel.setOpeningVisible(false);
   assert.equal(parseFloat(root.style.top), sugTopFolded, 'toggling openingVisible while folded causes no double-subtraction');
@@ -1176,39 +1189,42 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   panel.setControlsFolded(true);
   assert.equal(
     parseFloat(root.style.top) - sugTopOpeningHiddenOnly,
-    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
-    'suggestion mode place() subtracts only Hint + Feedback when openingVisible was already false',
+    HINT_ROW_HEIGHT,
+    'suggestion mode place() subtracts only Hint when openingVisible was already false',
   );
 
   // Top-level collapse / expand preserves controlsFolded === true
   panel.clear();
   panel.setCollapsed(true);
+  assert.equal(coachingRow.style.display, 'none');
   assert.equal(modeRow.style.display, 'none');
   assert.equal(openingRow.style.display, 'none');
   assert.equal(hintRow.style.display, 'none');
-  assert.equal(feedbackRow.style.display, 'none');
   panel.setCollapsed(false);
   assert.equal(panel.isControlsFolded(), true);
+  assert.equal(coachingRow.style.display, 'flex');
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(openingRow.style.display, 'none');
   assert.equal(hintRow.style.display, 'none');
-  assert.equal(feedbackRow.style.display, 'none');
 
-  // feedbackMode === true always keeps [data-chessmate-feedback-row] visible regardless of controlsFolded
-  panel.setFeedbackMode(true);
-  assert.equal(modeRow.style.display, 'none');
-  assert.equal(foldBtn.style.display, 'none');
-  assert.equal(openingRow.style.display, 'none');
-  assert.equal(hintRow.style.display, 'none');
-  assert.equal(feedbackRow.style.display, 'flex', 'feedbackRow stays visible during self-play even when controlsFolded === true');
+  // Non-full coaching modes always keep [data-chessmate-coaching-row] visible and hide Play mode/fold/secondary rows
+  for (const cm of ['point', 'post_game', 'disabled']) {
+    panel.setCoachingMode(cm);
+    assert.equal(modeRow.style.display, 'none');
+    assert.equal(foldBtn.style.display, 'none');
+    assert.equal(openingRow.style.display, 'none');
+    assert.equal(hintRow.style.display, 'none');
+    assert.equal(coachingRow.style.display, 'flex', `coachingRow stays visible in ${cm} mode even when controlsFolded === true`);
+  }
   panel.setControlsFolded(false);
-  assert.equal(feedbackRow.style.display, 'flex');
+  assert.equal(coachingRow.style.display, 'flex');
   panel.setControlsFolded(true);
-  assert.equal(feedbackRow.style.display, 'flex');
-  panel.setFeedbackMode(false);
+  assert.equal(coachingRow.style.display, 'flex');
+  panel.setCoachingMode('full');
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(foldBtn.style.display, 'block');
-  assert.equal(feedbackRow.style.display, 'none', 'feedbackRow re-hides if controlsFolded is still true after exiting feedbackMode');
+  assert.equal(openingRow.style.display, 'none', 'Opening stays folded if controlsFolded is still true');
+  assert.equal(hintRow.style.display, 'none', 'Hint stays folded if controlsFolded is still true');
 
   // Live EN / KO tooltip & aria-label updates on setLang
   panel.setLang('ko');
@@ -1231,26 +1247,26 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   for (let i = 0; i < 50; i++) panel.setControlsFolded(true);
   assert.equal(spy.queue.length, 0, 'repeated setControlsFolded(true) queues 0 DOM mutations');
 
-  // Calling setControlsFolded(true) before build() starts folded once built
+  // Calling setControlsFolded(true) before build() starts folded once built, keeping Coaching row visible
   const domPre = createDom();
   const bPre = domPre.makeBoard();
   domPre.body.appendChild(bPre);
   const pPre = createPanel({
     doc: domPre.doc,
     getBoard: () => bPre,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes,
     openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
     hintLevels: [{ id: 'full', label: 'Arrow' }],
-    feedbackToggle: true,
   });
   pPre.setControlsFolded(true);
   pPre.setBarVisible(true, 'Ready');
   const rootPre = findPanel(domPre.doc);
+  assert.equal(rootPre.querySelector('[data-chessmate-coaching-row]').style.display, 'flex');
   assert.equal(rootPre.querySelector('[data-chessmate-controls-toggle]').textContent, '+');
   assert.equal(rootPre.querySelector('[data-chessmate-controls-toggle]').getAttribute('aria-expanded'), 'false');
   assert.equal(rootPre.querySelector('[data-chessmate-opening-row]').style.display, 'none');
   assert.equal(rootPre.querySelector('[data-chessmate-hint-row]').style.display, 'none');
-  assert.equal(rootPre.querySelector('[data-chessmate-feedback-row]').style.display, 'none');
 
   // Empty openings array: setControlsFolded(true) does not subtract OPENING_ROW_HEIGHT
   const domEmptyOp = createDom();
@@ -1262,17 +1278,17 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   const pEmptyOp = createPanel({
     doc: domEmptyOp.doc,
     getBoard: () => bEmptyOp,
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
     modes,
     openings: [],
     hintLevels: [{ id: 'full', label: 'Arrow' }],
-    feedbackToggle: true,
   });
   pEmptyOp.result('e2e4', { san: 'e4', text: 'Push.', source: 'engine' });
   const topEmptyBefore = parseFloat(findPanel(domEmptyOp.doc).style.top);
   pEmptyOp.setControlsFolded(true);
   assert.equal(
     parseFloat(findPanel(domEmptyOp.doc).style.top) - topEmptyBefore,
-    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    HINT_ROW_HEIGHT,
     'empty openings does not subtract OPENING_ROW_HEIGHT when folded',
   );
 });
