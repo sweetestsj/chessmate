@@ -38,32 +38,55 @@ const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/
 // Load failures are retried at most 3 times with exponential cooldown (never in a tight loop).
 let enginePromise = null;
 let loadedEngine = null;
+let engineToken = 0;
+let injectedEngine = false;
+let engineGuard = null;
 const engineFail = { n: 0, until: 0 };
 function getEngine() {
   if (enginePromise) return enginePromise;
   if (engineFail.n >= 3 || Date.now() < engineFail.until) return Promise.reject(new Error('engine unavailable'));
+  injectedEngine = false;
+  const myToken = ++engineToken;
   const p = import('./engine.js').then(async (m) => {
-    const eng = m.createEngine({ workerFactory: await m.prepareBlobWorkerFactory() });
+    const workerFactory = await m.prepareBlobWorkerFactory();
+    if (engineToken !== myToken || (engineGuard && !engineGuard())) {
+      if (enginePromise === p) { enginePromise = null; loadedEngine = null; }
+      throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+    }
+    const eng = m.createEngine({ workerFactory });
     if (enginePromise === p) loadedEngine = eng;
     return eng;
   });
   enginePromise = p;
-  p.catch(() => { if (enginePromise === p) { enginePromise = null; loadedEngine = null; } engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n; });
+  p.catch((e) => {
+    if (enginePromise === p) { enginePromise = null; loadedEngine = null; }
+    if (e && e.name === 'AbortError') return;
+    engineFail.n++; engineFail.until = Date.now() + 2000 * 2 ** engineFail.n;
+  });
   return p;
 }
 function stopLoadedEngine(isStillInactive = () => true) {
   if (!enginePromise) return;
   if (loadedEngine) { try { loadedEngine.stop(); } catch { /* ignore */ } return; }
-  Promise.resolve(enginePromise).then((eng) => {
+  const p = enginePromise;
+  if (!injectedEngine && isStillInactive()) {
+    engineToken++;
+    enginePromise = null;
+  }
+  Promise.resolve(p).then((eng) => {
     if (isStillInactive()) { try { eng?.stop?.(); } catch { /* ignore */ } }
   }).catch(() => {});
 }
 async function analyzeWithTimeout(fen, o) {
+  const { isCancelled, ...engineOpts } = o || {};
   const engine = await getEngine();
+  if (isCancelled?.() || (engineGuard && !engineGuard())) {
+    throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
+  }
   let timer;
   try {
     return await Promise.race([
-      engine.analyze(fen, o),
+      engine.analyze(fen, engineOpts),
       new Promise((_, rej) => { timer = setTimeout(() => rej(Object.assign(new Error('engine timeout'), { name: 'TimeoutError' })), ENGINE_TIMEOUT_MS); }),
     ]);
   } catch (e) {
@@ -90,10 +113,13 @@ const scheduler = createAnalysisScheduler({
  */
 /** Test hook: replace/reset the shared engine promise and its failure counters. */
 export function __resetEngine(p = null) {
+  engineToken++;
+  injectedEngine = !!p;
   enginePromise = p;
   loadedEngine = null;
   engineFail.n = 0;
   engineFail.until = 0;
+  engineGuard = null;
   if (p) Promise.resolve(p).then((eng) => { if (enginePromise === p) loadedEngine = eng; }).catch(() => {});
 }
 
@@ -391,6 +417,11 @@ export function start(doc = document, opts = {}) {
   let blunderOn = true;
   let blunderReady = typeof storage?.get !== 'function';
   let blunderTouched = false;
+  const canRunEngine = () => !disabled && coachingModeReady && (
+    (active && (coachingMode === 'full' || (coachingMode === 'point' && blunderReady && blunderOn)))
+    || (postGameActive && coachingMode === 'post_game')
+  );
+  engineGuard = canRunEngine;
   const isSoftVerdict = (v) => (v?.severity || v?.level || v?.classification?.level) === 'soft_blunder';
   const formatBlunderBanner = (v) => {
     if (!v) return null;
@@ -1034,10 +1065,11 @@ export function start(doc = document, opts = {}) {
         const recap = await analyzeCompletedGame(moves, orient, {
           lang: startLang,
           analyze: (fen, o) => {
-            if (disabled || coachingMode !== 'post_game' || !board || myPost !== postGameEpoch) {
+            const cancelled = () => disabled || coachingMode !== 'post_game' || !board || myPost !== postGameEpoch;
+            if (cancelled()) {
               return Promise.reject(Object.assign(new Error('cancelled'), { name: 'AbortError' }));
             }
-            return analyzeWithTimeout(fen, o);
+            return analyzeWithTimeout(fen, { ...o, isCancelled: cancelled });
           },
           onProgress: ({ completed, total }) => {
             if (disabled || coachingMode !== 'post_game' || !board || myPost !== postGameEpoch) return;

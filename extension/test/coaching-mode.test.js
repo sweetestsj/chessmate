@@ -405,6 +405,11 @@ test('panel: top-level Coaching Mode selector visibility per mode, disabled hide
 
   panel.setCoachingMode('post_game');
   assert.equal(statusEl.textContent, '경기 후 피드백 · 준비됨');
+  panel.setLang('en');
+  panel.setBarVisible(true, 'Post-game · Ready');
+  assert.equal(statusEl.textContent, 'Post-game · Ready');
+  panel.setLang('ko');
+  assert.equal(statusEl.textContent, '경기 후 피드백 · 준비됨');
 
   // MO idempotency: repeated setCoachingMode & setLang queue 0 DOM mutations
   const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
@@ -829,6 +834,144 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
       assert.equal(domL.doc.querySelector('[data-chessmate-status]')?.textContent, expectedStatus);
       wL.stop();
     }
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+// ---- 5. Regression: deferred getEngine()/prepareBlobWorkerFactory() fetch race when switching to 'disabled' ----
+test('regression: switching full -> disabled or post_game -> disabled while getEngine() fetch is pending spawns 0 Workers and 0 uci calls, and cleanly recovers on re-enable', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  let workersCreated = 0;
+  let uciCalls = 0;
+  let goCalls = 0;
+  let holdFetch = true;
+  const pendingFetches = [];
+  const store = {};
+  const storage = {
+    get: async (key) => (typeof key === 'string' && key in store ? { [key]: store[key] } : {}),
+    set: async (o) => Object.assign(store, o),
+  };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: { local: storage, onChanged: { addListener: () => {} } },
+  };
+
+  globalThis.chrome = api;
+  globalThis.fetch = () => {
+    const resp = { blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) };
+    if (!holdFetch) return Promise.resolve(resp);
+    return new Promise((resolve) => pendingFetches.push(() => resolve(resp)));
+  };
+  globalThis.Worker = class {
+    constructor() { workersCreated++; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') { uciCalls++; say('uciok'); }
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('go')) {
+        goCalls++;
+        say('info depth 10 multipv 1 score cp 25 pv g1f3 e7e5');
+        say('bestmove g1f3');
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+
+  try {
+    // Repro A: 'full' -> 'disabled' while getEngine() JS/WASM fetches are pending
+    content.__resetEngine();
+    workersCreated = 0; uciCalls = 0; goCalls = 0; holdFetch = true; pendingFetches.length = 0;
+    store[COACHING_MODE_KEY] = 'full';
+    store[SETTINGS_KEY] = { useAi: false };
+
+    const domA = createDom();
+    const clockA = createClock();
+    globalThis.MutationObserver = domA.MutationObserver;
+    const pageA = domA.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    domA.movePiece('e2', 'e4'); domA.movePiece('e7', 'e5');
+    domA.body.appendChild(el(domA, 'button', 'abort-button', 'Abort'));
+
+    const wA = content.start(domA.doc, {
+      setTimer: clockA.setTimer, clearTimer: clockA.clearTimer, now: clockA.now,
+      loc: { pathname: '/game/live/9002' }, chromeApi: api, storage,
+    });
+    await settle(clockA, 400);
+    assert.equal(pendingFetches.length, 2, 'Repro A: getEngine() fetches pending');
+    assert.equal(workersCreated, 0);
+
+    const selA = domA.doc.querySelector('[data-chessmate-coaching]');
+    selA.value = 'disabled';
+    selA.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await settle(clockA, 100);
+
+    while (pendingFetches.length) pendingFetches.shift()();
+    await settle(clockA, 500);
+
+    assert.equal(workersCreated, 0, 'Repro A: 0 Workers spawned after deferred fetch settles while disabled');
+    assert.equal(uciCalls, 0, 'Repro A: 0 uci messages sent');
+    assert.equal(goCalls, 0, 'Repro A: 0 go calls');
+    assert.equal(findOverlay(pageA.board), null, 'Repro A: 0 overlays');
+
+    // Re-enabling 'disabled' -> 'full' must recover cleanly (no engineFail cooldown from abort!)
+    holdFetch = false;
+    selA.value = 'full';
+    selA.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await settle(clockA, 500);
+    assert.equal(workersCreated, 1, 'Repro A recovery: Worker spawns cleanly once re-enabled');
+    assert.ok(uciCalls >= 1 && goCalls >= 1, 'Repro A recovery: engine analyzes normally');
+    assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-arrow]'), 'Repro A recovery: arrow drawn');
+    wA.stop();
+
+    // Repro B: 'post_game' -> 'disabled' while post-game getEngine() JS/WASM fetches are pending
+    content.__resetEngine();
+    workersCreated = 0; uciCalls = 0; goCalls = 0; holdFetch = true; pendingFetches.length = 0;
+    store[COACHING_MODE_KEY] = 'post_game';
+    store[SETTINGS_KEY] = { useAi: false };
+
+    const domB = createDom();
+    const clockB = createClock();
+    globalThis.MutationObserver = domB.MutationObserver;
+    domB.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Qh5', 'Nc6'] });
+    domB.movePiece('e2', 'e4'); domB.movePiece('e7', 'e5');
+    domB.movePiece('d1', 'h5'); domB.movePiece('b8', 'c6');
+    domB.body.appendChild(el(domB, 'button', 'abort-button', 'Abort'));
+
+    const wB = content.start(domB.doc, {
+      setTimer: clockB.setTimer, clearTimer: clockB.clearTimer, now: clockB.now,
+      loc: { pathname: '/game/live/9002b' }, chromeApi: api, storage,
+    });
+    await settle(clockB, 300);
+
+    domB.body.appendChild(el(domB, 'div', 'game-over-modal-component', 'Checkmate'));
+    await settle(clockB, 200);
+    assert.equal(pendingFetches.length, 2, 'Repro B: post-game getEngine() fetches pending');
+    assert.equal(workersCreated, 0);
+
+    const selB = domB.doc.querySelector('[data-chessmate-coaching]');
+    selB.value = 'disabled';
+    selB.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await settle(clockB, 100);
+
+    while (pendingFetches.length) pendingFetches.shift()();
+    await settle(clockB, 500);
+
+    assert.equal(workersCreated, 0, 'Repro B: 0 Workers spawned after deferred fetch settles while disabled');
+    assert.equal(uciCalls, 0, 'Repro B: 0 uci messages sent');
+    assert.equal(goCalls, 0, 'Repro B: 0 go calls');
+    assert.equal(domB.doc.querySelector('[data-chessmate-recap]')?.style.display || 'none', 'none');
+    assert.equal(domB.doc.querySelector('[data-chessmate-status]')?.textContent, 'Disabled');
+    wB.stop();
   } finally {
     content.__resetEngine();
     globalThis.chrome = prevChrome;

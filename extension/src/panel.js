@@ -630,7 +630,11 @@ export function createPanel({
       if (isDisabled) {
         statusTxt = t('panel.disabled', {}, activeLang);
       } else if (isPostGame) {
-        if (collapsed) {
+        if (barStatus === 'Post-game · Recording' || barStatus === '경기 후 피드백 · 기록 중') {
+          statusTxt = t('panel.postGameRecording', {}, activeLang);
+        } else if (barStatus === 'Post-game · Ready' || barStatus === '경기 후 피드백 · 준비됨') {
+          statusTxt = t('panel.postGameReady', {}, activeLang);
+        } else if (collapsed) {
           const pgTag = t('panel.postGameTag', {}, activeLang);
           statusTxt = barStatus && /post-game|경기 후|self-play|혼자 두기/i.test(barStatus)
             ? barStatus
