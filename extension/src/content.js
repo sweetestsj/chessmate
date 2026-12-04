@@ -177,6 +177,7 @@ export function start(doc = document, opts = {}) {
   let modeTouched = false;
   let currentOpening = DEFAULT_OPENING;
   let openingTouched = false;
+  let controlsFoldManual = false;
   let hintLevel = DEFAULT_HINT_LEVEL;
   let hintLevelReady = typeof storage?.get !== 'function';
   let hintLevelTouched = false;
@@ -339,6 +340,11 @@ export function start(doc = document, opts = {}) {
       const next = normalizeFeedbackMode(enabled);
       applyFeedbackSetting(next);
       saveFeedbackMode(next, storage);
+    },
+    onControlsFoldChange: (folded) => {
+      if (disabled) return;
+      controlsFoldManual = true;
+      panel.setControlsFolded(folded);
     },
     lang: currentLang,
     getLang: () => currentLang,
@@ -897,7 +903,9 @@ export function start(doc = document, opts = {}) {
       controller.notify();
       if (lastState) {
         tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
-        panel.setOpeningVisible(isOpeningPhase(lastState.fen, lastState.moves?.length));
+        const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
+        panel.setOpeningVisible(openingPhase);
+        if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
       }
       syncThreats(lastState);
       syncPieceHint(lastState);
@@ -907,6 +915,7 @@ export function start(doc = document, opts = {}) {
     } else if (changed && board) {
       try {
         panel.setOpeningVisible(true);
+        if (!controlsFoldManual) panel.setControlsFolded(false);
         updateBar(true, computeBarStatus());
         panel.reposition();
       } catch { /* ignore */ }
@@ -1027,9 +1036,11 @@ export function start(doc = document, opts = {}) {
 
   function deactivate({ keepBar = false, keepRecap = false } = {}) {
     const myEpoch = ++activeEpoch;
+    const wasActive = active;
     active = false;
     lastState = null;
     displayedSuggestion = null;
+    if (wasActive || !keepBar) controlsFoldManual = false;
     syncBanner(false);
     syncLive(false);
     clearThreatUi();
@@ -1055,12 +1066,13 @@ export function start(doc = document, opts = {}) {
     } catch { /* ignore */ }
     if (keepBar && !disabled && board) {
       try {
-        panel.setOpeningVisible(!feedbackMode);
+        if (wasActive) panel.setControlsFolded(false);
+        panel.setOpeningVisible(true);
         updateBar(true, computeBarStatus());
         panel.reposition();
       } catch { /* ignore */ }
     } else {
-      try { updateBar(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
+      try { updateBar(false); panel.setControlsFolded(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
     }
     if (board) {
       try { removeArrow(board); } catch { /* ignore */ }
@@ -1113,6 +1125,8 @@ export function start(doc = document, opts = {}) {
     onError: (e) => console.debug('[ChessMate] tick', e),
     attach: (b) => {
       board = b;
+      controlsFoldManual = false;
+      try { panel.setControlsFolded(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
       lastThreatSig = null;
       threatsActive = false;
       displayedSuggestion = null;
@@ -1193,6 +1207,7 @@ export function start(doc = document, opts = {}) {
           activeEpoch++;
           recorder.reset();
           recordedMoves = [];
+          controlsFoldManual = false;
         }
         active = true;
         if (!feedbackModeReady || feedbackMode) {
@@ -1211,7 +1226,9 @@ export function start(doc = document, opts = {}) {
         controller.notify();
         if (lastState) {
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
-          panel.setOpeningVisible(isOpeningPhase(lastState.fen, lastState.moves?.length));
+          const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
+          panel.setOpeningVisible(openingPhase);
+          if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
         }
         syncThreats(lastState);
         syncPieceHint(lastState);

@@ -11,7 +11,7 @@ const EST_HEIGHT = 190; // rough full panel height, used only for corner fallbac
 const BAR_BASE_HEIGHT = 96;  // compact bar height without mode-label/opening/hint rows (backwards compatible)
 export const MODE_LABEL_HEIGHT = 18;
 export const OPENING_ROW_HEIGHT = 32;
-const HINT_ROW_HEIGHT = 30;
+export const HINT_ROW_HEIGHT = 30;
 export const BAR_HEIGHT = BAR_BASE_HEIGHT + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + mode label + 5-vibe pills + opening row + hint row)
 let nextModeLabelId = 0;
 const WARN_EST_HEIGHT = 56;
@@ -220,6 +220,7 @@ export function createPanel({
   getFeedbackMode = undefined,
   onFeedbackModeChange = undefined,
   feedbackToggle = undefined,
+  onControlsFoldChange = undefined,
   lang = DEFAULT_LANG,
   getLang = undefined,
   onLangChange = undefined,
@@ -227,7 +228,7 @@ export function createPanel({
 } = {}) {
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
-  let barVisible = false, barStatus = '', openingVisible = true;
+  let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let openingGroups = [], openingOpts = [];
   let activeLang = normalizeLang(typeof getLang === 'function' ? getLang() : lang);
   let feedbackControlShown = typeof feedbackToggle === 'boolean'
@@ -338,12 +339,13 @@ export function createPanel({
     // compact segmented Vibe selector: outside the collapsible body (index 3)
     els.modeRow = add(root, 'div', {
       display: modes.length ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
-      margin: '6px 0 0', pointerEvents: 'auto',
+      margin: '6px 0 0', pointerEvents: 'auto', position: 'relative',
     });
     els.modeRow.setAttribute('data-chessmate-mode-row', '');
     els.modeLabel = add(els.modeRow, 'span', {
       display: modes.length ? 'block' : 'none',
-      fontSize: '11px', fontWeight: '600', lineHeight: '1.2', color: 'rgba(244,244,244,0.75)',
+      fontSize: '11px', fontWeight: '600', lineHeight: '18px', color: 'rgba(244,244,244,0.75)',
+      paddingRight: '24px', boxSizing: 'border-box',
       whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
     });
     els.modeLabel.setAttribute('data-chessmate-mode-label', '');
@@ -370,6 +372,23 @@ export function createPanel({
       b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
       els.modeBtns[m.id] = b;
     }
+    els.controlsToggle = add(els.modeRow, 'button', {
+      display: modes.length ? 'block' : 'none',
+      position: 'absolute', top: '0', right: '0',
+      pointerEvents: 'auto', cursor: 'pointer', width: '18px', height: '18px', padding: '0',
+      lineHeight: '16px', textAlign: 'center', borderRadius: '4px', flexShrink: '0',
+      background: 'rgba(255,255,255,0.1)', color: '#f4f4f4', border: '1px solid rgba(255,255,255,0.16)',
+      userSelect: 'none', fontSize: '14px', fontWeight: '700', boxSizing: 'border-box',
+    });
+    els.controlsToggle.setAttribute('type', 'button');
+    els.controlsToggle.setAttribute('data-chessmate-controls-toggle', '');
+    els.controlsToggle.addEventListener('click', (e) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      const next = !controlsFolded;
+      setControlsFolded(next);
+      try { onControlsFoldChange?.(next); } catch { /* ignore */ }
+    });
 
     // compact Opening selector row: outside the collapsible body (index 4)
     els.openingRow = add(root, 'div', {
@@ -559,14 +578,23 @@ export function createPanel({
   function applyCollapsed() {
     if (!els) return;
     const showControls = !activeFeedbackMode && (hasSuggestion || !collapsed);
+    const showSecondary = showControls && !controlsFolded;
     setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion || bodyHidden || activeFeedbackMode ? 'none' : 'block');
     setStyleIfChanged(els.move, 'display', hasSuggestion && !activeFeedbackMode ? 'flex' : 'none');
     setStyleIfChanged(els.modeRow, 'display', modes.length && showControls ? 'flex' : 'none');
     setStyleIfChanged(els.modeLabel, 'display', modes.length && showControls ? 'block' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && showControls ? 'flex' : 'none');
-    setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showControls ? 'flex' : 'none');
-    setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showControls ? 'flex' : 'none');
-    if (els.feedbackRow) setStyleIfChanged(els.feedbackRow, 'display', feedbackControlShown && !collapsed ? 'flex' : 'none');
+    if (els.controlsToggle) {
+      setStyleIfChanged(els.controlsToggle, 'display', modes.length && showControls ? 'block' : 'none');
+      setTextIfChanged(els.controlsToggle, controlsFolded ? '+' : '–');
+      setAttrIfChanged(els.controlsToggle, 'aria-expanded', !controlsFolded);
+      const foldTitle = t(controlsFolded ? 'panel.unfoldControls' : 'panel.foldControls', {}, activeLang);
+      setAttrIfChanged(els.controlsToggle, 'aria-label', foldTitle);
+      setAttrIfChanged(els.controlsToggle, 'title', foldTitle);
+    }
+    setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showSecondary ? 'flex' : 'none');
+    setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showSecondary ? 'flex' : 'none');
+    if (els.feedbackRow) setStyleIfChanged(els.feedbackRow, 'display', feedbackControlShown && !collapsed && (activeFeedbackMode || !controlsFolded) ? 'flex' : 'none');
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && !activeFeedbackMode && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && !activeFeedbackMode && plannedList.length > 0 ? 'flex' : 'none');
     if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && recapSpec ? 'flex' : 'none');
@@ -1185,6 +1213,15 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  function setControlsFolded(folded) {
+    const next = !!folded;
+    if (next === controlsFolded) return;
+    controlsFolded = next;
+    if (!root || !els) return;
+    applyCollapsed();
+    if (root.style.display !== 'none') place();
+  }
+
   function setFeedbackMode(enabled) {
     const next = !!enabled;
     const prevShown = feedbackControlShown;
@@ -1319,20 +1356,21 @@ export function createPanel({
     const b = getBoard();
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
+    const showSecondary = !controlsFolded;
     const baseBarHeight = collapsed
       ? 42
       : activeFeedbackMode
         ? (42 + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0))
         : (BAR_BASE_HEIGHT
             + (modes.length ? MODE_LABEL_HEIGHT : 0)
-            + (openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0)
-            + (hintLevels.length ? HINT_ROW_HEIGHT : 0)
-            + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0));
+            + (showSecondary && openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0)
+            + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
+            + (showSecondary && feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0));
     const sugHeight = EST_HEIGHT
       + (modes.length ? MODE_LABEL_HEIGHT : 0)
-      + (hintLevels.length ? HINT_ROW_HEIGHT : 0)
-      + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0)
-      - (openings.length && !openingVisible ? OPENING_ROW_HEIGHT : 0);
+      + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
+      + (showSecondary && feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0)
+      - (openings.length && (!openingVisible || controlsFolded) ? OPENING_ROW_HEIGHT : 0);
     const recapHeight = recapSpec && !collapsed
       ? (recapSpec.loading
           ? RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT
@@ -1415,6 +1453,8 @@ export function createPanel({
     setOpening(id) { applyOpening(id); },
     setOpeningVisible,
     isOpeningVisible: () => openingVisible,
+    setControlsFolded,
+    isControlsFolded: () => controlsFolded,
     setHintLevel(id) { applyHintLevel(id); },
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setFeedbackMode,

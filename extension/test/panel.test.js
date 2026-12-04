@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
-  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
+  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, FEEDBACK_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
 } from '../src/panel.js';
 import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
@@ -1039,5 +1039,243 @@ test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-l
   pKo.setBarVisible(true, '준비됨');
   assert.equal(findPanel(domKo.doc).querySelector('[data-chessmate-mode-label]').textContent, '플레이 모드');
 });
+
+test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), setControlsFolded/isControlsFolded, place() height without double-subtraction, feedbackMode, EN/KO tooltips, and MO idempotency (issue #56)', () => {
+  assert.equal(HINT_ROW_HEIGHT, 30);
+  assert.equal(FEEDBACK_ROW_HEIGHT, 28);
+
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 460;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom.body.appendChild(board);
+
+  let fb = false;
+  const foldEvents = [];
+  const modes = [
+    { id: 'orthodox', label: 'Orthodox' },
+    { id: 'gimmicky', label: 'Gimmicky' },
+    { id: 'aggressive', label: 'Aggressive' },
+    { id: 'defensive', label: 'Defensive' },
+    { id: 'solid', label: 'Solid' },
+  ];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes,
+    getMode: () => 'orthodox',
+    openings: [
+      { id: 'any', label: 'Any (Engine)', group: null },
+      { id: 'italian', label: 'Italian Game', group: 'White' },
+    ],
+    getOpening: () => 'italian',
+    hintLevels: [
+      { id: 'piece', label: 'Piece' },
+      { id: 'principle', label: 'Idea' },
+      { id: 'full', label: 'Arrow' },
+    ],
+    getHintLevel: () => 'full',
+    getFeedbackMode: () => fb,
+    onFeedbackModeChange: (v) => { fb = v; panel.setFeedbackMode(v); },
+    onControlsFoldChange: (folded) => { foldEvents.push(folded); },
+  });
+
+  // Default state is expanded (false)
+  assert.equal(panel.isControlsFolded(), false);
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const modeRow = root.querySelector('[data-chessmate-mode-row]');
+  const modeLabel = root.querySelector('[data-chessmate-mode-label]');
+  const vibesGroup = root.querySelector('[role="radiogroup"]');
+  const foldBtn = root.querySelector('[data-chessmate-controls-toggle]');
+  const openingRow = root.querySelector('[data-chessmate-opening-row]');
+  const hintRow = root.querySelector('[data-chessmate-hint-row]');
+  const feedbackRow = root.querySelector('[data-chessmate-feedback-row]');
+
+  assert.ok(foldBtn, 'controls fold toggle button exists');
+  assert.equal(foldBtn.parentNode, modeRow, 'sits inside modeRow header alongside Play mode');
+  assert.equal(foldBtn.getAttribute('type'), 'button');
+  assert.equal(foldBtn.style.pointerEvents, 'auto');
+  assert.equal(foldBtn.style.width, '18px');
+  assert.equal(foldBtn.style.height, '18px');
+  assert.equal(foldBtn.textContent, '–');
+  assert.equal(foldBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Hide extra controls');
+  assert.equal(foldBtn.getAttribute('title'), 'Hide extra controls');
+  assert.equal(openingRow.style.display, 'flex');
+  assert.equal(hintRow.style.display, 'flex');
+  assert.equal(feedbackRow.style.display, 'flex');
+
+  const barTopUnfolded = parseFloat(root.style.top); // 460 - (176 + 28) - 16 = 240
+
+  // Clicking controlsToggle folds secondary selectors while keeping Play mode visible
+  foldBtn.click();
+  assert.deepEqual(foldEvents, [true]);
+  assert.equal(panel.isControlsFolded(), true);
+  assert.equal(foldBtn.textContent, '+');
+  assert.equal(foldBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Show extra controls');
+  assert.equal(foldBtn.getAttribute('title'), 'Show extra controls');
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(modeLabel.style.display, 'block');
+  assert.equal(vibesGroup.style.display, 'flex');
+  assert.equal(openingRow.style.display, 'none');
+  assert.equal(hintRow.style.display, 'none');
+  assert.equal(feedbackRow.style.display, 'none');
+
+  // Bar mode place() height decreases by OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT (90px)
+  const barTopFolded = parseFloat(root.style.top);
+  assert.equal(
+    barTopFolded - barTopUnfolded,
+    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    'bar mode place() subtracts Opening + Hint + Feedback heights when folded',
+  );
+
+  // Clicking again unfolds secondary selectors and fires callback
+  foldBtn.click();
+  assert.deepEqual(foldEvents, [true, false]);
+  assert.equal(panel.isControlsFolded(), false);
+  assert.equal(foldBtn.textContent, '–');
+  assert.equal(foldBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(openingRow.style.display, 'flex');
+  assert.equal(hintRow.style.display, 'flex');
+  assert.equal(feedbackRow.style.display, 'flex');
+  assert.equal(parseFloat(root.style.top), barTopUnfolded);
+
+  // No double-subtraction of OPENING_ROW_HEIGHT when openingVisible is already false
+  panel.setOpeningVisible(false);
+  const barTopOpeningHidden = parseFloat(root.style.top); // barTopUnfolded + 32
+  assert.equal(barTopOpeningHidden - barTopUnfolded, OPENING_ROW_HEIGHT);
+  panel.setControlsFolded(true);
+  assert.equal(
+    parseFloat(root.style.top) - barTopOpeningHidden,
+    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    'bar mode place() does NOT double-subtract OPENING_ROW_HEIGHT when openingVisible === false',
+  );
+  assert.equal(parseFloat(root.style.top), barTopFolded);
+
+  // Suggestion mode place() height math (with openingVisible true vs false, no double-subtraction)
+  panel.setControlsFolded(false);
+  panel.setOpeningVisible(true);
+  panel.result('e2e4', { san: 'e4', text: 'Push center pawn.', source: 'engine' });
+  const sugTopUnfolded = parseFloat(root.style.top);
+  panel.setControlsFolded(true);
+  const sugTopFolded = parseFloat(root.style.top);
+  assert.equal(
+    sugTopFolded - sugTopUnfolded,
+    OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    'suggestion mode place() adjusts by Opening + Hint + Feedback heights when folded',
+  );
+  panel.setOpeningVisible(false);
+  assert.equal(parseFloat(root.style.top), sugTopFolded, 'toggling openingVisible while folded causes no double-subtraction');
+  panel.setControlsFolded(false);
+  const sugTopOpeningHiddenOnly = parseFloat(root.style.top);
+  assert.equal(sugTopOpeningHiddenOnly - sugTopUnfolded, OPENING_ROW_HEIGHT);
+  panel.setControlsFolded(true);
+  assert.equal(
+    parseFloat(root.style.top) - sugTopOpeningHiddenOnly,
+    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    'suggestion mode place() subtracts only Hint + Feedback when openingVisible was already false',
+  );
+
+  // Top-level collapse / expand preserves controlsFolded === true
+  panel.clear();
+  panel.setCollapsed(true);
+  assert.equal(modeRow.style.display, 'none');
+  assert.equal(openingRow.style.display, 'none');
+  assert.equal(hintRow.style.display, 'none');
+  assert.equal(feedbackRow.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(panel.isControlsFolded(), true);
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(openingRow.style.display, 'none');
+  assert.equal(hintRow.style.display, 'none');
+  assert.equal(feedbackRow.style.display, 'none');
+
+  // feedbackMode === true always keeps [data-chessmate-feedback-row] visible regardless of controlsFolded
+  panel.setFeedbackMode(true);
+  assert.equal(modeRow.style.display, 'none');
+  assert.equal(foldBtn.style.display, 'none');
+  assert.equal(openingRow.style.display, 'none');
+  assert.equal(hintRow.style.display, 'none');
+  assert.equal(feedbackRow.style.display, 'flex', 'feedbackRow stays visible during self-play even when controlsFolded === true');
+  panel.setControlsFolded(false);
+  assert.equal(feedbackRow.style.display, 'flex');
+  panel.setControlsFolded(true);
+  assert.equal(feedbackRow.style.display, 'flex');
+  panel.setFeedbackMode(false);
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(foldBtn.style.display, 'block');
+  assert.equal(feedbackRow.style.display, 'none', 'feedbackRow re-hides if controlsFolded is still true after exiting feedbackMode');
+
+  // Live EN / KO tooltip & aria-label updates on setLang
+  panel.setLang('ko');
+  assert.equal(foldBtn.getAttribute('title'), '추가 설정 펼치기');
+  assert.equal(foldBtn.getAttribute('aria-label'), '추가 설정 펼치기');
+  panel.setControlsFolded(false);
+  assert.equal(foldBtn.getAttribute('title'), '추가 설정 접기');
+  assert.equal(foldBtn.getAttribute('aria-label'), '추가 설정 접기');
+  panel.setLang('en');
+  assert.equal(foldBtn.getAttribute('title'), 'Hide extra controls');
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Hide extra controls');
+
+  // MO idempotency: repeated setControlsFolded(false) and setControlsFolded(true) queue 0 DOM mutations
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 50; i++) panel.setControlsFolded(false);
+  assert.equal(spy.queue.length, 0, 'repeated setControlsFolded(false) queues 0 DOM mutations');
+  panel.setControlsFolded(true);
+  spy.queue.length = 0;
+  for (let i = 0; i < 50; i++) panel.setControlsFolded(true);
+  assert.equal(spy.queue.length, 0, 'repeated setControlsFolded(true) queues 0 DOM mutations');
+
+  // Calling setControlsFolded(true) before build() starts folded once built
+  const domPre = createDom();
+  const bPre = domPre.makeBoard();
+  domPre.body.appendChild(bPre);
+  const pPre = createPanel({
+    doc: domPre.doc,
+    getBoard: () => bPre,
+    modes,
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    hintLevels: [{ id: 'full', label: 'Arrow' }],
+    feedbackToggle: true,
+  });
+  pPre.setControlsFolded(true);
+  pPre.setBarVisible(true, 'Ready');
+  const rootPre = findPanel(domPre.doc);
+  assert.equal(rootPre.querySelector('[data-chessmate-controls-toggle]').textContent, '+');
+  assert.equal(rootPre.querySelector('[data-chessmate-controls-toggle]').getAttribute('aria-expanded'), 'false');
+  assert.equal(rootPre.querySelector('[data-chessmate-opening-row]').style.display, 'none');
+  assert.equal(rootPre.querySelector('[data-chessmate-hint-row]').style.display, 'none');
+  assert.equal(rootPre.querySelector('[data-chessmate-feedback-row]').style.display, 'none');
+
+  // Empty openings array: setControlsFolded(true) does not subtract OPENING_ROW_HEIGHT
+  const domEmptyOp = createDom();
+  domEmptyOp.doc.defaultView.innerWidth = 500;
+  domEmptyOp.doc.defaultView.innerHeight = 460;
+  const bEmptyOp = domEmptyOp.makeBoard();
+  domEmptyOp.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  domEmptyOp.body.appendChild(bEmptyOp);
+  const pEmptyOp = createPanel({
+    doc: domEmptyOp.doc,
+    getBoard: () => bEmptyOp,
+    modes,
+    openings: [],
+    hintLevels: [{ id: 'full', label: 'Arrow' }],
+    feedbackToggle: true,
+  });
+  pEmptyOp.result('e2e4', { san: 'e4', text: 'Push.', source: 'engine' });
+  const topEmptyBefore = parseFloat(findPanel(domEmptyOp.doc).style.top);
+  pEmptyOp.setControlsFolded(true);
+  assert.equal(
+    parseFloat(findPanel(domEmptyOp.doc).style.top) - topEmptyBefore,
+    HINT_ROW_HEIGHT + FEEDBACK_ROW_HEIGHT,
+    'empty openings does not subtract OPENING_ROW_HEIGHT when folded',
+  );
+});
+
 
 
