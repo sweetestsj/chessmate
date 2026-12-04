@@ -546,3 +546,138 @@ test('content.js integration (#70): Dominate hides MATE IN X while targets remai
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('content.js PR #71 regressions: Dominate preserves getting-mated warnings/LLM prompt and hides forced-mate fallback note', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+  const { buildPrompt } = await import('../src/rationale.js');
+
+  const mountFenBoard = (dom, pieces, moves) => {
+    const page = dom.makeLivePage({ moveListEmpty: false, moves });
+    page.board.className = 'board';
+    for (const c of [...page.board.children]) page.board.removeChild(c);
+    dom.pieces = {};
+    for (const [pc, sq] of pieces) {
+      const f = sq.charCodeAt(0) - 96;
+      const r = sq[1];
+      const p = el(dom, 'div', `piece ${pc} square-${f}${r}`);
+      page.board.appendChild(p);
+      dom.pieces[sq] = p;
+    }
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    return page;
+  };
+
+  try {
+    // 1. Getting mated (mate: -2) under Dominate + useAi:true preserves negative mate warning & LLM prompt eval
+    const matedRes = {
+      best: { from: 'g1', to: 'f1', promotion: null },
+      evalCp: null,
+      mate: -2,
+      pv: ['g1f1', 'e1e1', 'e2e1'],
+      lines: [{ best: { from: 'g1', to: 'f1', promotion: null }, evalCp: null, mate: -2, pv: ['g1f1', 'e1e1', 'e2e1'], multipv: 1 }],
+    };
+    const explainInputs = [];
+    const store1 = { 'chessmate.settings': { useAi: true }, 'chessmate.mode': 'dominate' };
+    const storage1 = {
+      get: async (k) => (typeof k === 'string' ? { [k]: store1[k] } : { ...store1 }),
+      set: async (obj) => { Object.assign(store1, obj); },
+    };
+    const api1 = {
+      runtime: {
+        getURL: (p) => p,
+        sendMessage: (msg) => {
+          if (msg?.type === 'chessmate:explain') {
+            explainInputs.push(msg.input);
+            return new Promise(() => {}); // keep instant engine explanation visible
+          }
+          return Promise.resolve({ ok: true });
+        },
+      },
+      storage: { local: storage1, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = api1;
+    content.__resetEngine(Promise.resolve({ analyze: async () => matedRes, stop() {}, dispose() {} }));
+
+    const domMated = createDom();
+    const clockMated = createClock();
+    globalThis.MutationObserver = domMated.MutationObserver;
+    const pageMated = mountFenBoard(domMated, [
+      ['bk', 'g8'], ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['br', 'e2'], ['wp', 'f2'], ['wp', 'g2'], ['wp', 'h2'], ['wr', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const wMated = content.start(domMated.doc, {
+      setTimer: clockMated.setTimer, clearTimer: clockMated.clearTimer, now: clockMated.now,
+      loc: { pathname: '/game/live/7101' }, chromeApi: api1, storage: storage1,
+    });
+    await settle(clockMated, 600);
+    assert.equal(domMated.doc.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.match(domMated.doc.querySelector('[data-chessmate-body]').textContent, /avoid getting mated/i);
+    assert.equal(explainInputs.length, 1);
+    assert.equal(explainInputs[0].mate, -2);
+    assert.equal(Boolean(explainInputs[0].suppressMate), false);
+    const promptMated = buildPrompt(explainInputs[0]);
+    assert.match(promptMated.user, /getting mated in 2/);
+    assert.doesNotMatch(promptMated.user, /decisively winning/);
+    wMated.stop();
+
+    // 2. Mate-in-3 forced-mate fallback with targets under Dominate hides Forced mate note & MATE IN 3
+    const mate3Res = {
+      best: { from: 'd1', to: 'd8', promotion: null },
+      evalCp: null,
+      mate: 3,
+      pv: ['d1d8', 'b8d8', 'e2e8', 'd8e8', 'e1e8'],
+      lines: [
+        { best: { from: 'd1', to: 'd8', promotion: null }, evalCp: null, mate: 3, pv: ['d1d8', 'b8d8', 'e2e8', 'd8e8', 'e1e8'], multipv: 1 },
+        { best: { from: 'd1', to: 'b3', promotion: null }, evalCp: 275, mate: null, pv: ['d1b3'], multipv: 2 },
+      ],
+    };
+    const store2 = { 'chessmate.settings': { useAi: false }, 'chessmate.mode': 'dominate' };
+    const storage2 = {
+      get: async (k) => (typeof k === 'string' ? { [k]: store2[k] } : { ...store2 }),
+      set: async (obj) => { Object.assign(store2, obj); },
+    };
+    const api2 = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage2, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = api2;
+    content.__resetEngine(Promise.resolve({ analyze: async () => mate3Res, stop() {}, dispose() {} }));
+
+    const domM3 = createDom();
+    const clockM3 = createClock();
+    globalThis.MutationObserver = domM3.MutationObserver;
+    const pageM3 = mountFenBoard(domM3, [
+      ['bq', 'b8'], ['br', 'd8'], ['bk', 'g8'],
+      ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wr', 'e2'], ['wq', 'd1'], ['wr', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const wM3 = content.start(domM3.doc, {
+      setTimer: clockM3.setTimer, clearTimer: clockM3.clearTimer, now: clockM3.now,
+      loc: { pathname: '/game/live/7102' }, chromeApi: api2, storage: storage2,
+    });
+    await settle(clockM3, 600);
+    assert.equal(domM3.doc.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.equal(findOverlay(pageM3.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    const bodyM3 = domM3.doc.querySelector('[data-chessmate-body]');
+    assert.equal(bodyM3.children[2].textContent, '');
+    assert.doesNotMatch(bodyM3.textContent, /Forced mate|checkmate/i);
+
+    domM3.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
+    await tick();
+    assert.equal(domM3.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(domM3.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 3');
+    assert.ok(findOverlay(pageM3.board)?.querySelector('[data-chessmate-mate-seq]'));
+    assert.equal(domMated.runaway, false);
+    assert.equal(domM3.runaway, false);
+    assert.ok(pageMated.board);
+    wM3.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});

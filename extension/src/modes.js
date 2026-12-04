@@ -454,7 +454,7 @@ export function dominateScore(fen, move, opts = {}) {
   const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
 
   if (f.promotion === 'queen') {
-    add(20, 'queen-promotion');
+    add(30, 'queen-promotion');
   } else if (f.promotion) {
     add(1, 'promotion');
   }
@@ -728,39 +728,44 @@ export function selectDominate(res, fen, opts = {}) {
   const hasTargets = hasDominationTargets(fen);
   const bestFacts = moveFacts(fen, bestUci);
   const isImmediateMate = (uciStr, ln) => Boolean(moveFacts(fen, uciStr)?.mate || (ln && Number.isFinite(ln.mate) && ln.mate === 1));
+  const winFloor = Number.isFinite(cfg.dominateWinFloorCp) ? cfg.dominateWinFloorCp : 500;
+  let decisivelyWinning = false;
+  const deliversMate = Boolean(
+    bestFacts?.mate
+    || (Number.isFinite(top?.mate) && top.mate === 1 && (!topUci || topUci === bestUci))
+    || (Number.isFinite(res?.mate) && res.mate === 1),
+  );
   const fb = (fallbackReason, note, suppressOverride) => {
-    const deliversMate = Boolean(
-      bestFacts?.mate
-      || (Number.isFinite(top?.mate) && top.mate === 1 && (!topUci || topUci === bestUci))
-      || (Number.isFinite(res?.mate) && res.mate === 1),
-    );
+    const sup = suppressOverride !== undefined
+      ? Boolean(suppressOverride)
+      : Boolean(decisivelyWinning && hasTargets && !deliversMate);
+    const cleanNote = (sup && fallbackReason === 'forced-mate') ? '' : note;
     return orthodoxFrom(res, 'dominate', {
       line: top || rawTop,
       fallback: true,
       fallbackReason,
-      note,
-      suppressMate: suppressOverride !== undefined ? suppressOverride : Boolean(hasTargets && !deliversMate),
+      note: cleanNote,
+      suppressMate: sup,
     });
   };
 
-  if (!rawTop || !top || rawTop !== top) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l));
-  if (top.mate != null && !Number.isFinite(top.mate)) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l));
-  if (top.mate == null && !Number.isFinite(top.evalCp)) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l));
+  if (!rawTop || !top || rawTop !== top) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l), false);
+  if (top.mate != null && !Number.isFinite(top.mate)) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l), false);
+  if (top.mate == null && !Number.isFinite(top.evalCp)) return fb('no-alternatives', t('mode.fb.noAlternatives', {}, l), false);
   if ((top.mate != null && top.mate <= 0) || (res.mate != null && res.mate <= 0)) {
     return fb('forced-mate', t('mode.fb.forcedMate', {}, l), false);
   }
+
+  const topIsWinMate = Number.isFinite(top.mate) && top.mate > 0;
+  const topIsWinCp = top.mate == null && top.evalCp >= winFloor;
+  decisivelyWinning = topIsWinMate || topIsWinCp;
 
   const legal = legalMoves(fen);
   if (legal && legal.length === 1) return fb('single-move', t('mode.fb.singleMove', {}, l));
   const legalSet = legal && legal.length > 0 ? new Set(legal) : null;
 
-  const winFloor = Number.isFinite(cfg.dominateWinFloorCp) ? cfg.dominateWinFloorCp : 500;
-  const topIsWinMate = Number.isFinite(top.mate) && top.mate > 0;
-  const topIsWinCp = top.mate == null && top.evalCp >= winFloor;
-  const decisivelyWinning = topIsWinMate || topIsWinCp;
-
   if (!decisivelyWinning && res.mate != null) {
-    return fb('forced-mate', t('mode.fb.forcedMate', {}, l), res.mate <= 0 ? false : undefined);
+    return fb('forced-mate', t('mode.fb.forcedMate', {}, l), false);
   }
 
   const avoidMateNow = decisivelyWinning && hasTargets;
@@ -817,6 +822,42 @@ export function selectDominate(res, fen, opts = {}) {
   if (!cands.length && avoidMateNow) {
     const allLinesMateIn1 = lines.length > 0 && lines.every((ln) => isImmediateMate(uciOf(ln.best), ln));
     if (allLinesMateIn1 && Array.isArray(legal) && legal.length > 1) {
+      const evalStationaryOppCaps = (boardFen, boardPos, oppCaps) => {
+        const out = new Map();
+        for (const ou of oppCaps) {
+          const om = moveFacts(boardFen, ou);
+          if (!om || !om.captured) continue;
+          const dest = ou.slice(2, 4);
+          const victimVal = om.capturedValue || 0;
+          if (victimVal < 3) continue;
+          const fp = boardPos.board[om.fromRank]?.[om.fromFile];
+          if (!fp) continue;
+          const ft = fp.toLowerCase();
+          const atkVal = ft === 'k' ? 100 : (VALUES[ft] || 0);
+          const nextFen = applyMove(boardFen, ou);
+          const recaps = nextFen ? legalMoves(nextFen).filter((fu) => fu.slice(2, 4) === dest).length : 0;
+          const gain = recaps > 0 ? (victimVal - atkVal) : victimVal;
+          const prev = out.get(dest);
+          if (!prev || gain > prev.gain || (gain === prev.gain && recaps < prev.recaps)) {
+            out.set(dest, { gain, recaps });
+          }
+        }
+        return out;
+      };
+
+      const beforePos = parseFen(fen);
+      let beforeOppMap = null;
+      if (beforePos && !inCheck(beforePos.board, beforePos.turn)) {
+        const parts = fen.trim().split(/\s+/);
+        if (parts.length >= 4) {
+          parts[1] = parts[1] === 'w' ? 'b' : 'w';
+          parts[3] = '-';
+          const beforeOppFen = parts.join(' ');
+          const beforeOppPos = parseFen(beforeOppFen);
+          if (beforeOppPos) beforeOppMap = evalStationaryOppCaps(beforeOppFen, beforeOppPos, legalMoves(beforeOppFen));
+        }
+      }
+
       const isSafeDominateFallbackMove = (uci) => {
         const mf = moveFacts(fen, uci);
         if (!mf || mf.mate) return false;
@@ -838,7 +879,6 @@ export function selectDominate(res, fen, opts = {}) {
           const fx = FILES.indexOf(ou[0]), fy = +ou[1] - 1;
           return afterPos.board[fy]?.[fx]?.toLowerCase() === 'p';
         });
-        if (!oppRecaps.length) return true;
 
         const promoChar = mf.promotion ? Object.entries(NAMES).find(([, n]) => n === mf.promotion)?.[0] : null;
         const moverVal = VALUES[promoChar || mf.type];
@@ -861,6 +901,14 @@ export function selectDominate(res, fen, opts = {}) {
           } else if (oppVal <= moverVal) {
             return false;
           }
+        }
+
+        const afterOppMap = evalStationaryOppCaps(afterFen, afterPos, afterLegal);
+        for (const [dest, info] of afterOppMap.entries()) {
+          if (dest === toSq) continue;
+          if (info.gain <= 0) continue;
+          const before = beforeOppMap?.get(dest);
+          if (!before || info.gain > before.gain || info.recaps < before.recaps) return false;
         }
         return true;
       };
@@ -922,7 +970,7 @@ export function selectDominate(res, fen, opts = {}) {
     idea: c.s.idea,
     tags: c.s.tags,
     lossCp: c.loss,
-    suppressMate: Boolean(hasTargets && !isImmediateMate(c.uci, c.l)),
+    suppressMate: Boolean(decisivelyWinning && hasTargets && !isImmediateMate(c.uci, c.l)),
   };
 }
 

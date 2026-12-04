@@ -1151,3 +1151,179 @@ test('real Stockfish WASM in content.js point mode: Hint next move renders full 
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('PR #71 regression: Point coaching Hint next move honors Dominate mode, suppresses MATE IN X when targets remain, and mates on cleared board', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const mountFenBoard = (dom, pieces, moves) => {
+    const page = dom.makeLivePage({ moveListEmpty: false, moves });
+    page.board.className = 'board';
+    for (const c of [...page.board.children]) page.board.removeChild(c);
+    dom.pieces = {};
+    for (const [pc, sq] of pieces) {
+      const f = sq.charCodeAt(0) - 96;
+      const r = sq[1];
+      const p = el(dom, 'div', `piece ${pc} square-${f}${r}`);
+      page.board.appendChild(p);
+      dom.pieces[sq] = p;
+    }
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    return page;
+  };
+
+  try {
+    let scenario = 'mate1';
+    const mate1Res = {
+      best: { from: 'e2', to: 'e8', promotion: null },
+      evalCp: null,
+      mate: 1,
+      pv: ['e2e8'],
+      lines: [
+        { best: { from: 'e2', to: 'e8', promotion: null }, evalCp: null, mate: 1, pv: ['e2e8'], multipv: 1 },
+        { best: { from: 'a7', to: 'a8', promotion: 'q' }, evalCp: null, mate: 8, pv: ['a7a8q', 'c8f5'], multipv: 2 },
+      ],
+    };
+    const mate3Res = {
+      best: { from: 'd1', to: 'd8', promotion: null },
+      evalCp: null,
+      mate: 3,
+      pv: ['d1d8', 'b8d8', 'e2e8', 'd8e8', 'e1e8'],
+      lines: [
+        { best: { from: 'd1', to: 'd8', promotion: null }, evalCp: null, mate: 3, pv: ['d1d8', 'b8d8', 'e2e8', 'd8e8', 'e1e8'], multipv: 1 },
+        { best: { from: 'a7', to: 'b8', promotion: 'q' }, evalCp: 2657, mate: null, pv: ['a7b8q'], multipv: 2 },
+      ],
+    };
+    const clearedRes = {
+      best: { from: 'a1', to: 'a8', promotion: null },
+      evalCp: null,
+      mate: 1,
+      pv: ['a1a8'],
+      lines: [
+        { best: { from: 'a1', to: 'a8', promotion: null }, evalCp: null, mate: 1, pv: ['a1a8'], multipv: 1 },
+      ],
+    };
+
+    const storageListeners = [];
+    const store = {
+      [COACHING_MODE_KEY]: 'point',
+      'chessmate.mode': 'dominate',
+      [SETTINGS_KEY]: { useAi: false },
+      [LANG_KEY]: 'en',
+      [THREAT_ALERTS_KEY]: false,
+      [THREAT_PLANNER_KEY]: false,
+      [LIVE_WARNING_KEY]: false,
+      [BLUNDER_KEY]: false,
+    };
+    const storage = {
+      get: async (k) => (typeof k === 'string' ? (k in store ? { [k]: store[k] } : {}) : { ...store }),
+      set: async (o) => Object.assign(store, o),
+    };
+    const api = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage, onChanged: { addListener: (fn) => storageListeners.push(fn) } },
+    };
+    globalThis.chrome = api;
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => (scenario === 'mate1' ? mate1Res : scenario === 'mate3' ? mate3Res : clearedRes),
+      stop() {},
+      dispose() {},
+    }));
+
+    // 1. Mate-in-1 with targets under Point coaching + Dominate -> Hint next move picks a8=Q and hides MATE IN 1
+    const dom1 = createDom();
+    const clock1 = createClock();
+    globalThis.MutationObserver = dom1.MutationObserver;
+    const page1 = mountFenBoard(dom1, [
+      ['bb', 'c8'], ['bk', 'g8'],
+      ['bp', 'c7'], ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wp', 'a7'], ['wq', 'e2'], ['wp', 'f2'], ['wp', 'g2'], ['wp', 'h2'], ['wk', 'g1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const w1 = content.start(dom1.doc, {
+      setTimer: clock1.setTimer, clearTimer: clock1.clearTimer, now: clock1.now,
+      loc: { pathname: '/game/live/7103' }, chromeApi: api, storage,
+    });
+    await settle(clock1, 400);
+    const panel1 = findPanel(dom1.doc);
+    const btn1 = panel1.querySelector('[data-chessmate-point-hint]');
+    assert.equal(btn1.style.display, 'block');
+
+    btn1.click();
+    await settle(clock1, 300);
+    assert.match(panel1.querySelector('[data-chessmate-move]').textContent, /^a8=Q\b/);
+    assert.equal(panel1.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.equal(findOverlay(page1.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    assert.ok(findOverlay(page1.board)?.querySelector('[data-chessmate-arrow]'));
+    assert.doesNotMatch(panel1.querySelector('[data-chessmate-body]').textContent, /checkmate/i);
+
+    // Cross-tab change to orthodox reveals Qe8# + MATE IN 1; back to dominate restores a8=Q & suppresses mate UI
+    for (const fn of storageListeners) fn({ 'chessmate.mode': { newValue: 'orthodox' } }, 'local');
+    await tick();
+    assert.match(panel1.querySelector('[data-chessmate-move]').textContent, /^Qe8#/);
+    assert.equal(panel1.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(panel1.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
+    assert.ok(findOverlay(page1.board)?.querySelector('[data-chessmate-mate-seq]'));
+
+    for (const fn of storageListeners) fn({ 'chessmate.mode': { newValue: 'dominate' } }, 'local');
+    await tick();
+    assert.match(panel1.querySelector('[data-chessmate-move]').textContent, /^a8=Q\b/);
+    assert.equal(panel1.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.equal(findOverlay(page1.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    w1.stop();
+
+    // 2. Mate-in-3 with targets under Point coaching + Dominate -> Hint next move picks axb8=Q and hides MATE IN 3
+    scenario = 'mate3';
+    const dom2 = createDom();
+    const clock2 = createClock();
+    globalThis.MutationObserver = dom2.MutationObserver;
+    const page2 = mountFenBoard(dom2, [
+      ['bq', 'b8'], ['br', 'd8'], ['bk', 'g8'],
+      ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wp', 'a7'], ['wr', 'e2'], ['wq', 'd1'], ['wr', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const w2 = content.start(dom2.doc, {
+      setTimer: clock2.setTimer, clearTimer: clock2.clearTimer, now: clock2.now,
+      loc: { pathname: '/game/live/7104' }, chromeApi: api, storage,
+    });
+    await settle(clock2, 400);
+    findPanel(dom2.doc).querySelector('[data-chessmate-point-hint]').click();
+    await settle(clock2, 300);
+    assert.match(dom2.doc.querySelector('[data-chessmate-move]').textContent, /^axb8=Q\b/);
+    assert.equal(dom2.doc.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    assert.doesNotMatch(dom2.doc.querySelector('[data-chessmate-body]').textContent, /checkmate/i);
+    w2.stop();
+
+    // 3. Cleared board under Point coaching + Dominate -> Hint next move delivers Ra8# and shows MATE IN 1
+    scenario = 'cleared';
+    const dom3 = createDom();
+    const clock3 = createClock();
+    globalThis.MutationObserver = dom3.MutationObserver;
+    const page3 = mountFenBoard(dom3, [
+      ['bk', 'g8'], ['wk', 'g6'], ['wr', 'a1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const w3 = content.start(dom3.doc, {
+      setTimer: clock3.setTimer, clearTimer: clock3.clearTimer, now: clock3.now,
+      loc: { pathname: '/game/live/7105' }, chromeApi: api, storage,
+    });
+    await settle(clock3, 400);
+    findPanel(dom3.doc).querySelector('[data-chessmate-point-hint]').click();
+    await settle(clock3, 300);
+    assert.match(dom3.doc.querySelector('[data-chessmate-move]').textContent, /^Ra8#/);
+    assert.equal(dom3.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(dom3.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
+    assert.ok(findOverlay(page3.board)?.querySelector('[data-chessmate-mate-seq]'));
+    assert.equal(dom1.runaway, false);
+    assert.equal(dom2.runaway, false);
+    assert.equal(dom3.runaway, false);
+    w3.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});

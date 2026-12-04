@@ -6,7 +6,7 @@ import {
   maybeShowBanner, findBanner, updateBannerLang,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning,
 } from './fairplay.js';
-import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV, hasDominationTargets } from './modes.js';
+import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
@@ -27,7 +27,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey, moveFacts } from './san.js';
+import { parseFen, positionKey } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -382,7 +382,7 @@ export function start(doc = document, opts = {}) {
     modes: modeList(currentLang),
     getModes: (l) => modeList(l),
     getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); },
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) renderPointHint(pointHintResult.res, pointHintResult.fen, lastState); },
     openings: openingList(currentLang),
     getOpenings: (l) => openingList(l),
     getOpening: () => currentOpening,
@@ -638,11 +638,7 @@ export function start(doc = document, opts = {}) {
       const selMatchesLine = !isBook && sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
       const mateVal = isBook ? null : (Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null));
       const matePv = isBook ? [] : (Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []));
-      const moveDeliversMate = !isBook && Boolean(moveFacts(fen, move)?.mate);
-      const suppressMate = !isBook && (
-        Boolean(sel.suppressMate)
-        || (suggestions.getMode() === 'dominate' && !take && hasDominationTargets(fen) && !moveDeliversMate)
-      );
+      const suppressMate = !isBook && !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
       displayedSuggestion = {
         fen,
@@ -793,7 +789,16 @@ export function start(doc = document, opts = {}) {
 
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
-  try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
+  try {
+    loadMode(storage).then((m) => {
+      if (m && !disabled && !modeTouched) {
+        suggestions.setMode(m);
+        if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+          renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
+        }
+      }
+    }).catch(() => {});
+  } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
   try { loadLang(storage).then((l) => { if (l && !disabled && !langTouched) setLang(l, { redraw: true }); }).catch(() => {}); } catch { /* storage unavailable */ }
   Promise.resolve(safe(() => loadHintLevel(storage))).then((lvl) => {
@@ -821,7 +826,13 @@ export function start(doc = document, opts = {}) {
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
     if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
-    if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
+    if (ch?.[MODE_KEY]) safe(() => {
+      modeTouched = true;
+      suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue));
+      if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+        renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
+      }
+    });
     if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
     if (ch?.[HINT_LEVEL_KEY]) safe(() => {
       hintLevelTouched = true;
@@ -1047,27 +1058,37 @@ export function start(doc = document, opts = {}) {
 
   function renderPointHint(res, fen, state = lastState) {
     if (!board || !res?.best || !isPointHintRevealed(state)) return;
-    const sel = applyMode('orthodox', res, fen, { lang: currentLang });
-    if (!sel) return;
     const take = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
       && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen));
+    const sel = applyMode(take ? 'orthodox' : suggestions.getMode(), res, fen, { lang: currentLang });
+    if (!sel) return;
     const move = sel.move;
     const selMatchesLine = !!(sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move));
     const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
     const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
+    const suppressMate = !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
-    displayedSuggestion = { fen, move, pv: matePv, mate: mateVal };
+    displayedSuggestion = {
+      fen,
+      move,
+      pv: suppressMate ? [] : matePv,
+      mate: suppressMate ? null : mateVal,
+      suppressMate,
+    };
     lastPlannedSig = null;
     lastMateSig = null;
     lastPieceHintSig = null;
     clearPieceHintUi();
 
     updateArrow(board, move, doc, { emphasis: take });
-    const moveKey = `${positionKey(fen) || fen}|${moveUciStr(move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+    const explainRes = suppressMate
+      ? { ...res, eval: undefined, evalCp: sel.evalCp, mate: null, pv: matePv, suppressMate: true }
+      : { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv };
+    const moveKey = `${positionKey(fen) || fen}|${moveUciStr(move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
     const cachedAi = getCachedAi(moveKey);
     flow.show(
       move,
-      { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+      explainRes,
       fen,
       {
         mode: sel.effectiveMode,

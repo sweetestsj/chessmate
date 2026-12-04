@@ -822,6 +822,81 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.equal(pickCleared.suppressMate, false);
   assert.equal(uci(pickCleared), 'a1a8');
   assert.equal(pickCleared.mate, 1);
+
+  // 5. PR #71 regressions:
+  // (a) suppressMate must be FALSE when getting mated (mate <= 0) or on close/non-winning evaluations
+  const matedFen = '6k1/5ppp/8/8/8/8/4rPPP/4R1K1 w - - 0 1';
+  const pickMated = selectDominate(res([line('g1f1', null, 1, { mate: -2 })], matedFen), matedFen);
+  assert.equal(pickMated.fallback, true);
+  assert.equal(pickMated.fallbackReason, 'forced-mate');
+  assert.equal(pickMated.mate, -2);
+  assert.equal(pickMated.suppressMate, false);
+  assert.match(pickMated.note, /Forced mate/i);
+
+  const nonWinClose = '4k3/8/8/3p4/4P3/8/P7/4K3 w - - 0 1';
+  const pickCloseNonWin = selectDominate(res([line('e1d2', 30, 1), line('e4d5', 10, 2)], nonWinClose), nonWinClose);
+  assert.equal(pickCloseNonWin.suppressMate, false);
+  const pickCloseFb = selectDominate(res([line('e1d2', 30, 1), line('e4d5', -25, 2)], nonWinClose), nonWinClose);
+  assert.equal(pickCloseFb.fallback, true);
+  assert.equal(pickCloseFb.suppressMate, false);
+
+  // (b) Queen promotion strictly outscores any non-promoting pawn capture (ranks 4-7)
+  const promoVsCapFen = '6k1/P7/8/3p4/4P3/8/6K1/8 w - - 0 1';
+  const sPromo = dominateScore(promoVsCapFen, 'a7a8q', { topEvalCp: 1500, winning: true });
+  const sPawnCap = dominateScore(promoVsCapFen, 'e4d5', { topEvalCp: 1500, winning: true });
+  assert.ok(sPromo.score >= 30 && sPromo.score > sPawnCap.score, `expected promo (${sPromo.score}) > capture (${sPawnCap.score})`);
+  const pickPromoOverPawnCap = selectDominate(res([
+    line('a7a8q', 1500, 1),
+    line('e4d5', 1200, 2),
+  ], promoVsCapFen), promoVsCapFen);
+  assert.equal(uci(pickPromoOverPawnCap), 'a7a8q');
+
+  const promoVsEqualTradeFen = '2b3k1/Ppp2ppp/3P4/8/8/8/4Q3/6K1 w - - 0 1';
+  const sPromo2 = dominateScore(promoVsEqualTradeFen, 'a7a8q', { winning: true });
+  const sEqualTrade = dominateScore(promoVsEqualTradeFen, 'd6c7', { winning: true });
+  assert.ok(sPromo2.score > sEqualTrade.score, `expected a7a8q (${sPromo2.score}) > d6c7 (${sEqualTrade.score})`);
+  const pickPromoOverEqual = selectDominate(res([
+    line('e2e8', null, 1, { mate: 1 }),
+    line('d6d7', 1547, 2),
+    line('a7a8q', 1334, 3),
+    line('d6c7', 985, 4),
+  ], promoVsEqualTradeFen), promoVsEqualTradeFen);
+  assert.equal(uci(pickPromoOverEqual), 'a7a8q');
+
+  // (c) allLinesMateIn1 rejects moves that abandon defender / hang stationary valuable piece (Q/R/B/N)
+  const abandonDefenderFen = '6rk/p4ppp/1b6/8/3N4/Q3P3/7P/6K1 w - - 0 1';
+  const pickKeepDefender = selectDominate(res([
+    line('a3a4', null, 1, { mate: 1 }),
+  ], abandonDefenderFen), abandonDefenderFen);
+  assert.equal(pickKeepDefender.fallback, false);
+  assert.equal(pickKeepDefender.suppressMate, true);
+  assert.notEqual(uci(pickKeepDefender), 'e3e4');
+  assert.equal(uci(pickKeepDefender), 'h2h4');
+
+  const qaHangQueenFen = 'n5kr/5ppp/1p2Q3/2p5/3Q4/1QQ1P3/2Q4P/6K1 w - - 0 1';
+  const pickQaSafe = selectDominate(res([
+    line('d4g7', null, 1, { mate: 1 }),
+    line('e6f7', null, 2, { mate: 1 }),
+    line('d4d8', null, 3, { mate: 1 }),
+    line('e6e8', null, 4, { mate: 1 }),
+    line('e6c8', null, 5, { mate: 1 }),
+  ], qaHangQueenFen), qaHangQueenFen);
+  assert.equal(pickQaSafe.fallback, false);
+  assert.equal(pickQaSafe.suppressMate, true);
+  assert.notEqual(uci(pickQaSafe), 'e3e4');
+  assert.equal(uci(pickQaSafe), 'h2h4');
+
+  // (d) Mate-in-2/3 forced-mate fallback while targets remain suppresses 'Forced mate' note
+  const mate3FallbackFen = '1q1r2k1/5ppp/8/8/8/8/4R3/3QR1K1 w - - 0 1';
+  const pickMate3Fb = selectDominate(res([
+    line('d1d8', null, 1, { mate: 3 }),
+    line('d1b3', 275, 2),
+    line('d1d2', 243, 3),
+  ], mate3FallbackFen), mate3FallbackFen);
+  assert.equal(pickMate3Fb.fallback, true);
+  assert.equal(pickMate3Fb.fallbackReason, 'forced-mate');
+  assert.equal(pickMate3Fb.suppressMate, true);
+  assert.equal(pickMate3Fb.note, '');
 });
 
 test('Real Stockfish WASM: Dominate mode promotes pawns / captures enemy pieces without premature mate or stalemate and mates when cleared', { timeout: 120000 }, async () => {
@@ -887,14 +962,41 @@ test('Real Stockfish WASM: Dominate mode promotes pawns / captures enemy pieces 
     assert.equal(sCleared.suppressMate, false);
     assert.equal(sCleared.mate, 1);
 
-    // 8. Close/equal position: Dominate stays within 50 cp of rank 1
+    // 8. Close/equal position: Dominate stays within 50 cp of rank 1 and suppressMate is false
     const equalFen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
     const rEq = await e.analyze(equalFen, { depth: 10, multipv: MAX_MULTIPV });
     const sEq = applyMode('dominate', rEq, equalFen);
     assert.ok(sEq && sEq.move);
+    assert.equal(sEq.suppressMate, false);
     if (!sEq.fallback) {
       assert.ok(sEq.lossCp <= DOMINATE.maxLossCp);
     }
+
+    // 9. PR #71 WASM regressions:
+    // (a) Queen promo strictly beats 0-net rank-7 pawn capture d6c7
+    const promoOverCapFen = '2b3k1/Ppp2ppp/3P4/8/8/8/4Q3/6K1 w - - 0 1';
+    const rPromoOverCap = await e.analyze(promoOverCapFen, { depth: 8, multipv: MAX_MULTIPV });
+    const sPromoOverCap = applyMode('dominate', rPromoOverCap, promoOverCapFen);
+    assert.equal(uci(sPromoOverCap), 'a7a8q');
+    assert.equal(sPromoOverCap.suppressMate, true);
+
+    // (b) 5-line mate-in-1 fallback rejects defender-dropping e3e4 and picks safe h2h4
+    const hangQueenFen = 'n5kr/5ppp/1p2Q3/2p5/3Q4/1QQ1P3/2Q4P/6K1 w - - 0 1';
+    const rHangQueen = await e.analyze(hangQueenFen, { depth: 8, multipv: MAX_MULTIPV });
+    assert.equal(rHangQueen.lines.every((l) => l.mate === 1), true);
+    const sHangQueen = applyMode('dominate', rHangQueen, hangQueenFen);
+    assert.equal(sHangQueen.fallback, false);
+    assert.equal(sHangQueen.suppressMate, true);
+    assert.equal(uci(sHangQueen), 'h2h4');
+
+    // (c) Mate-in-3 fallback suppresses 'Forced mate' note while targets remain
+    const mate3FbFen = '1q1r2k1/5ppp/8/8/8/8/4R3/3QR1K1 w - - 0 1';
+    const rM3 = await e.analyze(mate3FbFen, { depth: 10, multipv: MAX_MULTIPV });
+    const sM3 = applyMode('dominate', rM3, mate3FbFen);
+    assert.equal(sM3.fallback, true);
+    assert.equal(sM3.fallbackReason, 'forced-mate');
+    assert.equal(sM3.suppressMate, true);
+    assert.equal(sM3.note, '');
   } finally {
     e.dispose();
   }
