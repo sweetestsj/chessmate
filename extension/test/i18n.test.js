@@ -90,6 +90,10 @@ test('i18n core: normalizeLang (prototype-safe), langList, storage persistence, 
   assert.equal(t('mate.badge', { n: 3 }, 'ko'), '3수 메이트');
   assert.equal(t('panel.modeLabel', {}, 'en'), 'Play mode');
   assert.equal(t('panel.modeLabel', {}, 'ko'), '플레이 모드');
+  assert.equal(t('panel.foldControls', {}, 'en'), 'Hide extra controls');
+  assert.equal(t('panel.unfoldControls', {}, 'en'), 'Show extra controls');
+  assert.equal(t('panel.foldControls', {}, 'ko'), '추가 설정 접기');
+  assert.equal(t('panel.unfoldControls', {}, 'ko'), '추가 설정 펼치기');
   assert.equal(t('source.book', 'ko'), '출처: 오프닝 북');
   assert.equal(t('nonexistent.key', {}, 'ko'), 'nonexistent.key');
   assert.equal(t('panel.ready', {}, '__proto__'), 'Ready');
@@ -368,7 +372,11 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.equal(toggleBtn.style.order, '2');
   assert.equal(BAR_HEIGHT, 176, 'BAR_HEIGHT includes mode label (18px) with 0px vertical overhead from lang toggle');
   const modeLabelEl = root.querySelector('[data-chessmate-mode-label]');
+  const foldBtn = root.querySelector('[data-chessmate-controls-toggle]');
   assert.ok(modeLabelEl && modeLabelEl.textContent === 'Play mode');
+  assert.ok(foldBtn && foldBtn.textContent === '–');
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Hide extra controls');
+  assert.equal(foldBtn.getAttribute('title'), 'Hide extra controls');
   assert.equal(root.querySelector('[role="radiogroup"]').getAttribute('aria-labelledby'), modeLabelEl.getAttribute('id'));
 
   // Render active callouts & suggestion
@@ -377,6 +385,8 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   langBtn.click();
   assert.equal(panel.getLang(), 'ko');
   assert.equal(modeLabelEl.textContent, '플레이 모드');
+  assert.equal(foldBtn.getAttribute('aria-label'), '추가 설정 접기');
+  assert.equal(foldBtn.getAttribute('title'), '추가 설정 접기');
   assert.ok(root.textContent.includes('수 분석 중…'));
   assert.ok(root.textContent.includes('이유'));
 
@@ -401,6 +411,12 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txt.includes('힌트') && txt.includes('기물') && txt.includes('화살표'));
   assert.ok(txt.includes('혼자 두기'));
 
+  // Folded controls also translate tooltips live and stay MO-idempotent
+  panel.setControlsFolded(true);
+  assert.equal(foldBtn.textContent, '+');
+  assert.equal(foldBtn.getAttribute('aria-label'), '추가 설정 펼치기');
+  assert.equal(foldBtn.getAttribute('title'), '추가 설정 펼치기');
+
   // MO idempotency: repeated setLang('ko') queues 0 mutations
   spy.takeRecords();
   for (let i = 0; i < 20; i++) panel.setLang('ko');
@@ -410,6 +426,11 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   langBtn.click();
   assert.equal(panel.getLang(), 'en');
   assert.equal(modeLabelEl.textContent, 'Play mode');
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Show extra controls');
+  assert.equal(foldBtn.getAttribute('title'), 'Show extra controls');
+  panel.setControlsFolded(false);
+  assert.equal(foldBtn.getAttribute('aria-label'), 'Hide extra controls');
+  assert.equal(foldBtn.getAttribute('title'), 'Hide extra controls');
   const txtEn = root.textContent;
   assert.ok(txtEn.includes('Why'));
   assert.ok(txtEn.includes('Source: Engine'));

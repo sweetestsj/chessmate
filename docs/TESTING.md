@@ -108,6 +108,12 @@ Opening pattern selector (issue #37, auto-hide #44)
 - [ ] **Instant live switching:** switching between `Any (Engine)` and a matching opening on your turn re-renders immediately from cached analysis with zero extra engine searches.
 - [ ] **Fallbacks & priorities:** out-of-book lines, opposite color openings, tactical/mate overrides (`mate > 0` or `> 150 cp` book loss), and active opponent-blunder captures override/fall back seamlessly to Stockfish/Vibe (or the emphasised blunder capture).
 - [ ] **Auto-hide past opening phase (#44):** `Opening` stays visible pre-game/lobby/game-over, during moves 1–5 (`movesCount < 10`), and on deeper in-book lines (e.g. Fried Liver move 6), automatically hides once past move 5 and out of book (or with `< 24` pieces in an endgame) on both turns with tight panel positioning, and re-shows cleanly on game over, lobby return, or a new game.
+- [ ] **Secondary controls auto-fold & `–/+` toggle (M5.3 / issue #56):**
+  - Pre-game/lobby and during the opening phase (moves 1–5 or in-book), secondary rows below `Play mode` (`Opening`, `Hint`, `"I'll play myself"`) start expanded with a compact `–` toggle button beside `Play mode` (`aria-expanded="true"`, localized EN/KO tooltip).
+  - Once past move 5 and out of book (`!isOpeningPhase(fen, moves.length)`, or `< 24` pieces), secondary rows automatically fold (`+`, `aria-expanded="false"`) while keeping `Play mode` (`–/+` toggle + 5 Vibe pills) visible and compact.
+  - Clicking `–` / `+` manually toggles secondary controls (`+` unfolds `Hint` and `"I'll play myself"` while keeping `Opening` hidden past the opening phase) and remembers your manual choice for the rest of that game without snapping back on subsequent moves.
+  - In `"I'll play myself"` (`Self-play`) mode, the `"I'll play myself"` toggle pill remains reachable regardless of fold state.
+  - On game over (`neg:game-over`), lobby return, or starting a new game, the manual override resets and the **full box** (`Play mode` + `Opening` + `Hint` + `"I'll play myself"`) expands automatically.
 
 Opponent threat indicator (issue #39)
 - [ ] **0ms detection on your turn:** when the opponent threatens mate-in-1 (e.g. Scholar's mate `Qh5` eyeing `f7`), an active fork, an undefended piece/pawn, a lower-value-attacker winning capture, or has you in check, dashed crimson (`#ef4444`) arrow(s) + target ring appear on the board alongside a compact 1-line `THREAT` callout in the panel **immediately** (before Stockfish finishes).
