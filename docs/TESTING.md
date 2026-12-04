@@ -86,8 +86,8 @@ curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" -H "content-type: application/j
 ```
 Then put a listed model id in options -> Model. A 404 shows the provider's message in the panel's source line. Empty answers (`empty response (MAX_TOKENS)`) mean hidden thinking ate the output budget.
 
-Always-reachable Control Bar + 5-Vibe selector (issues #16, #35)
-- [ ] A compact ChessMate control bar (`CHESSMATE` header + status badge + collapse `–/+` button + 5 Vibe pills: **Orthodox | Gimmicky | Aggressive | Defensive | Solid** in a clean 3+2 wrap inside 260px) is reachable whenever a chess.com board is present — including pre-game lobby, bot-picker, opponent's turn, and game-over states. Default after a fresh install is **Orthodox**.
+Always-reachable Control Bar + 5-Vibe selector (issues #16, #35, #55)
+- [ ] A compact ChessMate control bar (`CHESSMATE` header + status badge + collapse `–/+` button + `Play mode` title label above 5 Vibe pills: **Orthodox | Gimmicky | Aggressive | Defensive | Solid** in a clean 3+2 wrap inside 260px) is reachable whenever a chess.com board is present — including pre-game lobby, bot-picker, opponent's turn, and game-over states. Default after a fresh install is **Orthodox**.
 - [ ] **Pre-game / inactive state (`Ready`):** switching Vibes works and persists to `chessmate.mode` in `chrome.storage.local`, while Stockfish worker load, engine search, LLM calls, arrows, blunder marks, live-game warning, and move/Why body remain **strictly zero/hidden**, and the bar does NOT cover `Start Game`, bot **Choose**, or **Rematch** controls.
 - [ ] **Opponent's turn (`Waiting for opponent…`):** move heading, `Why` body, and best-move arrow hide cleanly while the compact Vibe bar (and any active `Your blunder` banner / live-game warning) stays visible; clicking a Vibe persists immediately without triggering engine/LLM work.
 - [ ] **Orthodox:** arrow + heading show Stockfish's top move.
@@ -150,7 +150,7 @@ Post-game 3-moment recap (issue #50)
 
 Language toggle — English / Korean (한국어, issue #46)
 - [ ] **Header `EN | 한국어` toggle & 0px bar height:** compact `EN | 한국어` button sits beside `–` in the panel header with **0px** added vertical bar height (`pointer-events: auto`), and `#lang` `<select>` sits in Options (`chessmate.lang`, default `en`).
-- [ ] **Live re-render with zero extra engine calls:** toggling `EN | 한국어` mid-turn updates panel headers/status (`Ready`/`준비됨`, `Waiting for opponent…`/`상대 수 대기 중…`), 5 Vibes (`정석`, `변칙`, `공격적`, `수비적`, `견고함`), Hint Ladder (`기물`, `아이디어`, `화살표`), 14 Opening labels & book plans, `"I'll play myself"` (`혼자 두기`), instant engine explanations (`이유` / `출처: 엔진`), `THREAT`/`위협`, `PLANTS`/`노림수`, `MATE IN X`/`X수 메이트`, blunder banners, and post-game recap/feedback **immediately** with zero extra Stockfish calls, syncing across tabs via `storage.onChanged`.
+- [ ] **Live re-render with zero extra engine calls:** toggling `EN | 한국어` mid-turn updates panel headers/status (`Ready`/`준비됨`, `Waiting for opponent…`/`상대 수 대기 중…`), `Play mode`/`플레이 모드` label + 5 Vibes (`정석`, `변칙`, `공격적`, `수비적`, `견고함`), Hint Ladder (`기물`, `아이디어`, `화살표`), 14 Opening labels & book plans, `"I'll play myself"` (`혼자 두기`), instant engine explanations (`이유` / `출처: 엔진`), `THREAT`/`위협`, `PLANTS`/`노림수`, `MATE IN X`/`X수 메이트`, blunder banners, and post-game recap/feedback **immediately** with zero extra Stockfish calls, syncing across tabs via `storage.onChanged`.
 - [ ] **Gate & AI language:** pre-game `#22` fail-closed gate and `feedbackMode` zero-live-help hold identically in Korean; optional LLM prompts (`useAi`) instruct concise Korean replies while preserving SAN notation.
 
 Blunder detector (issue #18, tuned #33)

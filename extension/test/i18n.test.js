@@ -88,6 +88,8 @@ test('i18n core: normalizeLang (prototype-safe), langList, storage persistence, 
 
   assert.equal(t('mate.badge', { n: 3 }, 'en'), 'MATE IN 3');
   assert.equal(t('mate.badge', { n: 3 }, 'ko'), '3수 메이트');
+  assert.equal(t('panel.modeLabel', {}, 'en'), 'Play mode');
+  assert.equal(t('panel.modeLabel', {}, 'ko'), '플레이 모드');
   assert.equal(t('source.book', 'ko'), '출처: 오프닝 북');
   assert.equal(t('nonexistent.key', {}, 'ko'), 'nonexistent.key');
   assert.equal(t('panel.ready', {}, '__proto__'), 'Ready');
@@ -364,13 +366,17 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.equal(langBtn.style.height, '22px');
   assert.equal(langBtn.style.order, '1');
   assert.equal(toggleBtn.style.order, '2');
-  assert.equal(BAR_HEIGHT, 158, 'BAR_HEIGHT remains unchanged (0px vertical overhead)');
+  assert.equal(BAR_HEIGHT, 176, 'BAR_HEIGHT includes mode label (18px) with 0px vertical overhead from lang toggle');
+  const modeLabelEl = root.querySelector('[data-chessmate-mode-label]');
+  assert.ok(modeLabelEl && modeLabelEl.textContent === 'Play mode');
+  assert.equal(root.querySelector('[role="radiogroup"]').getAttribute('aria-labelledby'), modeLabelEl.getAttribute('id'));
 
   // Render active callouts & suggestion
   panel.thinking('e2e4', 'e4');
   assert.ok(root.textContent.includes('Thinking…'));
   langBtn.click();
   assert.equal(panel.getLang(), 'ko');
+  assert.equal(modeLabelEl.textContent, '플레이 모드');
   assert.ok(root.textContent.includes('수 분석 중…'));
   assert.ok(root.textContent.includes('이유'));
 
@@ -389,6 +395,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txt.includes('노림수'));
   assert.ok(txt.includes('2수 메이트'));
   assert.ok(txt.includes('경기 요약') && txt.includes('블런더'));
+  assert.ok(txt.includes('플레이 모드'));
   assert.ok(txt.includes('정석') && txt.includes('변칙') && txt.includes('견고함'));
   assert.ok(txt.includes('오프닝') && txt.includes('이탈리안 게임'));
   assert.ok(txt.includes('힌트') && txt.includes('기물') && txt.includes('화살표'));
@@ -402,6 +409,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   // Toggle back to EN restores English chrome & callouts cleanly
   langBtn.click();
   assert.equal(panel.getLang(), 'en');
+  assert.equal(modeLabelEl.textContent, 'Play mode');
   const txtEn = root.textContent;
   assert.ok(txtEn.includes('Why'));
   assert.ok(txtEn.includes('Source: Engine'));
@@ -409,7 +417,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txtEn.includes('PLANTS'));
   assert.ok(txtEn.includes('MATE IN 2'));
   assert.ok(txtEn.includes('POST-GAME RECAP') && txtEn.includes('BLUNDER'));
-  assert.ok(txtEn.includes('Orthodox') && txtEn.includes('Opening') && txtEn.includes('Arrow'));
+  assert.ok(txtEn.includes('Play mode') && txtEn.includes('Orthodox') && txtEn.includes('Opening') && txtEn.includes('Arrow'));
 });
 
 test('content.js live integration: EN <-> 한국어 toggle re-renders immediately with 0 extra Stockfish calls, preserves #22 gate & feedbackMode, and syncs storage', async () => {
@@ -483,11 +491,13 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     const lobbyPanel = findPanel(domLobby.doc);
     const lobbyLangBtn = lobbyPanel.querySelector('[data-chessmate-lang-toggle]');
     assert.equal(lobbyPanel.querySelector('[data-chessmate-status]').textContent, 'Ready');
+    assert.equal(lobbyPanel.querySelector('[data-chessmate-mode-label]').textContent, 'Play mode');
 
     lobbyLangBtn.click();
     await tick();
     assert.equal(store[LANG_KEY], 'ko');
     assert.equal(lobbyPanel.querySelector('[data-chessmate-status]').textContent, '준비됨');
+    assert.equal(lobbyPanel.querySelector('[data-chessmate-mode-label]').textContent, '플레이 모드');
     assert.ok(lobbyPanel.textContent.includes('정석') && lobbyPanel.textContent.includes('오프닝'));
     assert.equal(workersCreated, 0, '#22 gate: 0 workers in lobby');
     assert.equal(goCalls, 0, '#22 gate: 0 engine searches in lobby');
@@ -595,6 +605,8 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     const fbPanel = findPanel(domFb.doc);
     assert.equal(workersCreated, 0, 'feedbackMode active play: 0 engine workers');
     assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, 'Self-play · Recording');
+    assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');
+    assert.equal(fbPanel.querySelector('[data-chessmate-mode-label]').style.display, 'none');
 
     // Toggle to Korean mid-self-play: stays strictly zero live help, updates bar status to Korean
     fbPanel.querySelector('[data-chessmate-lang-toggle]').click();
@@ -602,6 +614,8 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     assert.equal(workersCreated, 0, 'feedbackMode active play KO toggle: still 0 engine workers');
     assert.equal(findOverlay(pageFb.board), null);
     assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, '혼자 두기 · 기록 중');
+    assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');
+    assert.equal(fbPanel.querySelector('[data-chessmate-mode-label]').style.display, 'none');
 
     // Trigger game-over -> post-game feedback runs in KO -> toggle to EN re-renders feedback card with 0 extra Stockfish calls
     domFb.body.appendChild(el(domFb, 'div', 'game-over-modal-component', 'Checkmate'));
