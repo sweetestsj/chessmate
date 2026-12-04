@@ -788,6 +788,232 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
   }
 });
 
+// ---- 3b. QA regression tests: 120ms watchBoard debounce races ----
+test('regression: 120ms-debounce races for Hint next move (move mid-analysis, game-over mid-analysis, click after game-over/move, search failure)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  let goCalls = 0;
+  let llmExplainCalls = 0;
+  let holdGo = false;
+  let heldGoResolve = null;
+  let forceEmptyBest = false;
+
+  const store = {
+    [COACHING_MODE_KEY]: 'point',
+    [SETTINGS_KEY]: { useAi: true, apiKey: 'sk-test' },
+    [LANG_KEY]: 'en',
+    [BLUNDER_KEY]: false,
+    [THREAT_ALERTS_KEY]: true,
+    [THREAT_PLANNER_KEY]: true,
+    [LIVE_WARNING_KEY]: false,
+  };
+  const storage = {
+    get: async (k) => (typeof k === 'string' && k in store ? { [k]: store[k] } : {}),
+    set: async (o) => Object.assign(store, o),
+  };
+  const api = {
+    runtime: {
+      getURL: (p) => p,
+      sendMessage: async (msg) => {
+        if (msg?.type === 'chessmate:explain') { llmExplainCalls++; return { text: 'Stale AI', source: 'llm' }; }
+        return { ok: true };
+      },
+    },
+    storage: { local: storage, onChanged: { addListener: () => {} } },
+  };
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s === 'stop') {
+        if (heldGoResolve) { const r = heldGoResolve; heldGoResolve = null; r(); }
+        say('bestmove d1h5');
+      } else if (s.startsWith('go')) {
+        goCalls++;
+        const emit = () => {
+          if (forceEmptyBest) {
+            say('bestmove (none)');
+            return;
+          }
+          say('info depth 10 multipv 1 score cp 40 pv d1h5 g7g6');
+          say('bestmove d1h5');
+        };
+        if (holdGo) heldGoResolve = emit;
+        else emit();
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  const btnOf = (doc) => findPanel(doc)?.querySelector('[data-chessmate-point-hint]') || null;
+  const moveElOf = (doc) => findPanel(doc)?.querySelector('[data-chessmate-move]') || null;
+
+  try {
+    // Repro A: user plays 3. Qh5 mid-analysis and Stockfish settles BEFORE 120ms watchBoard debounce fires
+    content.__resetEngine();
+    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    const domA = createDom();
+    const clockA = createClock();
+    globalThis.MutationObserver = domA.MutationObserver;
+    const pageA = domA.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Bc4', 'Nc6'] });
+    domA.movePiece('e2', 'e4'); domA.movePiece('e7', 'e5');
+    domA.movePiece('f1', 'c4'); domA.movePiece('b8', 'c6');
+    domA.body.appendChild(el(domA, 'button', 'abort-button', 'Abort'));
+    const wA = content.start(domA.doc, {
+      setTimer: clockA.setTimer, clearTimer: clockA.clearTimer, now: clockA.now,
+      loc: { pathname: '/game/live/6651' }, chromeApi: api, storage,
+    });
+    await settle(clockA, 350);
+    assert.equal(btnOf(domA.doc)?.style.display, 'block');
+    assert.equal(goCalls, 0);
+
+    holdGo = true;
+    btnOf(domA.doc).click();
+    await tick();
+    assert.equal(btnOf(domA.doc)?.disabled, true);
+    assert.ok(heldGoResolve, 'search in flight');
+
+    // Play 3. Qh5 without advancing past 120ms debounce -> resolve held go -> advance only 40ms (< 120ms)
+    domA.movePiece('d1', 'h5');
+    pageA.addMove('Qh5');
+    holdGo = false;
+    heldGoResolve();
+    heldGoResolve = null;
+    clockA.advance(40);
+    await tick();
+
+    assert.equal(btnOf(domA.doc)?.style.display, 'none', 'Repro A: button hides immediately (<120ms) on opponent turn');
+    assert.equal(btnOf(domA.doc)?.disabled, false, 'Repro A: loading cleared cleanly');
+    assert.equal(findOverlay(pageA.board), null, 'Repro A: zero overlay leaked');
+    assert.equal(moveElOf(domA.doc)?.style.display, 'none', 'Repro A: zero SAN leaked');
+    assert.equal(llmExplainCalls, 0, 'Repro A: zero LLM calls');
+    await settle(clockA, 300);
+    assert.equal(btnOf(domA.doc)?.style.display, 'none', 'Repro A: remains hidden after debounce settles');
+    wA.stop();
+
+    // Repro B: neg:game-over mounts mid-analysis and Stockfish settles BEFORE 120ms watchBoard debounce fires
+    content.__resetEngine();
+    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    const domB = createDom();
+    const clockB = createClock();
+    globalThis.MutationObserver = domB.MutationObserver;
+    const pageB = domB.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    domB.movePiece('e2', 'e4'); domB.movePiece('e7', 'e5');
+    domB.body.appendChild(el(domB, 'button', 'abort-button', 'Abort'));
+    const wB = content.start(domB.doc, {
+      setTimer: clockB.setTimer, clearTimer: clockB.clearTimer, now: clockB.now,
+      loc: { pathname: '/game/live/6652' }, chromeApi: api, storage,
+    });
+    await settle(clockB, 350);
+
+    holdGo = true;
+    btnOf(domB.doc).click();
+    await tick();
+    assert.equal(btnOf(domB.doc)?.disabled, true);
+    assert.ok(heldGoResolve);
+
+    // Mount neg:game-over modal -> resolve held go -> advance only 40ms (< 120ms)
+    domB.body.appendChild(el(domB, 'div', 'game-over-modal-component', 'Checkmate'));
+    holdGo = false;
+    heldGoResolve();
+    heldGoResolve = null;
+    clockB.advance(40);
+    await tick();
+
+    assert.equal(btnOf(domB.doc)?.style.display, 'none', 'Repro B: button hides immediately (<120ms) after neg:game-over');
+    assert.equal(btnOf(domB.doc)?.disabled, false);
+    assert.equal(findOverlay(pageB.board), null);
+    assert.equal(moveElOf(domB.doc)?.style.display, 'none');
+    assert.equal(llmExplainCalls, 0);
+    await settle(clockB, 300);
+    assert.equal(btnOf(domB.doc)?.style.display, 'none', 'Repro B: remains hidden after debounce settles');
+    wB.stop();
+
+    // Repro C (Defect 2): clicking button right after neg:game-over mounts (BEFORE 120ms debounce) launches 0 Stockfish & hides button
+    content.__resetEngine();
+    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    const domC = createDom();
+    const clockC = createClock();
+    globalThis.MutationObserver = domC.MutationObserver;
+    domC.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    domC.movePiece('e2', 'e4'); domC.movePiece('e7', 'e5');
+    domC.body.appendChild(el(domC, 'button', 'abort-button', 'Abort'));
+    const wC = content.start(domC.doc, {
+      setTimer: clockC.setTimer, clearTimer: clockC.clearTimer, now: clockC.now,
+      loc: { pathname: '/game/live/6653' }, chromeApi: api, storage,
+    });
+    await settle(clockC, 350);
+    assert.equal(goCalls, 0);
+    assert.equal(btnOf(domC.doc)?.style.display, 'block');
+
+    domC.body.appendChild(el(domC, 'div', 'game-over-modal-component', 'Checkmate'));
+    btnOf(domC.doc).click();
+    clockC.advance(40);
+    await tick();
+
+    assert.equal(goCalls, 0, 'Repro C: 0 Stockfish calls when clicked after neg:game-over pre-debounce');
+    assert.equal(btnOf(domC.doc)?.style.display, 'none', 'Repro C: button hides immediately after pre-debounce game-over click');
+    assert.equal(btnOf(domC.doc)?.disabled, false);
+    wC.stop();
+
+    // Repro D: clicking right after playing move (pre-debounce) launches 0 Stockfish & bestmove(none) mid-analysis after move keeps button hidden
+    content.__resetEngine();
+    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    const domD = createDom();
+    const clockD = createClock();
+    globalThis.MutationObserver = domD.MutationObserver;
+    const pageD = domD.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+    domD.movePiece('e2', 'e4'); domD.movePiece('e7', 'e5');
+    domD.body.appendChild(el(domD, 'button', 'abort-button', 'Abort'));
+    const wD = content.start(domD.doc, {
+      setTimer: clockD.setTimer, clearTimer: clockD.clearTimer, now: clockD.now,
+      loc: { pathname: '/game/live/6654' }, chromeApi: api, storage,
+    });
+    await settle(clockD, 350);
+
+    // Pre-debounce move click
+    domD.movePiece('d1', 'h5'); pageD.addMove('Qh5');
+    btnOf(domD.doc).click();
+    clockD.advance(40);
+    await tick();
+    assert.equal(goCalls, 0, 'Repro D1: 0 Stockfish calls when clicked after move played pre-debounce');
+    assert.equal(btnOf(domD.doc)?.style.display, 'none', 'Repro D1: button hides immediately');
+    await settle(clockD, 300);
+
+    // Opponent plays 2... g6 -> White's turn -> test bestmove (none) / failure mid-analysis when move played pre-debounce
+    domD.movePiece('g7', 'g6'); pageD.addMove('g6');
+    await settle(clockD, 300);
+    assert.equal(btnOf(domD.doc)?.style.display, 'block');
+    holdGo = true;
+    forceEmptyBest = true;
+    btnOf(domD.doc).click();
+    await tick();
+    assert.ok(heldGoResolve);
+    domD.movePiece('h5', 'e5'); pageD.addMove('Qxe5');
+    holdGo = false;
+    heldGoResolve();
+    heldGoResolve = null;
+    clockD.advance(40);
+    await tick();
+    assert.equal(btnOf(domD.doc)?.style.display, 'none', 'Repro D2: failed/empty search after move pre-debounce hides button');
+    assert.equal(btnOf(domD.doc)?.disabled, false);
+    wD.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
 // ---- 4. Real Stockfish WASM probe in content.js ----
 test('real Stockfish WASM in content.js point mode: Hint next move renders full guidance + reveals : <SAN> on Qg5??, then resets on 3. Bxg5', { timeout: 30000 }, async () => {
   const prevChrome = globalThis.chrome;

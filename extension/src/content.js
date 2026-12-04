@@ -190,18 +190,18 @@ export function start(doc = document, opts = {}) {
   const isFullHintRenderAllowed = (state = lastState) => isSuggestionAllowed() || isPointHintRevealed(state);
   const effectiveHintLevel = () => (coachingMode === 'point' ? 'full' : hintLevel);
   const effectiveHintReady = () => (coachingMode === 'point' ? true : hintLevelReady);
-  const shouldShowPointHintBtn = (state = lastState) => (
+  const shouldShowPointHintBtn = (state = lastState, isActive = active) => (
     !disabled
-    && active
+    && isActive
     && coachingModeReady
     && coachingMode === 'point'
     && Boolean(state?.userTurn)
     && Boolean(curPosKey(state))
     && (pointHintLoading || curPosKey(state) !== pointHintKey)
   );
-  const syncPointHintButton = (state = lastState) => {
+  const syncPointHintButton = (state = lastState, isActive = active) => {
     if (disabled) return;
-    const visible = shouldShowPointHintBtn(state);
+    const visible = shouldShowPointHintBtn(state, isActive);
     try { panel.setPointHintButton({ visible, loading: visible && pointHintLoading }); } catch { /* ignore */ }
   };
 
@@ -1015,7 +1015,7 @@ export function start(doc = document, opts = {}) {
     }
   }
 
-  function clearPointHint({ clearDisplay = true } = {}) {
+  function clearPointHint({ clearDisplay = true, state = lastState, isActive = active } = {}) {
     pointHintGen++;
     const hadState = pointHintKey !== null || pointHintLoading || pointHintResult !== null;
     pointHintKey = null;
@@ -1026,7 +1026,7 @@ export function start(doc = document, opts = {}) {
     }
     if (!disabled) {
       refreshBlunderBanner();
-      syncPointHintButton();
+      syncPointHintButton(state, isActive);
     }
   }
 
@@ -1073,8 +1073,13 @@ export function start(doc = document, opts = {}) {
 
   async function requestPointHint() {
     if (disabled || !active || !coachingModeReady || coachingMode !== 'point' || !board || pointHintLoading) return;
-    const state = safe(() => readState(board, doc)) || lastState;
-    if (!state || !state.userTurn || !state.fen) return;
+    const preActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+    const state = safe(() => readState(board, doc));
+    if (!preActive || !state || !state.userTurn || !state.fen) {
+      clearPointHint({ clearDisplay: false, state, isActive: preActive });
+      try { panel.reposition(); } catch { /* ignore */ }
+      return;
+    }
     const curKey = curPosKey(state);
     if (!curKey || pointHintKey === curKey) return;
 
@@ -1084,12 +1089,12 @@ export function start(doc = document, opts = {}) {
     pointHintKey = curKey;
     pointHintLoading = true;
     pointHintResult = null;
-    syncPointHintButton(state);
+    syncPointHintButton(state, preActive);
     panel.reposition();
 
     try {
       const res = await scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
-      const freshState = board ? (safe(() => readState(board, doc)) || lastState) : null;
+      const freshState = board ? safe(() => readState(board, doc)) : null;
       const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
       if (
         myGen !== pointHintGen
@@ -1103,18 +1108,18 @@ export function start(doc = document, opts = {}) {
         || curPosKey(freshState) !== curKey
       ) {
         if (myGen === pointHintGen && (!freshActive || !freshState?.userTurn || curPosKey(freshState) !== curKey)) {
-          clearPointHint();
+          clearPointHint({ state: freshState, isActive: freshActive });
         }
         return;
       }
       if (!res || !res.best) {
-        clearPointHint();
+        clearPointHint({ state: freshState, isActive: freshActive });
         return;
       }
       lastState = freshState;
       pointHintLoading = false;
       pointHintResult = { key: curKey, fen, res };
-      syncPointHintButton(freshState);
+      syncPointHintButton(freshState, freshActive);
       renderPointHint(res, fen, freshState);
       try { tracker.flushCached?.(); } catch { /* ignore */ }
       updateBar(true, computeBarStatus());
@@ -1122,7 +1127,9 @@ export function start(doc = document, opts = {}) {
     } catch (e) {
       if (myGen !== pointHintGen) return;
       if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e);
-      clearPointHint();
+      const freshState = board ? safe(() => readState(board, doc)) : null;
+      const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+      clearPointHint({ state: freshState, isActive: freshActive });
     }
   }
 
