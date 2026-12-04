@@ -8,6 +8,9 @@ import {
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
 } from './feedback.js';
 import {
+  LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
+} from './fairplay.js';
+import {
   LANG_KEY, DEFAULT_LANG, normalizeLang, t,
 } from './i18n.js';
 
@@ -15,6 +18,7 @@ export {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, normalizeThreatAlerts,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, normalizeThreatPlanner,
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
+  LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
   LANG_KEY, DEFAULT_LANG, normalizeLang,
 };
 

@@ -2,7 +2,10 @@ import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThre
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
-import { maybeShowBanner, findBanner, updateBannerLang } from './fairplay.js';
+import {
+  maybeShowBanner, findBanner, updateBannerLang,
+  LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning,
+} from './fairplay.js';
 import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
@@ -356,11 +359,14 @@ export function start(doc = document, opts = {}) {
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
   });
 
-  // Fair-play safeguard: live game against a person => prominent, non-dismissable warning (warning only, never disables).
+  // Fair-play safeguard: live game against a person => prominent, non-dismissable warning when enabled in Options (default off; warning only, never disables).
+  let liveWarningOn = DEFAULT_LIVE_WARNING;
+  let liveWarningReady = typeof storage?.get !== 'function';
+  let liveWarningTouched = false;
   let liveShown = null;
   const syncLive = (isActive = active) => {
     let live = false;
-    if (isActive && !disabled && feedbackModeReady && !feedbackMode) {
+    if (isActive && !disabled && feedbackModeReady && !feedbackMode && liveWarningReady && liveWarningOn) {
       try { live = isLiveGameVsPerson(loc); } catch { /* unknown location: no warning */ }
     }
     if (live === liveShown) return;
@@ -721,6 +727,12 @@ export function start(doc = document, opts = {}) {
       feedbackModeReady = true;
       applyFeedbackSetting(normalizeFeedbackMode(ch[FEEDBACK_MODE_KEY].newValue));
     });
+    if (ch?.[LIVE_WARNING_KEY]) safe(() => {
+      liveWarningTouched = true;
+      liveWarningReady = true;
+      liveWarningOn = normalizeLiveWarning(ch[LIVE_WARNING_KEY].newValue);
+      syncLive(active);
+    });
   }));
 
   const showVerdict = (v) => {
@@ -778,6 +790,15 @@ export function start(doc = document, opts = {}) {
   }).catch(() => {
     threatPlannerReady = true;
     if (!disabled && threatPlannerOn && isLiveAssistAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+  });
+  Promise.resolve(safe(() => loadLiveWarning(storage))).then((v) => {
+    liveWarningReady = true;
+    if (disabled) return;
+    if (!liveWarningTouched) liveWarningOn = normalizeLiveWarning(v);
+    syncLive(active);
+  }).catch(() => {
+    liveWarningReady = true;
+    if (!disabled) syncLive(active);
   });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;

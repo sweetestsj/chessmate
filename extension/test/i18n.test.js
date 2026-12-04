@@ -13,7 +13,7 @@ import { buildRecap } from '../src/recap.js';
 import { FEEDBACK_MODE_KEY, buildEngineTakeaway, analyzeCompletedGame } from '../src/feedback.js';
 import { modeList, applyMode } from '../src/modes.js';
 import { OPENINGS, START_FEN, openingList, lookupOpeningMove } from '../src/openings.js';
-import { FAIRPLAY_KEY, fairplayCopy, createBanner, updateBannerLang } from '../src/fairplay.js';
+import { FAIRPLAY_KEY, LIVE_WARNING_KEY, fairplayCopy, createBanner, updateBannerLang } from '../src/fairplay.js';
 import { SETTINGS_KEY, buildPrompt, buildPostGamePrompt, explainPostGame } from '../src/rationale.js';
 import { handleMessage } from '../src/background.js';
 import { BAR_HEIGHT, reasonLine, createPanel, requestRationale, requestPostGameCoaching, findPanel } from '../src/panel.js';
@@ -523,6 +523,12 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     const warnEl = panelEl.querySelector('[data-chessmate-warning]');
     const bodyEl = panelEl.querySelector('[data-chessmate-body]');
     const plannedEl = panelEl.querySelector('[data-chessmate-planned]');
+    assert.equal(warnEl.style.display, 'none', 'widget live warning hidden by default');
+    assert.equal(warnEl.textContent, '');
+    // Opt-in liveWarning via storage.onChanged -> shows EN warning immediately
+    for (const fn of storageListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+    await tick();
+    assert.equal(warnEl.style.display, 'block');
     assert.ok(warnEl.textContent.includes('Live game vs a person'));
     assert.ok(bodyEl.textContent.includes('Source: Engine'));
     assert.equal(plannedEl.style.display, 'flex');
@@ -549,12 +555,19 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     assert.ok(bodyEl.textContent.includes('Source: Engine'));
     assert.ok(plannedEl.textContent.includes('PLANTS'));
 
-    // Cross-tab storage.onChanged sync -> Korean without extra engine calls
+    // Cross-tab storage.onChanged sync -> Korean without extra engine calls, and liveWarning false hides it even across lang changes
     for (const fn of storageListeners) fn({ [LANG_KEY]: { newValue: 'ko' } }, 'local');
     await tick();
     assert.equal(goCalls, 1);
     assert.ok(warnEl.textContent.includes('사람과의 실시간 대국'));
     assert.ok(bodyEl.textContent.includes('출처: 엔진'));
+
+    for (const fn of storageListeners) fn({ [LIVE_WARNING_KEY]: { newValue: false } }, 'local');
+    await tick();
+    assert.equal(warnEl.style.display, 'none');
+    langBtn.click();
+    await tick();
+    assert.equal(warnEl.style.display, 'none', 'disabled live warning stays hidden across lang toggle');
 
     watcher.stop();
 
@@ -698,7 +711,7 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     'introText', 'useAi', 'useAiText', 'providerLabel', 'provider', 'endpointLabel', 'endpoint',
     'modelLabel', 'model', 'apiKeyLabel', 'apiKey', 'blunderAlerts', 'blunderAlertsText',
     'threatAlerts', 'threatAlertsText', 'threatPlanner', 'threatPlannerText',
-    'feedbackMode', 'feedbackModeText', 'save', 'status',
+    'feedbackMode', 'feedbackModeText', 'liveWarning', 'liveWarningText', 'save', 'status',
     'err-provider', 'err-endpoint', 'err-model', 'err-apiKey',
   ]) {
     const listeners = {};
@@ -731,6 +744,8 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     await tick();
     assert.equal(elems.get('lang').value, 'en');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate settings');
+    assert.equal(elems.get('liveWarning').checked, false);
+    assert.match(elems.get('liveWarningText').textContent, /Show live-game fair-play warning in widget/);
 
     // Switch #lang to 'ko'
     elems.get('lang').value = 'ko';
@@ -740,7 +755,20 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate 설정');
     assert.equal(elems.get('save').textContent, '저장');
     assert.match(elems.get('fairplayTitle').textContent, /페어플레이 안내/);
+    assert.match(elems.get('liveWarningText').textContent, /라이브 게임 시 위젯에 페어플레이 경고 표시/);
     assert.equal(elems.get('status').textContent, '언어: 한국어.');
+
+    // Toggle #liveWarning in Korean mode
+    elems.get('liveWarning').checked = true;
+    for (const fn of elems.get('liveWarning').listeners.change) await fn();
+    await tick();
+    assert.equal(mem[LIVE_WARNING_KEY], true);
+    assert.equal(elems.get('status').textContent, '위젯 내 라이브 게임 페어플레이 경고 켜짐.');
+    elems.get('liveWarning').checked = false;
+    for (const fn of elems.get('liveWarning').listeners.change) await fn();
+    await tick();
+    assert.equal(mem[LIVE_WARNING_KEY], false);
+    assert.equal(elems.get('status').textContent, '위젯 내 라이브 게임 페어플레이 경고 꺼짐.');
 
     // Validation errors in Korean mode
     elems.get('endpoint').value = 'http://evil.com';
@@ -759,11 +787,13 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     assert.match(elems.get('status').textContent, /API 키 없이 AI 설명/);
     assert.doesNotMatch(elems.get('status').textContent, /AI explanations enabled without an API key/);
 
-    // External storage.onChanged switches Options back to English
-    for (const fn of onChangedListeners) fn({ [LANG_KEY]: { newValue: 'en' } }, 'local');
+    // External storage.onChanged switches Options back to English and syncs liveWarning
+    for (const fn of onChangedListeners) fn({ [LANG_KEY]: { newValue: 'en' }, [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
     await tick();
     assert.equal(elems.get('lang').value, 'en');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate settings');
+    assert.match(elems.get('liveWarningText').textContent, /Show live-game fair-play warning in widget/);
+    assert.equal(elems.get('liveWarning').checked, true);
     assert.equal(elems.get('save').textContent, 'Save');
   } finally {
     globalThis.document = prevDoc;

@@ -278,7 +278,7 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
   assert.equal(workersCreated, 0, 'Black at move 0 waits for White — no Stockfish yet');
   assert.equal(llmCalls, 0);
   assert.equal(findOverlay(page.board), null, 'no arrow while waiting for White');
-  assert.equal(warnOf(dom).style.display, 'block', 'fair-play live warning shown');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'fair-play live warning off by default');
 
   // White plays e4 -> now Black's turn -> Stockfish activates & shows recommendation
   dom.movePiece('e2', 'e4');
@@ -288,6 +288,23 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
   assert.equal(workersCreated, 1, 'Stockfish starts once White plays e4');
   assert.ok(findOverlay(page.board), 'Black move 1 arrow drawn');
   watcher.stop();
+
+  // Opt-in ON as Black at move 0: live warning shows even while waiting for White
+  resetHarness();
+  const domWarn = createDom();
+  const clockWarn = createClock();
+  globalThis.MutationObserver = domWarn.MutationObserver;
+  const pageWarn = domWarn.makeLivePage({ moveListEmpty: true });
+  pageWarn.board.className = 'board flipped';
+  domWarn.body.appendChild(el(domWarn, 'button', 'abort-button', 'Abort'));
+  const wWarn = content.start(domWarn.doc, {
+    setTimer: clockWarn.setTimer, clearTimer: clockWarn.clearTimer, now: clockWarn.now, loc,
+    storage: { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} },
+  });
+  await settle(clockWarn, 1200);
+  assert.equal(workersCreated, 0);
+  assert.equal(warnOf(domWarn).style.display, 'block', 'opt-in fair-play live warning shown at move 0');
+  wWarn.stop();
 
   // /play/computer as Black at move 0: active=true, no warning, 0 Stockfish until bot plays e4
   resetHarness();
@@ -510,14 +527,14 @@ test('QA active->inactive cancels pending debounce (0 workers), late M4 banner, 
   await tick();
   assert.equal(findBanner(dom.doc), null, 'late M4 banner removed when already inactive');
 
-  // 2) Active -> active (/game/live/701 -> /analysis) clears live warning without dropping active state
+  // 2) Active -> active (/game/live/701 -> /analysis): default stays hidden, and opt-in live warning clears without dropping active state
   loc.pathname = '/game/live/701';
   win.history.pushState({}, '', '/game/live/701');
   await tick(); await settle(clock, 1200);
-  assert.equal(warnOf(dom).style.display, 'block');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none');
   win.history.pushState({}, '', '/analysis');
   await tick(); await settle(clock, 500);
-  assert.equal(warnOf(dom).style.display, 'none', 'live warning clears on SPA transition to /analysis');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'live warning clears on SPA transition to /analysis');
   assert.equal(panelOf(dom).style.display, 'block', 'panel remains active on /analysis');
 
   // 3) External pushState wrapper installed on top is NOT clobbered by watcher.stop()
@@ -527,6 +544,28 @@ test('QA active->inactive cancels pending debounce (0 workers), late M4 banner, 
   assert.equal(win.history.pushState, extWrap, 'watcher.stop() does not clobber external pushState wrapper');
   assert.equal(win.listenerCount('popstate'), 0);
   assert.equal(win.listenerCount('hashchange'), 0);
+
+  // Opt-in live warning also clears cleanly on /game/live/701 -> /analysis
+  resetHarness();
+  const domOpt = createDom();
+  const clockOpt = createClock();
+  globalThis.MutationObserver = domOpt.MutationObserver;
+  const locOpt = { pathname: '/game/live/701' };
+  const winOpt = makeSpaWin(locOpt);
+  domOpt.doc.defaultView = winOpt;
+  domOpt.makeLivePage({ moveListEmpty: true });
+  domOpt.body.appendChild(el(domOpt, 'button', 'abort-button', 'Abort'));
+  const wOpt = content.start(domOpt.doc, {
+    setTimer: clockOpt.setTimer, clearTimer: clockOpt.clearTimer, now: clockOpt.now, loc: locOpt, win: winOpt,
+    storage: { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} },
+  });
+  await settle(clockOpt, 1200);
+  assert.equal(warnOf(domOpt).style.display, 'block');
+  winOpt.history.pushState({}, '', '/analysis');
+  await tick(); await settle(clockOpt, 500);
+  assert.equal(warnOf(domOpt).style.display, 'none', 'opt-in live warning clears on SPA transition to /analysis');
+  assert.equal(panelOf(domOpt).style.display, 'block', 'panel remains active on /analysis');
+  wOpt.stop();
 });
 
 test('QA active->inactive during in-flight engine & LLM cancels scheduler running+queued jobs, stops engine, drops late LLM', async () => {
@@ -746,7 +785,7 @@ test('QA blunder banner + marks clear on game over and do not bleed into reactiv
   win.history.pushState({}, '', '/game/live/910');
   await tick(); await settle(clock, 1200);
   assert.ok(findOverlay(page.board));
-  assert.equal(panelOf(dom).style.display, 'flex');
+  assert.equal(panelOf(dom).style.display, 'block');
   watcher.stop();
 });
 
