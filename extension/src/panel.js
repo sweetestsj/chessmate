@@ -632,10 +632,23 @@ export function createPanel({
     setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
     setAttrIfChanged(els.toggle, 'aria-label', collapsed ? t('panel.expandAria', {}, activeLang) : t('panel.collapseAria', {}, activeLang));
   }
-  // Blunder banner. User blunder: red/orange + warning icon (shakes); opponent blunder: green/gold + target icon (glows).
+  // Blunder banner.
+  //  user      (hard): red/orange solid + warning icon (shakes)
+  //  opp       (hard): green/gold dashed + target icon (gold glow)
+  //  user_soft (soft): amber dashed + warning icon (gentle fade-in, no shake)
+  //  opp_soft  (soft): teal dashed + lightning icon (subtle teal pulse)
   const BANNERS = {
-    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', role: 'alert', labelKey: 'banner.userLabel' },
-    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', role: 'status', labelKey: 'banner.oppLabel' },
+    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', borderStyle: 'solid', role: 'alert', labelKey: 'banner.userLabel' },
+    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', borderStyle: 'dashed', role: 'status', labelKey: 'banner.oppLabel' },
+    user_soft: { icon: '⚠', bg: '#6e4708', border: '#f59f00', borderStyle: 'dashed', role: 'status', labelKey: 'banner.userSoftLabel' },
+    opp_soft: { icon: '⚡', bg: '#0c4a42', border: '#20c997', borderStyle: 'dashed', role: 'status', labelKey: 'banner.oppSoftLabel' },
+  };
+  const resolveBannerVariant = (spec) => {
+    if (!spec || typeof spec !== 'object') return null;
+    const raw = spec.variant || (spec.severity === 'soft_blunder'
+      ? (spec.kind === 'opp' ? 'opp_soft' : spec.kind === 'user' ? 'user_soft' : null)
+      : spec.kind);
+    return typeof raw === 'string' && Object.hasOwn(BANNERS, raw) ? raw : null;
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
   // while the banner, warning, threat, mate, planned, or recap callout is shown the panel is a flex column and CSS `order` orders them cleanly.
@@ -657,7 +670,8 @@ export function createPanel({
   }
   function applyBanner() {
     if (!els) return;
-    const b = bannerSpec && BANNERS[bannerSpec.kind];
+    const variant = bannerSpec?.variant;
+    const b = variant && Object.hasOwn(BANNERS, variant) ? BANNERS[variant] : null;
     if (!els.banner) {
       if (!b) { applyLayout(); return; }
       els.banner = doc.createElement('div');
@@ -669,24 +683,50 @@ export function createPanel({
     setTextIfChanged(els.banner, `${b.icon} ${bannerSpec.text}`);
     setStyleIfChanged(els.banner, 'display', 'block');
     setStyleIfChanged(els.banner, 'background', b.bg);
-    setStyleIfChanged(els.banner, 'border', `2px ${bannerSpec.kind === 'user' ? 'solid' : 'dashed'} ${b.border}`);
+    setStyleIfChanged(els.banner, 'border', `2px ${b.borderStyle} ${b.border}`);
     setAttrIfChanged(els.banner, 'role', b.role);
     setAttrIfChanged(els.banner, 'aria-label', t(b.labelKey, {}, activeLang));
-    setAttrIfChanged(els.banner, 'data-chessmate-banner', bannerSpec.kind);
-    const key = `${bannerSpec.kind}|${bannerSpec.text}`;
+    setAttrIfChanged(els.banner, 'data-chessmate-banner', variant);
+    setAttrIfChanged(els.banner, 'data-chessmate-banner-severity', bannerSpec.severity);
+    const key = `${variant}|${bannerSpec.text}`;
     if (key === animKey) return; // same banner re-applied: do not restart the animation
     animKey = key;
     if (typeof els.banner.animate === 'function' && !prefersReducedMotion(doc)) {
       try {
-        els.banner.animate(bannerSpec.kind === 'user'
-          ? [{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(0)' }]
-          : [{ boxShadow: '0 0 0 rgba(255,212,59,0)' }, { boxShadow: '0 0 14px rgba(255,212,59,0.95)' }, { boxShadow: '0 0 0 rgba(255,212,59,0)' }],
-        bannerSpec.kind === 'user' ? { duration: 500, iterations: 3 } : { duration: 1100, iterations: 4 });
+        if (variant === 'user') {
+          els.banner.animate(
+            [{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(4px)' }, { transform: 'translateX(0)' }],
+            { duration: 500, iterations: 3 },
+          );
+        } else if (variant === 'opp') {
+          els.banner.animate(
+            [{ boxShadow: '0 0 0 rgba(255,212,59,0)' }, { boxShadow: '0 0 14px rgba(255,212,59,0.95)' }, { boxShadow: '0 0 0 rgba(255,212,59,0)' }],
+            { duration: 1100, iterations: 4 },
+          );
+        } else if (variant === 'user_soft') {
+          els.banner.animate(
+            [{ opacity: 0.4 }, { opacity: 1 }],
+            { duration: 350, iterations: 1 },
+          );
+        } else {
+          els.banner.animate(
+            [{ boxShadow: '0 0 0 rgba(32,201,151,0)' }, { boxShadow: '0 0 10px rgba(32,201,151,0.65)' }, { boxShadow: '0 0 0 rgba(32,201,151,0)' }],
+            { duration: 1300, iterations: 2 },
+          );
+        }
       } catch { /* animation is decoration only */ }
     }
   }
   function setBanner(spec) {
-    bannerSpec = spec && spec.text ? { kind: spec.kind, text: String(spec.text) } : null;
+    const variant = resolveBannerVariant(spec);
+    bannerSpec = spec && spec.text && variant
+      ? {
+          kind: variant === 'user_soft' ? 'user' : (variant === 'opp_soft' ? 'opp' : variant),
+          variant,
+          severity: variant.endsWith('_soft') ? 'soft_blunder' : 'blunder',
+          text: String(spec.text),
+        }
+      : null;
     if (bannerSpec && !root) build();
     if (!root) return;
     if (bannerSpec) show(); // the banner may need the panel while there is no suggestion (opponent's turn)

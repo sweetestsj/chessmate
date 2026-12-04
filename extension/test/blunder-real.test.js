@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createAnalysisScheduler } from '../src/analysis.js';
-import { createBlunderTracker } from '../src/blunder.js';
+import { createBlunderTracker, bannerText } from '../src/blunder.js';
 import { applyMove, sanOf } from '../src/san.js';
 import { realEngine } from './sf-helper.js';
 
@@ -181,3 +181,34 @@ test('real Stockfish: takeback after a blunder does not re-flag; no flag without
   done();
   assert.equal(out.length, 0);
 });
+
+test('real Stockfish: user soft blunder (~1.5 pawn tactical slip Bd3) -> soft_blunder, user_soft mark & EN/KO banners', async () => {
+  const fen = 'r1b1kb1r/pp2pppp/1qn2n2/2pp4/3P1B2/2P1PN2/PP3PPP/RN1QKB1R w KQkq - 2 6';
+  const { seen } = await run(fen, [], ['f1d3'], 'w');
+  const v = seen.at(-1);
+  console.log('user soft blunder (Bd3):', v && JSON.stringify({ kind: v.kind, severity: v.severity, markKind: v.markKind, san: v.move.san, best: v.best, lossCp: v.classification.lossCp, drop: v.classification.drop.toFixed(3), text: v.text }));
+  assert.equal(v?.kind, 'user');
+  assert.equal(v?.severity, 'soft_blunder');
+  assert.equal(v?.markKind, 'user_soft');
+  assert.equal(v?.move?.san, 'Bd3');
+  assert.ok(v?.best?.san && v.best.san !== 'Bd3');
+  assert.match(v.text, /^Soft blunder: lost ~\d+\.\d pawns, better was /);
+  assert.match(bannerText(v, { lang: 'ko' }), /^경미한 실수: ~\d+\.\d 폰 손실, 최선수는 /);
+});
+
+test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder, opp_soft mark & EN/KO banners (revealed + redacted)', async () => {
+  const fen = 'rn1qkb1r/pp3ppp/2p1pn2/3p1b2/2PP4/1QN2N2/PP2PPPP/R1B1KB1R b KQkq - 2 6';
+  const { seen } = await run(fen, [], ['f8d6'], 'w'); // user is White; Black's Bd6 is opponent's soft blunder
+  const v = seen.at(-1);
+  console.log('opp soft blunder (Bd6):', v && JSON.stringify({ kind: v.kind, severity: v.severity, markKind: v.markKind, san: v.move.san, best: v.best, lossCp: v.classification.lossCp, drop: v.classification.drop.toFixed(3), text: v.text }));
+  assert.equal(v?.kind, 'opp');
+  assert.equal(v?.severity, 'soft_blunder');
+  assert.equal(v?.markKind, 'opp_soft');
+  assert.equal(v?.move?.san, 'Bd6');
+  assert.ok(v?.best?.san);
+  assert.match(v.text, /^Opponent slipped! Press the edge: /);
+  assert.equal(bannerText(v, { revealMove: false, lang: 'en' }), 'Opponent slipped! Look for the best reply.');
+  assert.match(bannerText(v, { revealMove: true, lang: 'ko' }), /^상대 실수! 이점을 잡으세요: /);
+  assert.equal(bannerText(v, { revealMove: false, lang: 'ko' }), '상대 실수! 최선수를 찾아보세요.');
+});
+

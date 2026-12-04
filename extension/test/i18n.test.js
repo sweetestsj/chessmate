@@ -173,6 +173,22 @@ test('threats, mate, blunder, recap, feedback, modes, openings, hints: Korean ph
   assert.ok(HANGUL_RE.test(oppBannerHiddenKo) && !oppBannerHiddenKo.includes('Qxh5'));
   const oppBannerShownKo = bannerText({ kind: 'opp', best: { san: 'Qxh5' } }, { revealMove: true, lang: 'ko' });
   assert.match(oppBannerShownKo, /상대 블런더.*Qxh5/);
+  assert.equal(
+    bannerText({ kind: 'user', severity: 'soft_blunder', classification: { level: 'soft_blunder', lossCp: 150 }, best: { san: 'Qc2' } }, { lang: 'ko' }),
+    '경미한 실수: ~1.5 폰 손실, 최선수는 Qc2',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: true, lang: 'ko' }),
+    '상대 실수! 이점을 잡으세요: Qxb2',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false, lang: 'ko' }),
+    '상대 실수! 최선수를 찾아보세요.',
+  );
+  assert.equal(t('banner.userSoftLabel', {}, 'en'), 'Your soft blunder');
+  assert.equal(t('banner.userSoftLabel', {}, 'ko'), '내 경미한 실수');
+  assert.equal(t('banner.oppSoftLabel', {}, 'en'), 'Opponent slip');
+  assert.equal(t('banner.oppSoftLabel', {}, 'ko'), '상대 경미한 실수');
 
   // 5. Recap & Feedback takeaway (including allowed forced mate detection in KO)
   const history = [

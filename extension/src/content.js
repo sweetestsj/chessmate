@@ -385,13 +385,21 @@ export function start(doc = document, opts = {}) {
   let blunderOn = true;
   let blunderReady = typeof storage?.get !== 'function';
   let blunderTouched = false;
+  const isSoftVerdict = (v) => (v?.severity || v?.level || v?.classification?.level) === 'soft_blunder';
   const formatBlunderBanner = (v) => {
     if (!v) return null;
+    const soft = isSoftVerdict(v);
+    const variant = soft ? `${v.kind}_soft` : v.kind;
     if (v.kind === 'opp') {
       const revealMove = hintLevelReady && hintLevel === 'full';
-      return { kind: 'opp', text: bannerText(v, { revealMove, lang: currentLang }) };
+      return { kind: v.kind, variant, severity: soft ? 'soft_blunder' : 'blunder', text: bannerText(v, { revealMove, lang: currentLang }) };
     }
-    return { kind: v.kind, text: v.classification ? bannerText(v, { lang: currentLang }) : v.text };
+    return {
+      kind: v.kind,
+      variant,
+      severity: soft ? 'soft_blunder' : 'blunder',
+      text: v.classification ? bannerText(v, { lang: currentLang }) : v.text,
+    };
   };
   const refreshBlunderBanner = () => {
     if (disabled) return;
@@ -521,8 +529,9 @@ export function start(doc = document, opts = {}) {
     lang: currentLang,
     render: (sel, res, fen) => {
       if (!board || !isLiveAssistAllowed() || !hintLevelReady) return;
-      // Opponent just blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
-      const take = blunder && blunder.kind === 'opp' && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
+      // Opponent just hard-blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
+      // Soft opponent blunders show the teal ?! board mark + teal banner without forcing the giant pulsing gold arrow override.
+      const take = blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
         ? applyMode('orthodox', res, fen, { lang: currentLang }) : null;
       const cachedAnalysis = suggestions.getCached()?.res || res;
       const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
@@ -747,10 +756,12 @@ export function start(doc = document, opts = {}) {
     blunder = v && blunderReady && blunderOn && isLiveAssistAllowed() ? v : null;
     refreshBlunderBanner();
     if (board) {
-      if (blunder) showBlunderMarks(board, { kind: blunder.kind, square: blunder.move.to }, doc);
+      if (blunder) showBlunderMarks(board, { kind: blunder.kind, severity: blunder.severity || blunder.level || 'blunder', markKind: blunder.markKind, square: blunder.move.to }, doc);
       else clearBlunderMarks(board);
     }
-    if (isLiveAssistAllowed() && ((prev && prev.kind === 'opp') || (blunder && blunder.kind === 'opp'))) suggestions.redraw(); // arrow emphasis on/off
+    const hadHardOpp = !!(prev && prev.kind === 'opp' && !isSoftVerdict(prev));
+    const hasHardOpp = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder));
+    if (isLiveAssistAllowed() && (hadHardOpp || hasHardOpp)) suggestions.redraw(); // arrow emphasis on/off
   };
 
   const clearBlunderUi = () => {

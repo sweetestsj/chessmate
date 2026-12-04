@@ -5,7 +5,7 @@ import {
   drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats,
   drawMateSequence, clearMateSequence,
   drawPieceHint, clearPieceHint,
-  showBlunderMarks, clearBlunderMarks, createOverlayController,
+  drawBlunderMark, showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
 
 test('squareCenter unflipped', () => {
@@ -354,3 +354,40 @@ test('overlay drawPieceHint/clearPieceHint: emerald origin ring only (no arrow/d
   ctrl.clear();
   assert.equal(findOverlay(board), null);
 });
+
+test('overlay drawBlunderMark supports severity: soft_blunder for user & opp (flip-aware, pointer-events none, reducedMotion, 6-layer isolated)', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+  const timers = [];
+  const timerOpts = { setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {} };
+
+  // User soft blunder: amber square + dashed border + round ? badge
+  drawBlunderMark(board, { kind: 'user', severity: 'soft_blunder', square: 'd3' }, doc, timerOpts);
+  let layer = findOverlay(board).querySelector('[data-chessmate-marks]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.attrs['data-chessmate-marks'], 'user_soft');
+  assert.equal(layer.attrs['data-chessmate-severity'], 'soft_blunder');
+  assert.equal(layer.children[0].attrs.fill, '#f59f00');
+  assert.ok(layer.children[0].attrs['stroke-dasharray']);
+  assert.equal(layer.children[1].tag, 'circle');
+  assert.equal(layer.children[2].textContent, '?');
+  const unflippedX = Number(layer.children[0].attrs.x);
+
+  // Flipped opponent soft blunder: soft teal tint + dashed teal ring + diamond ?! badge
+  const ctrl = createOverlayController(board, doc);
+  ctrl.drawBlunderMark({ kind: 'opp', severity: 'soft_blunder', square: 'd3' }, true, { ...timerOpts, reducedMotion: true });
+  layer = findOverlay(board).querySelector('[data-chessmate-marks]');
+  assert.equal(layer.attrs['data-chessmate-marks'], 'opp_soft');
+  assert.equal(layer.attrs['data-chessmate-severity'], 'soft_blunder');
+  assert.notEqual(Number(layer.children[0].attrs.x), unflippedX);
+  assert.equal(layer.children[0].attrs.fill, '#20c997');
+  assert.ok(layer.children[1].attrs['stroke-dasharray']);
+  assert.equal(layer.children[2].tag, 'polygon');
+  assert.equal(layer.children[3].textContent, '?!');
+  const animCount = (n) => n.children.reduce((acc, c) => acc + (/^animate/.test(c.tag) ? 1 : 0) + animCount(c), 0);
+  assert.equal(animCount(layer), 0, 'reducedMotion drops animations');
+
+  clearBlunderMarks(board);
+  assert.equal(findOverlay(board), null);
+});
+

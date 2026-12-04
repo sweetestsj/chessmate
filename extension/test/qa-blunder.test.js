@@ -454,12 +454,12 @@ function boardSetup(cls) {
 const all = (n, out = []) => { out.push(n); n.children.forEach((c) => all(c, out)); return out; };
 
 test('marks: every corner square, both orientations, stays inside the viewBox and badge never leaves the board', () => {
-  for (const orient of ['w', 'b']) for (const sqr of ['a1', 'a8', 'h1', 'h8', 'd4']) for (const kind of ['user', 'opp']) {
+  for (const orient of ['w', 'b']) for (const sqr of ['a1', 'a8', 'h1', 'h8', 'd4']) for (const kind of ['user', 'opp', 'user_soft', 'opp_soft']) {
     const b = squareBox(sqr, orient);
     assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.size <= 100 && b.y + b.size <= 100, `${sqr}/${orient}`);
     const spec = blunderMarkShapes(kind, sqr, orient);
     for (const sh of spec.shapes) for (const k of ['x', 'y', 'cx', 'cy']) if (k in sh.attrs && sh.tag !== 'rect') assert.ok(sh.attrs[k] >= 0 && sh.attrs[k] <= 100, `${sh.tag}.${k}`);
-    const badge = spec.shapes.find((s) => s.tag === 'circle' && s.attrs.r > 4 && kind === 'user');
+    const badge = spec.shapes.find((s) => s.tag === 'circle' && s.attrs.r >= 4 && (kind === 'user' || kind === 'user_soft'));
     // the overlay svg is overflow:visible, so a corner badge may overhang the board edge slightly but must stay near it
     if (badge) assert.ok(badge.attrs.cx + badge.attrs.r <= 103 && badge.attrs.cx - badge.attrs.r >= -3 && badge.attrs.cy - badge.attrs.r >= -3 && badge.attrs.cy + badge.attrs.r <= 103, `badge far off board at ${sqr}/${orient}`);
   }
