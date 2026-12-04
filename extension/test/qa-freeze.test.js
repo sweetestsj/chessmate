@@ -204,7 +204,8 @@ test('engine never answers uciok => timeout path: bounded Worker creation, no ru
     content.__resetEngine(); workerMode = 'silent'; workersCreated = 0;
     const dom = createDom(); const clock = createClock(); globalThis.MutationObserver = dom.MutationObserver;
     const page = dom.makeLivePage();
-    content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc: { pathname: '/game/live/9' } });
+    const optStorage = { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} };
+    content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc: { pathname: '/game/live/9' }, storage: optStorage });
     for (let i = 0; i < 120; i++) {
       page.board.setAttribute('class', `board t${i}`); await tick(); clock.advance(300); await new Promise((r) => realSetTimeout(r, 8));
     }
@@ -453,9 +454,15 @@ test('warning setters are idempotent (no mutation churn) and survive panel destr
   assert.ok(dom.doc.querySelector('[data-chessmate-warning]'));
 });
 
-test('live-game page: warning present on every live URL variant, never on bot/analysis/puzzle; no auto-disable after hostile load', async () => {
+test('live-game page: default OFF has no warning; opt-in warning present on every live URL variant, never on bot/analysis/puzzle; no auto-disable after hostile load', async () => {
+  for (const p of ['/game/live/1', '/live', '/GAME/123', '/play/computer', '/analysis', '/puzzles/rated', '/game/review/5']) {
+    const { dom } = await boot({ loc: { pathname: p } });
+    const w = warnOf(dom);
+    assert.ok(!w || w.style.display === 'none', `${p} default OFF`);
+  }
+  const optStorage = { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} };
   for (const [p, want] of [['/game/live/1', true], ['/live', true], ['/GAME/123', true], ['/play/computer', false], ['/analysis', false], ['/puzzles/rated', false], ['/game/review/5', false]]) {
-    const { dom, clock, page } = await boot({ loc: { pathname: p } });
+    const { dom, clock, page } = await boot({ loc: { pathname: p }, storage: optStorage });
     const w = warnOf(dom);
     assert.equal(!!w && w.style.display === 'block', want, p);
     // hostile load: clocks, ads, 3000 board mutations, a move: ChessMate must stay on and the warning must stay as-is
@@ -466,9 +473,10 @@ test('live-game page: warning present on every live URL variant, never on bot/an
   }
 });
 
-test('SPA navigation matrix: warning follows the URL through live -> bot -> live -> analysis -> live', async () => {
+test('SPA navigation matrix: opt-in warning follows the URL through live -> bot -> live -> analysis -> live', async () => {
+  const optStorage = { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} };
   const loc = { pathname: '/game/live/1' };
-  const { dom, clock, page } = await boot({ loc });
+  const { dom, clock, page } = await boot({ loc, storage: optStorage });
   const shown = () => warnOf(dom)?.style.display === 'block';
   assert.equal(shown(), true);
   for (const [p, want] of [['/play/computer', false], ['/Game/Live/22', true], ['/analysis', false], ['/live', true], ['/puzzles', false], ['/game/daily/3', true]]) {

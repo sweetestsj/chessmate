@@ -9,6 +9,7 @@ import { watchBoard, createTurnController, readState } from '../src/turn.js';
 import { createPanel } from '../src/panel.js';
 import { findMovePath } from '../src/san.js';
 import { createBlunderTracker } from '../src/blunder.js';
+import { LIVE_WARNING_KEY } from '../src/fairplay.js';
 
 // ---- harness: fake Stockfish worker + chess.com-shaped page + fake timers -----------------------------------------
 let workersCreated = 0;
@@ -28,14 +29,14 @@ const content = await import('../src/content.js');
 
 async function settle(clock, ms = 1000, step = 40) { for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); } }
 
-async function boot({ moves = [], loc = { pathname: '/game/188498952154' }, storage, watchdog, onQuery } = {}) {
+async function boot({ moves = [], loc = { pathname: '/game/188498952154' }, storage, watchdog, onQuery, chromeApi } = {}) {
   content.__resetEngine();
   workerMode = 'ok'; workersCreated = 0;
   const dom = createDom({ onQuery });
   const clock = createClock();
   globalThis.MutationObserver = dom.MutationObserver;
   const page = dom.makeLivePage({ moveListEmpty: !moves.length, moves });
-  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, storage, watchdog });
+  const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, storage, watchdog, chromeApi });
   await settle(clock, 1500);
   return { dom, clock, page, watcher, loc };
 }
@@ -285,8 +286,19 @@ test('isLiveGameVsPerson URL classification', () => {
   assert.equal(isLiveGameVsPerson({}), false);
 });
 
-test('live game page shows a prominent warning in the panel (no dismiss, survives collapse), not on /play/computer', async () => {
-  const { dom, clock } = await boot();
+test('live game page: widget has no red warning by default; opt-in chessmate.liveWarning shows warning (no dismiss, survives opp turn), never on /play/computer', async () => {
+  // Default OFF: widget is clean on a live game page
+  const def = await boot();
+  const defWarn = panelOf(def.dom).children.find((c) => c.getAttribute('data-chessmate-warning'));
+  assert.ok(!defWarn || defWarn.style.display === 'none', 'default: no red live-game warning in widget');
+  assert.equal(panelOf(def.dom).style.display, 'block');
+  assert.ok(!panelOf(def.dom).textContent.includes(LIVE_WARNING_TEXT));
+  def.dom.movePiece('c2', 'c4'); await settle(def.clock, 500);
+  assert.ok(!defWarn || defWarn.style.display === 'none', 'default: stays hidden on opponent turn');
+
+  // Opt-in ON: live game vs person shows prominent warning in panel
+  const optStorage = { get: async (k) => ({ [k]: k === LIVE_WARNING_KEY ? true : undefined }), set: async () => {} };
+  const { dom, clock } = await boot({ storage: optStorage });
   const warn = panelOf(dom).children.find((c) => c.getAttribute('data-chessmate-warning'));
   assert.ok(warn, 'warning element in the panel');
   assert.ok(warn.textContent.includes(LIVE_WARNING_TEXT));
@@ -298,21 +310,105 @@ test('live game page shows a prominent warning in the panel (no dismiss, survive
   dom.movePiece('c2', 'c4'); await settle(clock, 500);
   assert.notEqual(panelOf(dom).style.display, 'none');
   assert.equal(warn.style.display, 'block');
-  // computer game: no warning
-  const c = await boot({ loc: { pathname: '/play/computer' } });
+  // computer game: no warning even when opt-in is enabled
+  const c = await boot({ loc: { pathname: '/play/computer' }, storage: optStorage });
   const p = panelOf(c.dom);
   assert.ok(!p || !p.children.find((x) => x.getAttribute('data-chessmate-warning') && x.style.display !== 'none'));
 });
 
-test('SPA navigation: warning appears/disappears when the URL changes', async () => {
+test('SPA navigation: warning stays off by default; when enabled it follows live URLs only', async () => {
+  // Default OFF across SPA transitions
+  const locDef = { pathname: '/play/computer' };
+  const def = await boot({ loc: locDef });
+  const defWarnEl = () => panelOf(def.dom)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
+  assert.ok(!defWarnEl() || defWarnEl().style.display === 'none');
+  locDef.pathname = '/game/live/777'; def.page.board.className = 'board x'; await tick(); await settle(def.clock, 400);
+  assert.ok(!defWarnEl() || defWarnEl().style.display === 'none');
+
+  // Opt-in ON: appears on /game/live/777, disappears on /analysis
+  const optStorage = { get: async (k) => ({ [k]: k === LIVE_WARNING_KEY ? true : undefined }), set: async () => {} };
   const loc = { pathname: '/play/computer' };
-  const { dom, clock, page } = await boot({ loc });
+  const { dom, clock, page } = await boot({ loc, storage: optStorage });
   const warnEl = () => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
   assert.ok(!warnEl() || warnEl().style.display === 'none');
   loc.pathname = '/game/live/777'; page.board.className = 'board x'; await tick(); await settle(clock, 400);
   assert.equal(warnEl().style.display, 'block');
   loc.pathname = '/analysis'; page.board.className = 'board y'; await tick(); await settle(clock, 400);
   assert.equal(warnEl().style.display, 'none');
+});
+
+test('liveWarning: storage.onChanged toggles immediately (user & opp turn), anti-flash startup guard, and liveWarningTouched race guard', async () => {
+  // 1) Anti-flash startup guard: pending storage hides warning until resolved; resolves true -> shows cleanly; resolves false -> zero flash
+  let resolveLive;
+  const listeners = [];
+  const slowStorage = {
+    get: (k) => (k === LIVE_WARNING_KEY ? new Promise((r) => { resolveLive = r; }) : Promise.resolve({})),
+    set: async () => {},
+  };
+  const api = {
+    runtime: globalThis.chrome.runtime,
+    storage: { local: slowStorage, onChanged: { addListener: (fn) => listeners.push(fn) } },
+  };
+  content.__resetEngine();
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+  dom.makeLivePage();
+  const w = content.start(dom.doc, {
+    setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+    loc: { pathname: '/game/live/801' }, chromeApi: api, storage: slowStorage,
+  });
+  await settle(clock, 500);
+  const warnEl = () => panelOf(dom)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
+  assert.ok(!warnEl() || warnEl().style.display === 'none', 'anti-flash: hidden while loadLiveWarning pending');
+  resolveLive({ [LIVE_WARNING_KEY]: true });
+  await tick();
+  assert.equal(warnEl().style.display, 'block', 'shows once loadLiveWarning resolves true');
+
+  // Toggle OFF via storage.onChanged -> hides immediately on user turn
+  for (const fn of listeners) fn({ [LIVE_WARNING_KEY]: { newValue: false } }, 'local');
+  await tick();
+  assert.equal(warnEl().style.display, 'none', 'onChanged false hides warning immediately');
+  assert.equal(panelOf(dom).style.display, 'block');
+
+  // Opponent turn: toggling ON shows warning immediately, toggling OFF hides it
+  dom.movePiece('c2', 'c4'); await settle(clock, 500);
+  for (const fn of listeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+  await tick();
+  assert.equal(warnEl().style.display, 'block', 'onChanged true shows warning on opponent turn');
+  for (const fn of listeners) fn({ [LIVE_WARNING_KEY]: { newValue: false } }, 'local');
+  await tick();
+  assert.equal(warnEl().style.display, 'none', 'onChanged false hides warning on opponent turn');
+  w.stop();
+
+  // 2) liveWarningTouched race guard: stale initial loadLiveWarning resolving false does NOT overwrite onChanged true
+  let resolveSlowFalse;
+  const raceListeners = [];
+  const raceStorage = {
+    get: (k) => (k === LIVE_WARNING_KEY ? new Promise((r) => { resolveSlowFalse = r; }) : Promise.resolve({})),
+    set: async () => {},
+  };
+  const raceApi = {
+    runtime: globalThis.chrome.runtime,
+    storage: { local: raceStorage, onChanged: { addListener: (fn) => raceListeners.push(fn) } },
+  };
+  const domRace = createDom();
+  const clockRace = createClock();
+  globalThis.MutationObserver = domRace.MutationObserver;
+  domRace.makeLivePage();
+  const wRace = content.start(domRace.doc, {
+    setTimer: clockRace.setTimer, clearTimer: clockRace.clearTimer, now: clockRace.now,
+    loc: { pathname: '/game/live/802' }, chromeApi: raceApi, storage: raceStorage,
+  });
+  await settle(clockRace, 500);
+  for (const fn of raceListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+  await tick();
+  const raceWarn = () => panelOf(domRace)?.children.find((c) => c.getAttribute('data-chessmate-warning'));
+  assert.equal(raceWarn().style.display, 'block');
+  resolveSlowFalse({ [LIVE_WARNING_KEY]: false });
+  await tick();
+  assert.equal(raceWarn().style.display, 'block', 'stale loadLiveWarning must not clobber liveWarningTouched');
+  wRace.stop();
 });
 
 test('move rows mounted outside the known move-list containers still trigger a re-read', async () => {

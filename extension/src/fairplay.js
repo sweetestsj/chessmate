@@ -3,6 +3,8 @@
 import { normalizeLang, t } from './i18n.js';
 
 export const FAIRPLAY_KEY = 'chessmate.fairplayDismissed';
+export const LIVE_WARNING_KEY = 'chessmate.liveWarning';
+export const DEFAULT_LIVE_WARNING = false;
 export const BANNER_ATTR = 'data-chessmate-fairplay';
 export const FAIRPLAY_TITLE = 'Fair-play reminder';
 export const FAIRPLAY_TEXT =
@@ -24,6 +26,26 @@ export function fairplayCopy(lang = 'en') {
 }
 
 function defaultStorage() { return globalThis.chrome?.storage?.local; }
+
+export const normalizeLiveWarning = (v) => (typeof v === 'boolean' ? v : DEFAULT_LIVE_WARNING);
+
+export async function loadLiveWarning(storage = defaultStorage()) {
+  try {
+    const v = storage ? (await storage.get(LIVE_WARNING_KEY))?.[LIVE_WARNING_KEY] : undefined;
+    return normalizeLiveWarning(v);
+  } catch {
+    return DEFAULT_LIVE_WARNING;
+  }
+}
+
+export async function saveLiveWarning(enabled, storage = defaultStorage()) {
+  const v = !!enabled;
+  if (!storage) return v;
+  try {
+    await storage.set({ [LIVE_WARNING_KEY]: v });
+  } catch { /* ignore: applies for this session */ }
+  return v;
+}
 
 /** True once the user dismissed the banner. Storage failure => not dismissed (fail visible). */
 export async function isDismissed(storage = defaultStorage()) {

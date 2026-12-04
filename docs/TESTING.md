@@ -28,7 +28,7 @@ Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku
 ## 2. Configure (options page)
 1. On the extension card: **Details -> Extension options** (opens a tab).
 2. Check the red fair-play notice and green learning-mode notice are always visible.
-3. Default state: **Use AI (LLM) for explanations** is **unchecked** (instant engine-backed explanations are used by default). Saving with no API key succeeds cleanly with `"Saved."` and no missing-key warning.
+3. Default state: **Use AI (LLM) for explanations** is **unchecked** (instant engine-backed explanations are used by default) and **Show live-game fair-play warning in widget** is **unchecked** (`chessmate.liveWarning = false`). Saving with no API key succeeds cleanly with `"Saved."` and no missing-key warning.
 4. Optional AI opt-in: check **Use AI (LLM) for explanations**, pick a provider, optionally a model (blank = default), paste your API key, **Save**. Expect `"Saved."`.
 5. Validation: endpoint `http://example.com` -> "Not saved" with a field error; key with a space -> error; **Use AI** checked with empty key -> saved with a warning that instant engine explanations stay active until a key is added.
 6. Custom endpoint (e.g. `https://openrouter.ai/api/v1/chat/completions`): Chrome shows a **permissions prompt** for that single host. Allow -> "Saved."; Deny -> warning that calls will fail. Built-in provider hosts and empty endpoint must NOT prompt.
@@ -37,11 +37,13 @@ Default models when Model is blank: OpenAI `gpt-6-luna`, Anthropic `claude-haiku
 ## 3. Verification checklist on chess.com
 Use an **unrated** game vs computer or a puzzle/analysis board (don't use engine help in rated games).
 
-Banner (M4)
+Banner (M4) & live-game widget warning option (issue #54)
 - [ ] On first visit to an `https://www.chess.com/*` page a red fair-play banner shows at the top.
 - [ ] Click **I understand**: it disappears; reload and open another chess.com tab: it stays gone.
 - [ ] Clear it again: DevTools -> Application -> Extension storage, or `chrome.storage.local.remove('chessmate.fairplayDismissed')` in the service worker console; banner returns.
 - [ ] Banner does not cover/break move buttons badly; nothing is disabled when it shows.
+- [ ] **Widget warning off by default (`#liveWarning` unchecked):** on a live human game (`/game/live/<id>` / `/live`), the ChessMate widget renders cleanly with **no** red live-game warning box inside the panel, while the permanent red fair-play reminder remains visible on the Options page.
+- [ ] **Widget warning opt-in & live toggle (`#liveWarning` checked):** checking **Show live-game fair-play warning in widget** in Options immediately shows the non-dismissable red warning inside the widget on active live human games (localized in English / 한국어, never on `/play/computer`, `/analysis`, `/puzzles`, lobby/game-over, or when `"I'll play myself"` Self-play mode is active); unchecking immediately removes it without reload or startup flash.
 
 Board parsing (M1/M2)
 - [ ] Game vs computer as White and as Black (flipped board): no console errors from ChessMate.
@@ -171,7 +173,7 @@ Report failures as GitHub issues (label `bug`) with console output and the chess
 
 ## Tab freeze / "Page Unresponsive" check (issue #20)
 1. Reload the extension (`chrome://extensions` -> reload) and, for incognito, make sure **Allow in Incognito** is on.
-2. In an incognito window open a live game (`chess.com/game/<id>`) and play a move (e.g. c2-c4). The tab must stay responsive; the ChessMate panel must show a red **"Live game vs a person: engine help violates chess.com fair-play policy"** warning (it cannot be dismissed; it is warning-only, ChessMate is not disabled).
+2. In an incognito window open a live game (`chess.com/game/<id>`) and play a move (e.g. c2-c4). The tab must stay responsive; by default the panel shows no red live-game warning box, and if **Show live-game fair-play warning in widget** is enabled in Options the panel shows the red **"Live game vs a person: engine help violates chess.com fair-play policy"** warning (not dismissable; warning-only, ChessMate is not disabled).
 3. On `/play/computer` and on analysis/puzzles/review pages the red warning must not appear.
 4. If ChessMate ever slows the tab it switches itself off and shows "ChessMate paused on this tab ..." (bottom-right); reload to retry.
 

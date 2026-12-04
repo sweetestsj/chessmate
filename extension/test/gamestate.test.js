@@ -267,7 +267,7 @@ test('left global <nav> links (Play, Puzzles, Learn) and unselected New Game tab
 });
 
 // ---- 4. Live game start (move 0, user is White) & mid-game -------------------------------------------------------
-test('live game start (move 0, user as White): activates and renders move 1 recommendation + live warning', async () => {
+test('live game start (move 0, user as White): activates and renders move 1 recommendation (default no live warning; opt-in shows warning)', async () => {
   resetHarness();
   const dom = createDom();
   const clock = createClock();
@@ -295,8 +295,22 @@ test('live game start (move 0, user as White): activates and renders move 1 reco
   assert.ok(p.textContent.includes('e4'), 'shows move 1 SAN recommendation');
   assert.ok(p.textContent.includes('Source: Engine'), 'shows Source: Engine by default');
   assert.equal(llmCalls, 0, 'useAi: false default triggers 0 LLM calls');
-  assert.equal(warnOf(dom).style.display, 'block', 'live warning shown on live vs person');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'live warning off by default on live vs person');
   watcher.stop();
+
+  // Opt-in ON: live warning shown at move 0
+  resetHarness();
+  const domOpt = createDom();
+  const clockOpt = createClock();
+  globalThis.MutationObserver = domOpt.MutationObserver;
+  addGlobalNav(domOpt);
+  domOpt.makeLivePage({ moveListEmpty: true });
+  domOpt.body.appendChild(el(domOpt, 'button', 'abort-button', 'Abort'));
+  const optStorage = { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} };
+  const wOpt = content.start(domOpt.doc, { setTimer: clockOpt.setTimer, clearTimer: clockOpt.clearTimer, now: clockOpt.now, loc, storage: optStorage });
+  await settle(clockOpt, 1200);
+  assert.equal(warnOf(domOpt).style.display, 'block', 'opt-in live warning shown on live vs person');
+  wOpt.stop();
 });
 
 test('mid-game live URLs (/game/<id>, /game/daily/<id>, /live/game/<id>, /live) are active', () => {
@@ -510,8 +524,8 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
 
   assert.equal(workersCreated, 1, 'Stockfish lazily loaded only after game became active');
   assert.ok(findOverlay(page.board), 'move 1 arrow shown');
-  assert.equal(panelOf(dom).style.display, 'flex', 'panel + live warning shown');
-  assert.equal(warnOf(dom).style.display, 'block');
+  assert.equal(panelOf(dom).style.display, 'block', 'panel shown without live warning by default');
+  assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'live warning off by default');
   assert.ok(findBanner(dom.doc), 'M4 banner shown once active');
 
   // Add blunder mark + start slow engine search + slow LLM rationale before game over hits
@@ -553,7 +567,7 @@ test('SPA lifecycle: lobby -> live game -> game over -> lobby with reused board 
   win.dispatch('popstate');
   await tick(); await settle(clock, 1200);
   assert.ok(findOverlay(page.board), 're-activates on popstate to live game');
-  assert.equal(panelOf(dom).style.display, 'flex');
+  assert.equal(panelOf(dom).style.display, 'block');
 
   // 4) replaceState back to lobby -> deactivates cleanly to compact bar
   win.history.replaceState({}, '', '/play/online');
@@ -949,7 +963,7 @@ test('opponent turn keeps control bar + Vibe selector + active user blunder bann
     await settle(clock, 800);
 
     assertBarOnly(dom, 'Waiting for opponent…', { allowWarning: true });
-    assert.equal(warnOf(dom)?.style.display, 'block', 'live warning remains visible on opponent turn');
+    assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'live warning off by default on opponent turn');
     assert.equal(bannerOf(dom)?.getAttribute('data-chessmate-banner'), 'user', 'user blunder banner remains visible on opponent turn');
     assert.equal(bannerOf(dom)?.style.display, 'block');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), null, 'best-move arrow hidden on opponent turn');
@@ -971,6 +985,25 @@ test('opponent turn keeps control bar + Vibe selector + active user blunder bann
     assert.equal(bannerOf(dom)?.style.display, 'block', 'user blunder banner remains visible after Vibe click');
 
     watcher.stop();
+
+    // When chessmate.liveWarning is enabled, live warning stays visible on opponent turn
+    store['chessmate.liveWarning'] = true;
+    const domWarn = createDom();
+    const clockWarn = createClock();
+    globalThis.MutationObserver = domWarn.MutationObserver;
+    const locWarn = { pathname: '/game/live/1002b' };
+    const winWarn = makeSpaWin(locWarn);
+    domWarn.doc.defaultView = winWarn;
+    const pageWarn = domWarn.makeLivePage({ moveListEmpty: true });
+    domWarn.body.appendChild(el(domWarn, 'button', 'abort-button', 'Abort'));
+    const wWarn = content.start(domWarn.doc, { setTimer: clockWarn.setTimer, clearTimer: clockWarn.clearTimer, now: clockWarn.now, loc: locWarn, win: winWarn, storage });
+    await settle(clockWarn, 1200);
+    domWarn.movePiece('g2', 'g4');
+    pageWarn.addMove('g4');
+    await tick();
+    await settle(clockWarn, 800);
+    assert.equal(warnOf(domWarn)?.style.display, 'block', 'opt-in live warning remains visible on opponent turn');
+    wWarn.stop();
   } finally {
     globalThis.Worker = OrigWorker;
   }

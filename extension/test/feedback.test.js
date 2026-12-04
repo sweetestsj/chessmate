@@ -22,7 +22,7 @@ import { buildPostGamePrompt, explainPostGame, sanitizePostGame, SETTINGS_KEY } 
 import { handleMessage } from '../src/background.js';
 import { createPanel, findPanel, BAR_HEIGHT, FEEDBACK_ROW_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT } from '../src/panel.js';
 import { findOverlay } from '../src/overlay.js';
-import { findBanner } from '../src/fairplay.js';
+import { findBanner, LIVE_WARNING_KEY } from '../src/fairplay.js';
 import { applyMove, positionKey, sanOf } from '../src/san.js';
 import { realEngine } from './sf-helper.js';
 import { createDom, createClock, tick } from './fakedom.js';
@@ -898,13 +898,18 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(findOverlay(pageD.board), null, 'settled feedbackMode: true still 0 overlays');
     assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Recording');
 
-    // Live storage.onChanged toggles feedbackMode OFF mid-game -> live assistance starts cleanly
+    // Live storage.onChanged toggles feedbackMode OFF mid-game -> live assistance starts cleanly (liveWarning remains off by default)
     for (const fn of deferredListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: false } }, 'local');
     await settle(clockD, 600);
     assert.ok(goCalls >= 1, 'toggling feedbackMode OFF mid-game resumes live analysis');
     assert.ok(findOverlay(pageD.board)?.querySelector('[data-chessmate-arrow]'), 'toggling OFF renders live arrow');
     assert.ok(findOverlay(pageD.board)?.querySelector('[data-chessmate-threats]'), 'toggling OFF renders live threats');
-    assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'block', 'toggling OFF shows live warning on live URL');
+    assert.ok(!domD.doc.querySelector('[data-chessmate-warning]') || domD.doc.querySelector('[data-chessmate-warning]').style.display === 'none', 'live warning stays off by default when feedbackMode toggles OFF');
+
+    // Opting in to liveWarning via storage.onChanged shows warning immediately while feedbackMode is OFF
+    for (const fn of deferredListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+    await settle(clockD, 100);
+    assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'block', 'enabling liveWarning shows live warning on live URL');
 
     // Live storage.onChanged toggles feedbackMode back ON -> immediately strips all live overlays, warning & banner
     const goBeforeToggleOn = goCalls;
@@ -914,6 +919,11 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(findOverlay(pageD.board), null, 'toggling ON clears arrows/threats immediately');
     assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'toggling ON hides live warning immediately');
     assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Self-play · Recording');
+
+    // Enabling liveWarning while feedbackMode is ON keeps warning strictly hidden
+    for (const fn of deferredListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+    await settle(clockD, 100);
+    assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'liveWarning stays hidden in self-play');
     wD.stop();
 
     // #22 gate: lobby & 1-move abort in feedbackMode: true -> ZERO Stockfish/LLM/recap

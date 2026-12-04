@@ -1,8 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { isDismissed, dismiss, createBanner, maybeShowBanner, findBanner, FAIRPLAY_KEY, FAIRPLAY_TEXT } from '../src/fairplay.js';
-import { validateSettings, permissionOrigin, parseEndpoint } from '../src/settings-ui.js';
+import {
+  isDismissed, dismiss, createBanner, maybeShowBanner, findBanner,
+  FAIRPLAY_KEY, FAIRPLAY_TEXT, LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
+} from '../src/fairplay.js';
+import {
+  validateSettings, permissionOrigin, parseEndpoint,
+  LIVE_WARNING_KEY as UI_LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING as UI_DEFAULT_LIVE_WARNING,
+  normalizeLiveWarning as uiNormalizeLiveWarning, loadLiveWarning as uiLoadLiveWarning, saveLiveWarning as uiSaveLiveWarning,
+} from '../src/settings-ui.js';
 
 const memStorage = (init = {}) => { const d = { ...init }; return { d, get: async (k) => ({ [k]: d[k] }), set: async (o) => Object.assign(d, o) }; };
 function fakeDoc() {
@@ -41,6 +48,38 @@ test('banner not duplicated; storage failure fails visible', async () => {
 test('createBanner is warning-only (no disable hook)', () => {
   let n = 0; const doc = fakeDoc(); const b = createBanner({ doc, onDismiss: () => n++ });
   b.children[1].listeners.click(); assert.equal(n, 1);
+});
+
+test('liveWarning setting: defaults false, normalizes safely, persists, and re-exports via settings-ui.js', async () => {
+  assert.equal(LIVE_WARNING_KEY, 'chessmate.liveWarning');
+  assert.equal(DEFAULT_LIVE_WARNING, false);
+  assert.equal(UI_LIVE_WARNING_KEY, LIVE_WARNING_KEY);
+  assert.equal(UI_DEFAULT_LIVE_WARNING, DEFAULT_LIVE_WARNING);
+  assert.equal(uiNormalizeLiveWarning(true), true);
+  assert.equal(uiNormalizeLiveWarning('yes'), false);
+  assert.equal(typeof uiLoadLiveWarning, 'function');
+  assert.equal(typeof uiSaveLiveWarning, 'function');
+
+  for (const bad of [undefined, null, '', 0, 1, 'true', {}, []]) {
+    assert.equal(normalizeLiveWarning(bad), false);
+  }
+  assert.equal(normalizeLiveWarning(true), true);
+  assert.equal(normalizeLiveWarning(false), false);
+
+  const st = memStorage();
+  assert.equal(await loadLiveWarning(st), false);
+  assert.equal(await saveLiveWarning(true, st), true);
+  assert.equal(st.d[LIVE_WARNING_KEY], true);
+  assert.equal(await loadLiveWarning(st), true);
+  assert.equal(await saveLiveWarning(false, st), false);
+  assert.equal(await loadLiveWarning(st), false);
+
+  const bad = { get: async () => { throw new Error('x'); }, set: async () => { throw new Error('quota'); } };
+  assert.equal(await loadLiveWarning(bad), false);
+  assert.equal(await saveLiveWarning(true, bad), true);
+  assert.equal(await loadLiveWarning(null), false);
+  assert.equal(await loadLiveWarning(undefined), false);
+  assert.equal(await saveLiveWarning(true, null), true);
 });
 
 test('validateSettings', () => {
@@ -90,18 +129,71 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   assert.equal(m.permissions.length, 1);
 });
 
-test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, feedbackMode toggle, lang selector, and gemini-flash-lite-latest hint', () => {
+test('options.html & options.js expose useAi opt-in toggle, threatAlerts toggle, feedbackMode toggle, liveWarning toggle (default OFF), permanent fairplay notice, lang selector, and gemini-flash-lite-latest hint', async () => {
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
+  assert.match(html, /id="fairplay"/);
+  assert.match(html, /id="learning"/);
   assert.match(html, /id="useAi"/);
   assert.match(html, /id="threatAlerts"/);
   assert.match(html, /id="feedbackMode"/);
+  assert.match(html, /id="liveWarning"/);
   assert.match(html, /id="lang"/);
   assert.match(html, /Opponent threat alerts/);
   assert.match(html, /Feedback Mode/);
+  assert.match(html, /Show live-game fair-play warning in widget/);
   assert.match(html, /gemini-flash-lite-latest/);
   const js = readFileSync(new URL('../src/options.js', import.meta.url), 'utf8');
   assert.match(js, /useAi/);
   assert.match(js, /threatAlerts/);
   assert.match(js, /feedbackMode/);
+  assert.match(js, /liveWarning/);
   assert.match(js, /lang/);
+
+  const elems = new Map();
+  for (const id of [
+    'optionsHeading', 'fairplayTitle', 'fairplayText', 'learning', 'langLabel', 'lang',
+    'introText', 'useAi', 'useAiText', 'providerLabel', 'provider', 'endpointLabel', 'endpoint',
+    'modelLabel', 'model', 'apiKeyLabel', 'apiKey', 'blunderAlerts', 'blunderAlertsText',
+    'threatAlerts', 'threatAlertsText', 'threatPlanner', 'threatPlannerText',
+    'feedbackMode', 'feedbackModeText', 'liveWarning', 'liveWarningText', 'save', 'status',
+    'err-provider', 'err-endpoint', 'err-model', 'err-apiKey',
+  ]) {
+    const listeners = {};
+    elems.set(id, { id, value: '', checked: false, textContent: '', className: '', listeners, addEventListener(t, f) { (listeners[typeOf(t)] ||= []).push(f); } });
+  }
+  function typeOf(t) { return t; }
+  const optMem = {};
+  const onChangedListeners = [];
+  const prevDoc = globalThis.document;
+  const prevChrome = globalThis.chrome;
+  globalThis.document = { getElementById: (id) => elems.get(id) };
+  globalThis.chrome = {
+    storage: {
+      local: { get: async (k) => ({ [k]: optMem[k] }), set: async (o) => Object.assign(optMem, o) },
+      onChanged: { addListener: (fn) => onChangedListeners.push(fn) },
+    },
+    permissions: { request: async () => true },
+  };
+  try {
+    await import(`../src/options.js?m4=${Date.now()}`);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(elems.get('liveWarning').checked, false, '#liveWarning defaults unchecked');
+    assert.match(elems.get('fairplayTitle').textContent, /Fair-play reminder/);
+    assert.match(elems.get('fairplayText').textContent, /prohibits using engine/);
+    elems.get('liveWarning').checked = true;
+    for (const fn of elems.get('liveWarning').listeners.change) fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(optMem[LIVE_WARNING_KEY], true);
+    assert.equal(elems.get('status').textContent, 'Live-game fair-play warning in widget on.');
+    elems.get('liveWarning').checked = false;
+    for (const fn of elems.get('liveWarning').listeners.change) fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(optMem[LIVE_WARNING_KEY], false);
+    assert.equal(elems.get('status').textContent, 'Live-game fair-play warning in widget off.');
+    for (const fn of onChangedListeners) fn({ [LIVE_WARNING_KEY]: { newValue: true } }, 'local');
+    assert.equal(elems.get('liveWarning').checked, true);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.chrome = prevChrome;
+  }
 });

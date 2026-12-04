@@ -3,7 +3,7 @@ import { validateSettings, permissionOrigin } from './settings-ui.js';
 import { loadBlunderEnabled, saveBlunderEnabled } from './blunder.js';
 import { loadThreatAlerts, saveThreatAlerts, loadThreatPlanner, saveThreatPlanner } from './threats.js';
 import { loadFeedbackMode, saveFeedbackMode } from './feedback.js';
-import { fairplayCopy } from './fairplay.js';
+import { fairplayCopy, LIVE_WARNING_KEY, normalizeLiveWarning, loadLiveWarning, saveLiveWarning } from './fairplay.js';
 import { LANG_KEY, DEFAULT_LANG, LANGUAGES, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -42,6 +42,7 @@ function applyOptionsLang(lang) {
   setTxt('threatAlertsText', t('options.threatAlerts', {}, l));
   setTxt('threatPlannerText', t('options.threatPlanner', {}, l));
   setTxt('feedbackModeText', t('options.feedbackMode', {}, l));
+  setTxt('liveWarningText', t('options.liveWarning', {}, l));
   setTxt('save', t('options.save', {}, l));
   const ep = $('endpoint');
   if (ep && 'placeholder' in ep) ep.placeholder = t('options.endpointPlaceholder', {}, l);
@@ -74,8 +75,11 @@ async function init() {
   }
   try {
     globalThis.chrome?.storage?.onChanged?.addListener?.((ch, area) => {
-      if (area !== 'local' || !ch?.[LANG_KEY]) return;
-      currentLang = applyOptionsLang(normalizeLang(ch[LANG_KEY].newValue));
+      if (area !== 'local') return;
+      if (ch?.[LANG_KEY]) currentLang = applyOptionsLang(normalizeLang(ch[LANG_KEY].newValue));
+      if (ch?.[LIVE_WARNING_KEY] && $('liveWarning')) {
+        $('liveWarning').checked = normalizeLiveWarning(ch[LIVE_WARNING_KEY].newValue);
+      }
     });
   } catch { /* ignore */ }
 
@@ -109,6 +113,14 @@ async function init() {
     feedbackEl.addEventListener('change', () => {
       saveFeedbackMode(feedbackEl.checked);
       setStatus(t(feedbackEl.checked ? 'options.feedbackOn' : 'options.feedbackOff', {}, currentLang), 'ok');
+    });
+  }
+  const liveWarningEl = $('liveWarning');
+  if (liveWarningEl) {
+    liveWarningEl.checked = await loadLiveWarning();
+    liveWarningEl.addEventListener('change', () => {
+      saveLiveWarning(liveWarningEl.checked);
+      setStatus(t(liveWarningEl.checked ? 'options.liveWarningOn' : 'options.liveWarningOff', {}, currentLang), 'ok');
     });
   }
   $('save').addEventListener('click', async () => {
