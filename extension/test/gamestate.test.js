@@ -859,10 +859,10 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
     const watcher = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc, win, storage });
     await settle(clock, 1000);
 
-    // Pre-game lobby: 5 Vibe pills visible, default Orthodox checked, zero Stockfish/LLM/arrows
+    // Pre-game lobby: 6 Vibe pills visible (3x2), default Orthodox checked, zero Stockfish/LLM/arrows
     assertBarOnly(dom, 'Ready');
     const radios = [...vibesOf(dom).children];
-    assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
+    assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
     assert.equal(radios[0].getAttribute('aria-checked'), 'true');
     assert.equal(workersCreated, 0);
     assert.equal(llmCalls, 0);

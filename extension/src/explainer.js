@@ -150,6 +150,23 @@ export const IDEAS = {
     aim: 'coordinates pieces calmly along safe central lines',
     tip: 'Coordinate your pieces calmly along safe central squares without overextending.',
   },
+  // Dominate vibe ideas
+  'queen-promotion': {
+    aim: 'promotes a pawn into a commanding extra queen',
+    tip: 'Promote your pawn to a queen to widen your material lead decisively.',
+  },
+  'pawn-queening': {
+    aim: 'races an advanced pawn to the brink of queening',
+    tip: 'Push your advanced pawn toward the back rank to threaten a new queen.',
+  },
+  'passed-pawn-push': {
+    aim: 'advances a passed pawn down an unobstructed file toward promotion',
+    tip: 'Drive your passed pawn forward toward promotion to stretch the enemy defense.',
+  },
+  'material-crush': {
+    aim: 'wins material cleanly to widen the point differential',
+    tip: 'Capture cleanly or clear blockers to widen your material advantage further.',
+  },
 };
 
 export const IDEAS_KO = {
@@ -276,6 +293,22 @@ export const IDEAS_KO = {
   coordination: {
     aim: '안전한 중앙 라인을 따라 기물 조화를 높입니다',
     tip: '무리한 전진 없이 안전한 중앙 칸에서 기물 간 협력을 높입니다.',
+  },
+  'queen-promotion': {
+    aim: '폰을 강력한 퀸으로 승진시켜 압도적인 기물 우위를 만듭니다',
+    tip: '폰을 퀸으로 승진시켜 기물 차이를 결정적으로 벌립니다.',
+  },
+  'pawn-queening': {
+    aim: '전진한 폰을 승진 직전 칸까지 밀어붙여 퀸 승진을 노립니다',
+    tip: '전진한 폰을 승진 칸 바로 앞까지 밀어 새 퀸 위협을 만듭니다.',
+  },
+  'passed-pawn-push': {
+    aim: '패스트 폰을 막힘없이 전진시켜 퀸 승진을 압박합니다',
+    tip: '패스트 폰을 승진 칸으로 전진시켜 상대 수비를 무너뜨립니다.',
+  },
+  'material-crush': {
+    aim: '기물을 깔끔히 획득해 점수 차이를 크게 벌립니다',
+    tip: '유리한 기물을 잡거나 방해물을 치워 점수 격차를 더 벌립니다.',
   },
 };
 
@@ -950,7 +983,7 @@ export function explainMove(input, opts = {}) {
         : 'Only sound move—alternatives lose significant ground.';
     }
 
-    // n. Vibe-aware explanations (gimmicky, aggressive, defensive, solid)
+    // n. Vibe-aware explanations (gimmicky, aggressive, defensive, solid, dominate)
     const underPressure = cp != null && cp <= -300 && !f.captured && !f.check;
     const g = getIdea(idea, lang);
     if (!t && mode === 'gimmicky' && !underPressure) {
@@ -983,6 +1016,20 @@ export function explainMove(input, opts = {}) {
       else t = ko
         ? `균형을 지키며 리스크 없이 ${movKo}${josa(movKo, '을/를')} 안정적으로 배치합니다.`
         : `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
+    } else if (!t && mode === 'dominate' && !underPressure) {
+      if (f.type !== 'p' && idea === 'passed-pawn-push') t = ko
+        ? '패스트 폰의 승진 경로를 열어 새 퀸 승진을 준비합니다.'
+        : 'Clear the promotion path so your passed pawn can race toward a new queen.';
+      else if (g) t = g.tip;
+      else if (f.promotion === 'queen') t = ko
+        ? '폰을 퀸으로 승진시켜 기물 차이를 결정적으로 벌립니다.'
+        : 'Promote your pawn to a queen to widen your material lead decisively.';
+      else if (f.captured) t = ko
+        ? `${capKo}${josa(capKo, '을/를')} 잡아 기물 격차를 더 벌립니다.`
+        : `Capture the ${f.captured} to widen your material advantage.`;
+      else t = ko
+        ? `${movKo}${josa(movKo, '으로/로')} 기물 차이를 벌리고 퀸 승진을 준비합니다.`
+        : `Press your advantage with your ${f.piece} to build toward extra queens.`;
     }
 
     // o. Opening & positional principles
@@ -1077,6 +1124,10 @@ export function explainMove(input, opts = {}) {
       t = g ? g.tip : (ko
         ? '포지션 리스크를 최소화하며 안전한 칸에 기물 조화를 유지합니다.'
         : 'Keep your pieces coordinated on safe squares with minimal positional risk.');
+    } else if (mode === 'dominate' && !(cp != null && cp <= -300)) {
+      t = g ? g.tip : (ko
+        ? '기물 차이를 최대한 벌리고 폰을 퀸으로 승진시켜 압도합니다.'
+        : 'Widen your material lead and push pawns toward extra queens.');
     } else if (cp != null && cp <= -300) {
       t = ko
         ? '압박 속에서도 약한 칸을 가리고 기물들로 탄탄히 수비합니다.'

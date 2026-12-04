@@ -211,10 +211,15 @@ test('threats, mate, blunder, recap, feedback, modes, openings, hints: Korean ph
   assert.ok(mateAllowedTakeaway.split(/\s+/).length <= 25);
 
   // 6. Modes & Openings
-  assert.deepEqual(modeList('ko').map((m) => m.label), ['정석', '변칙', '공격적', '수비적', '견고함']);
+  assert.deepEqual(modeList('ko').map((m) => m.label), ['정석', '변칙', '공격적', '수비적', '견고함', '압도']);
+  assert.equal(t('mode.dominate.label', {}, 'en'), 'Dominate');
+  assert.equal(t('mode.dominate.label', {}, 'ko'), '압도');
   const modeFbKo = applyMode('gimmicky', { best: 'e2e4', lines: [{ best: 'e2e4', evalCp: 20 }] }, START_FEN, { lang: 'ko' });
   assert.equal(modeFbKo.fallback, true);
   assert.match(modeFbKo.note, HANGUL_RE);
+  const domFbKo = applyMode('dominate', { best: 'e2e4', lines: [{ best: 'e2e4', evalCp: 20 }, { best: 'd2d4', evalCp: 10 }] }, START_FEN, { lang: 'ko' });
+  assert.equal(domFbKo.fallback, true);
+  assert.match(domFbKo.note, /압도/);
 
   const opsKo = openingList('ko');
   assert.equal(opsKo.length, 15);
@@ -425,7 +430,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txt.includes('경기 요약') && txt.includes('블런더'));
   assert.ok(txt.includes('코칭 모드') && txt.includes('전체 오버레이') && txt.includes('포인트 코칭') && txt.includes('경기 후 피드백') && txt.includes('끄기'));
   assert.ok(txt.includes('플레이 모드'));
-  assert.ok(txt.includes('정석') && txt.includes('변칙') && txt.includes('견고함'));
+  assert.ok(txt.includes('정석') && txt.includes('변칙') && txt.includes('공격적') && txt.includes('수비적') && txt.includes('견고함') && txt.includes('압도'));
   assert.ok(txt.includes('오프닝') && txt.includes('이탈리안 게임'));
   assert.ok(txt.includes('힌트') && txt.includes('기물') && txt.includes('화살표'));
 
@@ -456,7 +461,14 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txtEn.includes('PLANTS'));
   assert.ok(txtEn.includes('MATE IN 2'));
   assert.ok(txtEn.includes('POST-GAME RECAP') && txtEn.includes('BLUNDER'));
-  assert.ok(txtEn.includes('Play mode') && txtEn.includes('Orthodox') && txtEn.includes('Opening') && txtEn.includes('Arrow'));
+  assert.ok(txtEn.includes('Play mode') && txtEn.includes('Orthodox') && txtEn.includes('Dominate') && txtEn.includes('Opening') && txtEn.includes('Arrow'));
+
+  // Dominate EN & KO explanations and prompts
+  const domPromoKo = explainMove({ fen: '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1', best: 'e7e8q', mode: 'dominate', idea: 'queen-promotion', evalCp: 900 }, { lang: 'ko' });
+  assert.match(domPromoKo, HANGUL_RE);
+  assert.ok(domPromoKo.length <= MAX_CHARS && domPromoKo.split(/\s+/).length <= MAX_WORDS);
+  const domPromptKo = buildPrompt({ fen: '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1', best: 'e7e8q', mode: 'dominate', idea: 'queen-promotion', evalCp: 900, lang: 'ko' });
+  assert.ok(domPromptKo.system.includes('한국어로 간결하게 한 문장으로 답하세요'));
 });
 
 test('content.js live integration: EN <-> 한국어 toggle re-renders immediately with 0 extra Stockfish calls, preserves #22 gate & feedbackMode, and syncs storage', async () => {

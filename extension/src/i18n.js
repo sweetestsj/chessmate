@@ -175,6 +175,8 @@ const DICT = Object.freeze({
     'mode.defensive.title': 'King safety and prophylaxis: castling, saving pieces, and defending threats',
     'mode.solid.label': 'Solid',
     'mode.solid.title': 'Calm positional play: safe development, centre control, and sound simplification',
+    'mode.dominate.label': 'Dominate',
+    'mode.dominate.title': 'Maximize material advantage: promote pawns to Queens and widen the point differential',
     'mode.fb.noAlternatives': 'No alternatives analysed — showing the best move.',
     'mode.fb.forcedMate': 'Forced mate in the position — showing the best move.',
     'mode.fb.singleMove': 'Only one legal move here — showing the best move.',
@@ -183,6 +185,7 @@ const DICT = Object.freeze({
     'mode.fb.aggressive': 'No sound aggressive alternative here — showing the best move.',
     'mode.fb.defensive': 'No sound defensive alternative here — showing the best move.',
     'mode.fb.solid': 'No sound solid alternative here — showing the best move.',
+    'mode.fb.dominate': 'No sound dominating alternative here — showing the best move.',
     'mode.fb.unavailable': 'Mode unavailable — showing the best move.',
 
     // Hint Ladder
@@ -388,6 +391,8 @@ const DICT = Object.freeze({
     'mode.defensive.title': '수비적: 캐슬링, 기물 보호 및 위협 예방 위주',
     'mode.solid.label': '견고함',
     'mode.solid.title': '견고함: 안전한 전개, 중앙 장악 및 단순화 위주',
+    'mode.dominate.label': '압도',
+    'mode.dominate.title': '압도: 기물 차이를 극대화하고 폰을 퀸으로 승진시켜 완승을 노립니다',
     'mode.fb.noAlternatives': '대안 분석이 없어 최선의 수를 표시합니다.',
     'mode.fb.forcedMate': '강제 메이트가 있어 최선의 수를 표시합니다.',
     'mode.fb.singleMove': '합법적인 수가 하나뿐이라 최선의 수를 표시합니다.',
@@ -396,6 +401,7 @@ const DICT = Object.freeze({
     'mode.fb.aggressive': '안전한 공격 수가 없어 최선의 수를 표시합니다.',
     'mode.fb.defensive': '적합한 수비 수가 없어 최선의 수를 표시합니다.',
     'mode.fb.solid': '적합한 견고한 수가 없어 최선의 수를 표시합니다.',
+    'mode.fb.dominate': '적합한 압도 수가 없어 최선의 수를 표시합니다.',
     'mode.fb.unavailable': '해당 스타일을 적용할 수 없어 최선의 수를 표시합니다.',
 
     // Hint Ladder
