@@ -175,8 +175,35 @@ export function start(doc = document, opts = {}) {
   let postGameActive = false;
   let lastFeedbackData = null;
 
+  let pointHintKey = null;
+  let pointHintLoading = false;
+  let pointHintGen = 0;
+  let pointHintResult = null;
+
   const isSuggestionAllowed = () => !disabled && active && coachingModeReady && coachingMode === 'full';
   const isBlunderAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point');
+  const curPosKey = (state = lastState) => (state?.fen ? (positionKey(state.fen) || state.fen) : null);
+  const isPointHintRevealed = (state = lastState) => (
+    !disabled && active && coachingModeReady && coachingMode === 'point'
+    && !pointHintLoading && pointHintKey !== null && Boolean(state?.userTurn) && curPosKey(state) === pointHintKey
+  );
+  const isFullHintRenderAllowed = (state = lastState) => isSuggestionAllowed() || isPointHintRevealed(state);
+  const effectiveHintLevel = () => (coachingMode === 'point' ? 'full' : hintLevel);
+  const effectiveHintReady = () => (coachingMode === 'point' ? true : hintLevelReady);
+  const shouldShowPointHintBtn = (state = lastState, isActive = active) => (
+    !disabled
+    && isActive
+    && coachingModeReady
+    && coachingMode === 'point'
+    && Boolean(state?.userTurn)
+    && Boolean(curPosKey(state))
+    && (pointHintLoading || curPosKey(state) !== pointHintKey)
+  );
+  const syncPointHintButton = (state = lastState, isActive = active) => {
+    if (disabled) return;
+    const visible = shouldShowPointHintBtn(state, isActive);
+    try { panel.setPointHintButton({ visible, loading: visible && pointHintLoading }); } catch { /* ignore */ }
+  };
 
   const syncBanner = (isActive) => {
     if (!isActive || disabled || !coachingModeReady || (coachingMode !== 'full' && coachingMode !== 'point')) {
@@ -325,6 +352,9 @@ export function start(doc = document, opts = {}) {
         lastThreatSig = null;
         syncThreats(lastState);
         if (!lastState || lastState.userTurn) suggestions?.redraw();
+      } else if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+        lastThreatSig = null;
+        renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
       }
       if (board && barActive) {
         try { updateBar(true, computeBarStatus()); } catch { /* ignore */ }
@@ -378,6 +408,7 @@ export function start(doc = document, opts = {}) {
       controlsFoldManual = true;
       panel.setControlsFolded(folded);
     },
+    onPointHintRequest: () => { requestPointHint(); },
     lang: currentLang,
     getLang: () => currentLang,
     onLangChange: (l) => {
@@ -393,7 +424,7 @@ export function start(doc = document, opts = {}) {
     panel,
     getLang: () => currentLang,
     instantExplain: explainMove,
-    shouldUseAi: () => useAi && coachingModeReady && coachingMode === 'full',
+    shouldUseAi: () => useAi && coachingModeReady && (coachingMode === 'full' || isPointHintRevealed()),
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
   });
 
@@ -421,7 +452,7 @@ export function start(doc = document, opts = {}) {
   let blunderTouched = false;
   const isPointCoaching = () => !disabled && active && coachingModeReady && coachingMode === 'point';
   const canRunEngine = () => !disabled && coachingModeReady && (
-    (active && (coachingMode === 'full' || (coachingMode === 'point' && blunderReady && blunderOn)))
+    (active && (coachingMode === 'full' || (coachingMode === 'point' && ((blunderReady && blunderOn) || pointHintLoading))))
     || (postGameActive && coachingMode === 'post_game')
   );
   engineGuard = canRunEngine;
@@ -431,7 +462,7 @@ export function start(doc = document, opts = {}) {
     const soft = isSoftVerdict(v);
     const variant = soft ? `${v.kind}_soft` : v.kind;
     if (v.kind === 'opp') {
-      const revealMove = coachingMode === 'full' && hintLevelReady && hintLevel === 'full';
+      const revealMove = (coachingMode === 'full' && hintLevelReady && hintLevel === 'full') || isPointHintRevealed();
       return { kind: v.kind, variant, severity: soft ? 'soft_blunder' : 'blunder', text: bannerText(v, { revealMove, lang: currentLang }) };
     }
     return {
@@ -531,7 +562,9 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncMateSequence = (state = lastState) => {
-    if (!isSuggestionAllowed() || !hintLevelReady || hintLevel === 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
+    const lvl = effectiveHintLevel();
+    const ready = effectiveHintReady();
+    if (!isFullHintRenderAllowed(state) || !ready || lvl === 'piece' || !board || !displayedSuggestion || (state && !state.userTurn)) {
       clearMateUi();
       return;
     }
@@ -542,11 +575,11 @@ export function start(doc = document, opts = {}) {
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
     const pvSig = Array.isArray(pv) ? pv.join(',') : '';
-    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}|${hintLevel}|${currentLang}`;
+    const sig = `${fen}|${mate}|${moveUciStr(move)}|${pvSig}|${flipped ? 'b' : 'w'}|${lvl}|${currentLang}`;
     if (sig === lastMateSig) return;
     lastMateSig = sig;
     const seq = buildMateSequence(fen, { mate, pv, best: move }, { lang: currentLang });
-    if (hintLevel === 'principle') {
+    if (lvl === 'principle') {
       clearMateSequence(board);
       const badgeOnly = seq || { mateIn: Math.floor(mate), summary: t('mate.summary', { n: Math.floor(mate) }, currentLang), steps: [], lineText: '' };
       mateActive = true;
@@ -566,7 +599,9 @@ export function start(doc = document, opts = {}) {
 
   const syncPlannedThreats = (state = lastState) => {
     const hasForcedMate = Number.isFinite(displayedSuggestion?.mate) && displayedSuggestion.mate > 0;
-    if (!isSuggestionAllowed() || !hintLevelReady || hintLevel !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
+    const lvl = effectiveHintLevel();
+    const ready = effectiveHintReady();
+    if (!isFullHintRenderAllowed(state) || !ready || lvl !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
       clearPlannedUi();
       return;
     }
@@ -720,7 +755,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncThreats = (state = lastState) => {
-    if (!isSuggestionAllowed() || !threatAlertsReady || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
+    if (!isFullHintRenderAllowed(state) || !threatAlertsReady || !threatAlertsOn || !board || !state || !state.userTurn || !state.fen) {
       clearThreatUi();
       return;
     }
@@ -790,14 +825,14 @@ export function start(doc = document, opts = {}) {
       threatAlertsReady = true;
       threatAlertsOn = normalizeThreatAlerts(ch[THREAT_ALERTS_KEY].newValue);
       if (!threatAlertsOn) clearThreatUi();
-      else if (isSuggestionAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
+      else if (isFullHintRenderAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
     });
     if (ch?.[THREAT_PLANNER_KEY]) safe(() => {
       plannerTouched = true;
       threatPlannerReady = true;
       threatPlannerOn = normalizeThreatPlanner(ch[THREAT_PLANNER_KEY].newValue);
       if (!threatPlannerOn) clearPlannedUi();
-      else if (isSuggestionAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+      else if (isFullHintRenderAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
     });
     if (ch?.[COACHING_MODE_KEY]) safe(() => {
       coachingModeTouched = true;
@@ -833,7 +868,12 @@ export function start(doc = document, opts = {}) {
     }
     const hadHardOpp = !!(prev && prev.kind === 'opp' && !isSoftVerdict(prev));
     const hasHardOpp = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder));
-    if (isSuggestionAllowed() && (hadHardOpp || hasHardOpp)) suggestions.redraw(); // arrow emphasis on/off
+    if (hadHardOpp || hasHardOpp) {
+      if (isSuggestionAllowed()) suggestions.redraw(); // arrow emphasis on/off
+      else if (isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+        renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
+      }
+    }
   };
 
   const clearBlunderUi = () => {
@@ -900,20 +940,20 @@ export function start(doc = document, opts = {}) {
     if (disabled) return;
     if (!threatTouched && typeof v === 'boolean') threatAlertsOn = v;
     if (!threatAlertsOn) clearThreatUi();
-    else if (isSuggestionAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
+    else if (isFullHintRenderAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
   }).catch(() => {
     threatAlertsReady = true;
-    if (!disabled && threatAlertsOn && isSuggestionAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
+    if (!disabled && threatAlertsOn && isFullHintRenderAllowed() && lastState && lastState.userTurn) syncThreats(lastState);
   });
   Promise.resolve(safe(() => loadThreatPlanner(storage))).then((v) => {
     threatPlannerReady = true;
     if (disabled) return;
     if (!plannerTouched && typeof v === 'boolean') threatPlannerOn = v;
     if (!threatPlannerOn) clearPlannedUi();
-    else if (isSuggestionAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    else if (isFullHintRenderAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   }).catch(() => {
     threatPlannerReady = true;
-    if (!disabled && threatPlannerOn && isSuggestionAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
+    if (!disabled && threatPlannerOn && isFullHintRenderAllowed() && lastState && lastState.userTurn && displayedSuggestion) syncPlannedThreats(lastState);
   });
   Promise.resolve(safe(() => loadLiveWarning(storage))).then((v) => {
     liveWarningReady = true;
@@ -975,7 +1015,130 @@ export function start(doc = document, opts = {}) {
     }
   }
 
+  function clearPointHint({ clearDisplay = true, state = lastState, isActive = active } = {}) {
+    pointHintGen++;
+    const hadState = pointHintKey !== null || pointHintLoading || pointHintResult !== null;
+    pointHintKey = null;
+    pointHintLoading = false;
+    pointHintResult = null;
+    if (clearDisplay && (hadState || displayedSuggestion || threatsActive || plannedActive || mateActive || pieceHintActive)) {
+      clearPreMoveAssist();
+    }
+    if (!disabled) {
+      refreshBlunderBanner();
+      syncPointHintButton(state, isActive);
+    }
+  }
+
+  function renderPointHint(res, fen, state = lastState) {
+    if (!board || !res?.best || !isPointHintRevealed(state)) return;
+    const sel = applyMode('orthodox', res, fen, { lang: currentLang });
+    if (!sel) return;
+    const take = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
+      && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen));
+    const move = sel.move;
+    const selMatchesLine = !!(sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move));
+    const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
+    const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
+
+    displayedSuggestion = { fen, move, pv: matePv, mate: mateVal };
+    lastPlannedSig = null;
+    lastMateSig = null;
+    lastPieceHintSig = null;
+    clearPieceHintUi();
+
+    updateArrow(board, move, doc, { emphasis: take });
+    const moveKey = `${positionKey(fen) || fen}|${moveUciStr(move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+    const cachedAi = getCachedAi(moveKey);
+    flow.show(
+      move,
+      { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+      fen,
+      {
+        mode: sel.effectiveMode,
+        idea: sel.idea,
+        note: sel.note,
+        lang: currentLang,
+        cachedResult: cachedAi?.status === 'done' ? cachedAi.result : undefined,
+        explainOverride: cachedAi?.status === 'pending' ? (() => cachedAi.promise) : undefined,
+        onExplainStart: (p) => cachePendingAi(moveKey, p),
+        onResult: (r) => cacheDoneAi(moveKey, r),
+      },
+    );
+    syncThreats(state);
+    syncMateSequence(state);
+    syncPlannedThreats(state);
+    refreshBlunderBanner();
+  }
+
+  async function requestPointHint() {
+    if (disabled || !active || !coachingModeReady || coachingMode !== 'point' || !board || pointHintLoading) return;
+    const preActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+    const state = safe(() => readState(board, doc));
+    if (!preActive || !state || !state.userTurn || !state.fen) {
+      clearPointHint({ clearDisplay: false, state, isActive: preActive });
+      try { panel.reposition(); } catch { /* ignore */ }
+      return;
+    }
+    const curKey = curPosKey(state);
+    if (!curKey || pointHintKey === curKey) return;
+
+    lastState = state;
+    const myGen = ++pointHintGen;
+    const fen = state.fen;
+    pointHintKey = curKey;
+    pointHintLoading = true;
+    pointHintResult = null;
+    syncPointHintButton(state, preActive);
+    panel.reposition();
+
+    try {
+      const res = await scheduler.get(fen, { movetime: 1000, multipv: MAX_MULTIPV, priority: 'high' });
+      const freshState = board ? safe(() => readState(board, doc)) : null;
+      const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+      if (
+        myGen !== pointHintGen
+        || disabled
+        || !active
+        || !freshActive
+        || !coachingModeReady
+        || coachingMode !== 'point'
+        || !board
+        || !freshState?.userTurn
+        || curPosKey(freshState) !== curKey
+      ) {
+        if (myGen === pointHintGen && (!freshActive || !freshState?.userTurn || curPosKey(freshState) !== curKey)) {
+          clearPointHint({ state: freshState, isActive: freshActive });
+        }
+        return;
+      }
+      if (!res || !res.best) {
+        clearPointHint({ state: freshState, isActive: freshActive });
+        return;
+      }
+      lastState = freshState;
+      pointHintLoading = false;
+      pointHintResult = { key: curKey, fen, res };
+      syncPointHintButton(freshState, freshActive);
+      renderPointHint(res, fen, freshState);
+      try { tracker.flushCached?.(); } catch { /* ignore */ }
+      updateBar(true, computeBarStatus());
+      panel.reposition();
+    } catch (e) {
+      if (myGen !== pointHintGen) return;
+      if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e);
+      const freshState = board ? safe(() => readState(board, doc)) : null;
+      const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+      clearPointHint({ state: freshState, isActive: freshActive });
+    }
+  }
+
   function clearAllAssist({ stopEngine = true, clearRecap = false, resetRecorded = false } = {}) {
+    pointHintGen++;
+    pointHintKey = null;
+    pointHintLoading = false;
+    pointHintResult = null;
+    try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
     clearPreMoveAssist();
     pointOk = null;
     lastPointPly = 0;
@@ -1048,7 +1211,10 @@ export function start(doc = document, opts = {}) {
       cancelPostGame({ clearUi: false });
     }
     if (mode === 'point') {
-      clearPreMoveAssist();
+      if (changed) {
+        clearPointHint({ clearDisplay: true });
+        clearPreMoveAssist();
+      }
       refreshBlunderBanner();
       if (active && board) {
         lastState = safe(() => readState(board, doc)) || lastState;
@@ -1058,12 +1224,17 @@ export function start(doc = document, opts = {}) {
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
           warmPointBaseline(lastState.fen);
         }
+        syncPointHintButton(lastState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
+        syncPointHintButton(null);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
+      } else {
+        syncPointHintButton(null);
       }
       return;
     }
+    clearPointHint({ clearDisplay: true });
     pointOk = null;
     if (active && board) {
       const cur = lastState || safe(() => readState(board, doc));
@@ -1215,6 +1386,10 @@ export function start(doc = document, opts = {}) {
     active = false;
     lastState = null;
     displayedSuggestion = null;
+    pointHintGen++;
+    pointHintKey = null;
+    pointHintLoading = false;
+    pointHintResult = null;
     pointOk = null;
     lastPointPly = 0;
     blunder = null;
@@ -1234,6 +1409,7 @@ export function start(doc = document, opts = {}) {
     try { scheduler.clear(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
     try {
+      panel.setPointHintButton({ visible: false, loading: false });
       panel.setWarning(null);
       panel.setBanner(null);
       panel.setThreats([]);
@@ -1304,6 +1480,11 @@ export function start(doc = document, opts = {}) {
     attach: (b) => {
       board = b;
       controlsFoldManual = false;
+      pointHintGen++;
+      pointHintKey = null;
+      pointHintLoading = false;
+      pointHintResult = null;
+      try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
       try { panel.setControlsFolded(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
       lastThreatSig = null;
       threatsActive = false;
@@ -1414,14 +1595,23 @@ export function start(doc = document, opts = {}) {
           return;
         }
         if (coachingMode === 'point') {
-          clearPreMoveAssist();
           syncBanner(true);
           syncLive(true);
           lastState = safe(() => readState(board, doc)) || null;
+          const curKey = curPosKey(lastState);
+          const myTurn = Boolean(lastState?.userTurn);
+          if (pointHintKey !== null || pointHintLoading) {
+            if (!myTurn || !curKey || curKey !== pointHintKey) {
+              clearPointHint();
+            }
+          } else if (displayedSuggestion || threatsActive || plannedActive || mateActive || pieceHintActive) {
+            clearPreMoveAssist();
+          }
           if (lastState) {
             tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
             if (tracker.ply === 0) warmPointBaseline(lastState.fen);
           }
+          syncPointHintButton(lastState);
           updateBar(true, computeBarStatus());
           panel.reposition();
           return;

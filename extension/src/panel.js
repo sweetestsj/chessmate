@@ -11,6 +11,7 @@ const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
 const BAR_BASE_HEIGHT = 96;  // compact bar height without coaching/mode-label/opening/hint rows (backwards compatible)
 export const COACHING_ROW_HEIGHT = 32;
+export const POINT_HINT_ROW_HEIGHT = 32;
 export const MODE_LABEL_HEIGHT = 18;
 export const OPENING_ROW_HEIGHT = 32;
 export const HINT_ROW_HEIGHT = 30;
@@ -198,6 +199,12 @@ export function reasonLine(source, reason, lang = DEFAULT_LANG) {
 // Idempotent DOM writes (issue #20): setAttribute()/textContent= always queue a MutationRecord, even with an identical
 // value. Re-writing the same value on every observer tick made the page observer re-trigger itself forever.
 const getAttr = (el, k) => (el.getAttribute ? el.getAttribute(k) : el.attrs ? el.attrs[k] : undefined);
+const hasAttr = (el, k) => (el.hasAttribute ? el.hasAttribute(k) : !!(el.attrs && k in el.attrs));
+const removeAttrIfSet = (el, k) => {
+  if (!hasAttr(el, k)) return;
+  if (el.removeAttribute) el.removeAttribute(k);
+  else if (el.attrs) delete el.attrs[k];
+};
 export const setAttrIfChanged = (el, k, v) => { v = String(v); if (getAttr(el, k) !== v) el.setAttribute(k, v); };
 export const setTextIfChanged = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 const setStyleIfChanged = (el, k, v) => { v = String(v); if (el.style[k] !== v) el.style[k] = v; };
@@ -227,6 +234,7 @@ export function createPanel({
   onFeedbackModeChange = undefined,
   feedbackToggle = undefined,
   onControlsFoldChange = undefined,
+  onPointHintRequest = () => {},
   lang = DEFAULT_LANG,
   getLang = undefined,
   onLangChange = undefined,
@@ -235,6 +243,7 @@ export function createPanel({
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
+  let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
   let activeLang = normalizeLang(typeof getLang === 'function' ? getLang() : lang);
   let coachingControlShown = typeof coachingControl === 'boolean'
@@ -251,7 +260,9 @@ export function createPanel({
     ? normalizeCoachingMode(getCoachingMode())
     : (typeof getFeedbackMode === 'function' ? (getFeedbackMode() ? 'post_game' : 'full') : DEFAULT_COACHING_MODE);
   const isFullCoaching = () => activeCoachingMode === 'full';
+  const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'point';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
+  const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
   // Blunder & point-coaching banner.
   //  user      (hard): red/orange solid + warning icon (shakes)
   //  opp       (hard): green/gold dashed + target icon (gold glow)
@@ -266,9 +277,9 @@ export function createPanel({
     ok: { icon: '✓', bg: '#1e2f26', border: '#40916c', borderStyle: 'solid', color: '#e6f4ea', role: 'status', labelKey: 'banner.okLabel' },
   };
   const isBannerShown = () => !isDisabledCoaching() && activeCoachingMode !== 'post_game' && !!bannerSpec && Object.hasOwn(BANNERS, bannerSpec.variant);
-  const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isFullCoaching() && threatList.length) || recapSpec);
-  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isFullCoaching() && (plannedList.length || mateSeq)));
-  const idleDisplay = () => (useFlex() ? 'flex' : (barVisible ? 'block' : 'none'));
+  const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
+  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)));
+  const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown()) ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
     const hit = dyn?.find((m) => m.id === id) || modes.find((m) => m.id === id);
@@ -544,6 +555,36 @@ export function createPanel({
       color: '#ffffff', background: '#b3261e', border: '2px solid #ffb4ab', pointerEvents: 'none', order: '0' });
     els.warn.setAttribute('role', 'alert');
     els.warn.setAttribute('data-chessmate-warning', 'live-game');
+
+    // One-shot 'Hint next move' action button for Point coaching mode (issue #66)
+    els.pointHintBtn = add(root, 'button', {
+      display: 'none',
+      width: '100%',
+      boxSizing: 'border-box',
+      margin: '6px 0 0',
+      padding: '5px 8px',
+      borderRadius: '4px',
+      border: '1px solid rgba(129,182,76,0.55)',
+      background: 'rgba(129,182,76,0.16)',
+      color: '#dcfce7',
+      fontSize: '11px',
+      fontWeight: '700',
+      lineHeight: '1.3',
+      textAlign: 'center',
+      cursor: 'pointer',
+      pointerEvents: 'auto',
+      userSelect: 'none',
+      order: '8',
+    });
+    els.pointHintBtn.setAttribute('type', 'button');
+    els.pointHintBtn.setAttribute('data-chessmate-point-hint', '');
+    els.pointHintBtn.addEventListener('click', (e) => {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      if (pointHintLoading || !isPointHintShown()) return;
+      try { onPointHintRequest?.(); } catch { /* ignore */ }
+    });
+
     applyCoachingMode(activeCoachingMode);
     applyWarning();
     applyMode(activeMode ?? getMode());
@@ -554,6 +595,7 @@ export function createPanel({
     applyMate();
     applyPlanned();
     applyRecap();
+    applyPointHint();
     applyLang();
     (doc.body || doc.documentElement).appendChild(root);
   }
@@ -562,6 +604,22 @@ export function createPanel({
     if (!els || !els.warn) return;
     if (warningText && !isDisabledCoaching()) { setTextIfChanged(els.warn, `⛔ ${warningText}`); setStyleIfChanged(els.warn, 'display', 'block'); }
     else { setStyleIfChanged(els.warn, 'display', 'none'); setTextIfChanged(els.warn, ''); }
+  }
+
+  function applyPointHint() {
+    if (!els || !els.pointHintBtn) return;
+    const shown = isPointHintShown();
+    const loading = shown && pointHintLoading;
+    const label = shown ? t(loading ? 'panel.pointHintLoading' : 'panel.pointHintBtn', {}, activeLang) : '';
+    setStyleIfChanged(els.pointHintBtn, 'display', shown ? 'block' : 'none');
+    setTextIfChanged(els.pointHintBtn, label);
+    if (els.pointHintBtn.disabled !== loading) els.pointHintBtn.disabled = loading;
+    if (loading) setAttrIfChanged(els.pointHintBtn, 'disabled', '');
+    else removeAttrIfSet(els.pointHintBtn, 'disabled');
+    setAttrIfChanged(els.pointHintBtn, 'aria-disabled', String(loading));
+    setAttrIfChanged(els.pointHintBtn, 'aria-busy', String(loading));
+    setStyleIfChanged(els.pointHintBtn, 'cursor', loading ? 'default' : 'pointer');
+    setStyleIfChanged(els.pointHintBtn, 'opacity', loading ? '0.72' : '1');
   }
 
   function applyMode(id) {
@@ -607,10 +665,11 @@ export function createPanel({
   function applyCollapsed() {
     if (!els) return;
     const isFull = isFullCoaching();
+    const isHintMode = isHintAllowed();
     const isDisabled = isDisabledCoaching();
     const isPostGame = activeCoachingMode === 'post_game';
     const isPoint = activeCoachingMode === 'point';
-    const showSug = isFull && hasSuggestion;
+    const showSug = isHintMode && hasSuggestion;
     const showControls = isFull && (hasSuggestion || !collapsed);
     const showSecondary = showControls && !controlsFolded;
     if (els.coachingRow) {
@@ -631,9 +690,10 @@ export function createPanel({
     }
     setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showSecondary ? 'flex' : 'none');
     setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showSecondary ? 'flex' : 'none');
-    if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isFull && mateSeq ? 'flex' : 'none');
-    if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isFull && plannedList.length > 0 ? 'flex' : 'none');
+    if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isHintMode && mateSeq ? 'flex' : 'none');
+    if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isHintMode && plannedList.length > 0 ? 'flex' : 'none');
     if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && !isDisabled && recapSpec ? 'flex' : 'none');
+    applyPointHint();
     if (showSug) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
@@ -709,6 +769,7 @@ export function createPanel({
     setStyleIfChanged(els.modeRow, 'order', flex ? '5' : '');
     setStyleIfChanged(els.openingRow, 'order', flex ? '6' : '');
     setStyleIfChanged(els.hintRow, 'order', flex ? '7' : '');
+    if (els.pointHintBtn) setStyleIfChanged(els.pointHintBtn, 'order', flex ? '8' : '');
   }
   function applyBanner() {
     if (!els) return;
@@ -778,7 +839,7 @@ export function createPanel({
     if (showB) show(); // the banner may need the panel while there is no suggestion (opponent's turn or point coaching)
     applyBanner();
     applyCollapsed();
-    if (!showB && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
+    if (!showB && !(isHintAllowed() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
     else if (!showB) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -792,7 +853,7 @@ export function createPanel({
     if (!root) return;
     applyWarning();
     if (warningText && !isDisabledCoaching()) { place(); setStyleIfChanged(root, 'display', 'flex'); }
-    else if (!useFlex() && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!useFlex() && !(isHintAllowed() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
     applyLayout();
     if (root.style.display !== 'none') place();
   }
@@ -814,7 +875,7 @@ export function createPanel({
 
   function applyThreat() {
     if (!els) return;
-    const has = isFullCoaching() && threatList.length > 0;
+    const has = isHintAllowed() && threatList.length > 0;
     if (!els.threat) {
       if (!has) { applyLayout(); return; }
       els.threat = doc.createElement('div');
@@ -858,23 +919,24 @@ export function createPanel({
     const next = normalizeThreatsInput(threats);
     const nextSig = next.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
     const curSig = threatList.map((item) => `${item.kind}|${item.from}|${item.to}|${item.text}`).join(';');
-    const showSug = isFullCoaching() && hasSuggestion;
+    const allow = isHintAllowed();
+    const showSug = allow && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && ((!next.length || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    if (nextSig === curSig && ((!next.length || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     threatList = next;
-    if (threatList.length && isFullCoaching() && !root) build();
+    if (threatList.length && allow && !root) build();
     if (!root) return;
-    if (threatList.length && isFullCoaching()) show();
+    if (threatList.length && allow) show();
     applyThreat();
     applyCollapsed();
-    if ((!threatList.length || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
-    else if (!threatList.length || !isFullCoaching()) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if ((!threatList.length || !allow) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!threatList.length || !allow) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
   function applyPlanned() {
     if (!els) return;
-    const has = isFullCoaching() && plannedList.length > 0;
+    const has = isHintAllowed() && plannedList.length > 0;
     if (!els.planned) {
       if (!has) { applyLayout(); return; }
       els.planned = doc.createElement('div');
@@ -918,16 +980,17 @@ export function createPanel({
     const next = normalizeThreatsInput(threats);
     const nextSig = next.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
     const curSig = plannedList.map((t) => `${t.kind}|${t.from}|${t.to}|${t.text}`).join(';');
-    const showSug = isFullCoaching() && hasSuggestion;
+    const allow = isHintAllowed();
+    const showSug = allow && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && ((!next.length || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    if (nextSig === curSig && ((!next.length || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     plannedList = next;
-    if (plannedList.length && isFullCoaching() && !root) build();
+    if (plannedList.length && allow && !root) build();
     if (!root) return;
-    if (plannedList.length && isFullCoaching()) show();
+    if (plannedList.length && allow) show();
     applyPlanned();
     applyCollapsed();
-    if ((!plannedList.length || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!plannedList.length || !allow) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -939,7 +1002,7 @@ export function createPanel({
     if (mateIn < 1) return null;
     const hideLine = typeof opts?.hideLine === 'boolean'
       ? opts.hideLine
-      : (typeof seq.hideLine === 'boolean' ? seq.hideLine : activeHintLevel === 'principle');
+      : (typeof seq.hideLine === 'boolean' ? seq.hideLine : (isFullCoaching() && activeHintLevel === 'principle'));
     const steps = Array.isArray(seq.steps)
       ? seq.steps
           .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
@@ -971,7 +1034,7 @@ export function createPanel({
 
   function applyMate() {
     if (!els) return;
-    const has = isFullCoaching() && !!mateSeq;
+    const has = isHintAllowed() && !!mateSeq;
     if (!els.mate) {
       if (!has) { applyLayout(); return; }
       els.mate = doc.createElement('div');
@@ -1019,16 +1082,17 @@ export function createPanel({
     const next = normalizeMateSequence(seq, opts);
     const nextSig = mateSeqSig(next);
     const curSig = mateSeqSig(mateSeq);
-    const showSug = isFullCoaching() && hasSuggestion;
+    const allow = isHintAllowed();
+    const showSug = allow && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
-    if (nextSig === curSig && ((!next || !isFullCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    if (nextSig === curSig && ((!next || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     mateSeq = next;
-    if (mateSeq && isFullCoaching() && !root) build();
+    if (mateSeq && allow && !root) build();
     if (!root) return;
-    if (mateSeq && isFullCoaching()) show();
+    if (mateSeq && allow) show();
     applyMate();
     applyCollapsed();
-    if ((!mateSeq || !isFullCoaching()) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    if ((!mateSeq || !allow) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -1279,7 +1343,7 @@ export function createPanel({
     const next = normalizeRecap(recap);
     const nextSig = recapSig(next);
     const curSig = recapSig(recapSpec);
-    const showSug = isFullCoaching() && hasSuggestion;
+    const showSug = isHintAllowed() && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
     if (nextSig === curSig && ((!next || isDisabledCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
     recapSpec = next;
@@ -1313,11 +1377,56 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  function setPointHintButton(visibleOrOpts, maybeLoading) {
+    const opts = (visibleOrOpts && typeof visibleOrOpts === 'object')
+      ? visibleOrOpts
+      : { visible: visibleOrOpts, loading: maybeLoading };
+    const nextVisible = opts.visible === undefined ? pointHintVisible : !!opts.visible;
+    const nextLoading = nextVisible
+      ? (opts.loading === undefined ? pointHintLoading : !!opts.loading)
+      : false;
+    const targetShown = activeCoachingMode === 'point' && nextVisible && !collapsed;
+    const showSug = isHintAllowed() && hasSuggestion;
+    const expectedDisp = showSug
+      ? (useFlex() ? 'flex' : 'block')
+      : (targetShown ? (useFlex() ? 'flex' : 'block') : (useFlex() ? 'flex' : (barVisible ? 'block' : 'none')));
+    if (
+      nextVisible === pointHintVisible
+      && nextLoading === pointHintLoading
+      && (!targetShown ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))
+    ) {
+      return;
+    }
+    pointHintVisible = nextVisible;
+    pointHintLoading = nextLoading;
+    if (targetShown && !root) build();
+    if (!root) return;
+    if (targetShown) show();
+    applyPointHint();
+    applyLayout();
+    applyCollapsed();
+    if (!targetShown && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
   function setCoachingMode(mode) {
     const next = normalizeCoachingMode(mode);
     const prevShown = coachingControlShown;
     if (next !== DEFAULT_COACHING_MODE) coachingControlShown = true;
     if (next === activeCoachingMode && prevShown === coachingControlShown && root) return next;
+    if (next !== activeCoachingMode) {
+      hasSuggestion = false;
+      bodyHidden = false;
+      isThinking = false;
+      lastSource = null;
+      lastReason = null;
+      threatList = [];
+      plannedList = [];
+      mateSeq = null;
+      pointHintVisible = false;
+      pointHintLoading = false;
+    }
     if (next !== 'point' && bannerSpec?.variant === 'ok') bannerSpec = null;
     applyCoachingMode(next);
     if (!root) return next;
@@ -1327,10 +1436,11 @@ export function createPanel({
     applyMate();
     applyPlanned();
     applyRecap();
+    applyPointHint();
     applyLayout();
     applyCollapsed();
-    const showSug = isFullCoaching() && hasSuggestion;
-    setStyleIfChanged(root, 'display', showSug || useFlex() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
+    const showSug = isHintAllowed() && hasSuggestion;
+    setStyleIfChanged(root, 'display', showSug || useFlex() || isPointHintShown() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
     if (root.style.display !== 'none') place();
     return next;
   }
@@ -1422,7 +1532,7 @@ export function createPanel({
       }
     }
 
-    if (hasSuggestion && isFullCoaching() && !bodyHidden) {
+    if (hasSuggestion && isHintAllowed() && !bodyHidden) {
       if (isThinking) setTextIfChanged(els.text, t('panel.thinking', {}, l));
       else if (lastSource !== null) setHint(lastSource, lastReason);
     }
@@ -1432,6 +1542,7 @@ export function createPanel({
     applyMate();
     applyPlanned();
     applyRecap();
+    applyPointHint();
     applyCollapsed();
   }
 
@@ -1456,7 +1567,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || (isFullCoaching() && hasSuggestion) || sticky() || (isFullCoaching() && (plannedList.length || mateSeq))) {
+    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isPointHintShown()) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -1471,23 +1582,27 @@ export function createPanel({
     const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
     const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
     const isFull = isFullCoaching();
+    const isHintMode = isHintAllowed();
     const isDisabled = isDisabledCoaching();
     const coachingH = coachingControlShown ? COACHING_ROW_HEIGHT : 0;
+    const pointHintH = isPointHintShown() ? POINT_HINT_ROW_HEIGHT : 0;
     const showSecondary = isFull && !controlsFolded;
     const baseBarHeight = collapsed
       ? 42
       : !isFull
-        ? (42 + coachingH)
+        ? (42 + coachingH + pointHintH)
         : (BAR_BASE_HEIGHT
             + coachingH
             + (modes.length ? MODE_LABEL_HEIGHT : 0)
             + (showSecondary && openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0)
             + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0));
-    const sugHeight = EST_HEIGHT
-      + coachingH
-      + (modes.length ? MODE_LABEL_HEIGHT : 0)
-      + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
-      - (openings.length && (!openingVisible || controlsFolded) ? OPENING_ROW_HEIGHT : 0);
+    const sugHeight = isFull
+      ? (EST_HEIGHT
+          + coachingH
+          + (modes.length ? MODE_LABEL_HEIGHT : 0)
+          + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
+          - (openings.length && (!openingVisible || controlsFolded) ? OPENING_ROW_HEIGHT : 0))
+      : (EST_HEIGHT - BAR_BASE_HEIGHT + 42 + coachingH + pointHintH);
     const recapHeight = !isDisabled && recapSpec && !collapsed
       ? (recapSpec.loading
           ? RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT
@@ -1497,11 +1612,11 @@ export function createPanel({
       ? 0
       : ((warningText ? WARN_EST_HEIGHT : 0)
         + (isBannerShown() ? BANNER_EST_HEIGHT : 0)
-        + (isFull && threatList.length ? THREAT_EST_HEIGHT : 0)
-        + (isFull && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
-        + (isFull && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
+        + (isHintMode && threatList.length ? THREAT_EST_HEIGHT : 0)
+        + (isHintMode && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
+        + (isHintMode && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
         + recapHeight);
-    const showSuggestion = isFull && hasSuggestion;
+    const showSuggestion = isHintMode && hasSuggestion;
     const estHeight = (showSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
     const avoidRects = !showSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !showSuggestion
@@ -1535,7 +1650,7 @@ export function createPanel({
       lastSource = null;
       lastReason = null;
       mateSeq = null;
-      if (isFullCoaching()) show();
+      if (isHintAllowed()) show();
       else if (!root && barVisible) build();
       if (!root) return;
       applyMate();
@@ -1553,7 +1668,7 @@ export function createPanel({
       hasSuggestion = true;
       bodyHidden = !!hideBody;
       isThinking = false;
-      if (isFullCoaching()) show();
+      if (isHintAllowed()) show();
       else if (!root && barVisible) build();
       if (!root) return;
       applyCollapsed();
@@ -1581,6 +1696,9 @@ export function createPanel({
     isOpeningVisible: () => openingVisible,
     setControlsFolded,
     isControlsFolded: () => controlsFolded,
+    setPointHintButton,
+    setPointHintVisible: (visible, loading) => setPointHintButton({ visible, loading }),
+    getPointHintState: () => ({ visible: pointHintVisible, loading: pointHintLoading, shown: isPointHintShown() }),
     setHintLevel(id) { applyHintLevel(id); },
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setFeedbackMode,
@@ -1614,6 +1732,7 @@ export function createPanel({
       if (root) {
         applyPlanned();
         applyMate();
+        applyPointHint();
         applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
         applyCollapsed();
