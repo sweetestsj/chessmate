@@ -402,3 +402,147 @@ test('content.js integration: mate sequence renders on mate > 0, suppresses plan
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('content.js integration (#70): Dominate hides MATE IN X while targets remain and shows MATE IN X once board is cleared', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const mountFenBoard = (dom, pieces, moves) => {
+    const page = dom.makeLivePage({ moveListEmpty: false, moves });
+    page.board.className = 'board';
+    for (const c of [...page.board.children]) page.board.removeChild(c);
+    dom.pieces = {};
+    for (const [pc, sq] of pieces) {
+      const f = sq.charCodeAt(0) - 96;
+      const r = sq[1];
+      const p = el(dom, 'div', `piece ${pc} square-${f}${r}`);
+      page.board.appendChild(p);
+      dom.pieces[sq] = p;
+    }
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    return page;
+  };
+
+  try {
+    let phase = 'targets';
+    let analyzeCalls = 0;
+    const targetsRes = {
+      best: { from: 'e2', to: 'e8', promotion: null },
+      evalCp: null,
+      mate: 1,
+      pv: ['e2e8'],
+      lines: [
+        { best: { from: 'e2', to: 'e8', promotion: null }, evalCp: null, mate: 1, pv: ['e2e8'], multipv: 1 },
+        { best: { from: 'a7', to: 'a8', promotion: 'q' }, evalCp: null, mate: 8, pv: ['a7a8q', 'c8f5'], multipv: 2 },
+      ],
+    };
+    const clearedRes = {
+      best: { from: 'a1', to: 'a8', promotion: null },
+      evalCp: null,
+      mate: 1,
+      pv: ['a1a8'],
+      lines: [
+        { best: { from: 'a1', to: 'a8', promotion: null }, evalCp: null, mate: 1, pv: ['a1a8'], multipv: 1 },
+      ],
+    };
+    const store = { 'chessmate.settings': { useAi: false }, 'chessmate.mode': 'orthodox' };
+    const storage = {
+      get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }),
+      set: async (obj) => { Object.assign(store, obj); },
+    };
+    const api = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = api;
+
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => { analyzeCalls += 1; return phase === 'targets' ? targetsRes : clearedRes; },
+      stop() {},
+      dispose() {},
+    }));
+
+    // Part A: Enemy bishop+pawns and White a7 pawn remain -> Orthodox shows MATE IN 1; Dominate suppresses MATE IN X & mate-seq arrows
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = mountFenBoard(dom, [
+      ['bb', 'c8'], ['bk', 'g8'],
+      ['bp', 'c7'], ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wp', 'a7'], ['wq', 'e2'], ['wp', 'f2'], ['wp', 'g2'], ['wp', 'h2'], ['wk', 'g1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const w1 = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/7001' }, chromeApi: api, storage,
+    });
+    await settle(clock, 600);
+    assert.equal(analyzeCalls, 1);
+    assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^Qe8#/);
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]'), 'Orthodox draws mate-seq');
+
+    // Switch to Dominate mid-turn (0 extra engine calls): promotes a8=Q and hides MATE IN X + mate-seq overlay
+    dom.doc.querySelector('[data-chessmate-vibe="dominate"]').click();
+    await tick();
+    assert.equal(analyzeCalls, 1, 'Dominate switch re-renders from cache with 0 extra engine calls');
+    assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^a8=Q\b/);
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'none', 'Dominate hides MATE IN X badge');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]'), null, 'Dominate hides mate-seq arrows');
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), 'primary domination arrow still rendered');
+    assert.doesNotMatch(dom.doc.querySelector('[data-chessmate-body]').textContent, /checkmate/i);
+
+    // Hint level switches (Idea -> Arrow) and EN -> KO toggle keep mate UI hidden
+    dom.doc.querySelector('[data-chessmate-hint-level="principle"]').click();
+    await tick();
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'none');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    dom.doc.querySelector('[data-chessmate-hint-level="full"]').click();
+    await tick();
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'none');
+    assert.doesNotMatch(dom.doc.querySelector('[data-chessmate-body]').textContent, /메이트/);
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+
+    // Switching back to Orthodox immediately restores MATE IN 1 + mate-seq overlay
+    dom.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
+    await tick();
+    assert.equal(analyzeCalls, 1);
+    assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^Qe8#/);
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]'));
+    w1.stop();
+
+    // Part B: Board cleared (lone enemy king + 0 friendly pawns) under Dominate -> delivers mate & shows MATE IN 1 normally
+    phase = 'cleared';
+    store['chessmate.mode'] = 'dominate';
+    const domCleared = createDom();
+    const clockCleared = createClock();
+    globalThis.MutationObserver = domCleared.MutationObserver;
+    const pageCleared = mountFenBoard(domCleared, [
+      ['bk', 'g8'], ['wk', 'g6'], ['wr', 'a1'],
+    ], ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Nf6', 'O-O', 'Be7', 'd3', 'O-O', 'c3', 'd6']);
+
+    const w2 = content.start(domCleared.doc, {
+      setTimer: clockCleared.setTimer, clearTimer: clockCleared.clearTimer, now: clockCleared.now,
+      loc: { pathname: '/game/live/7002' }, chromeApi: api, storage,
+    });
+    await settle(clockCleared, 600);
+    assert.match(domCleared.doc.querySelector('[data-chessmate-move]').textContent, /^Ra8#/);
+    assert.equal(domCleared.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
+    assert.equal(domCleared.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
+    assert.ok(findOverlay(pageCleared.board)?.querySelector('[data-chessmate-mate-seq]'), 'cleared board renders mate-seq under Dominate');
+    assert.equal(dom.runaway, false);
+    assert.equal(domCleared.runaway, false);
+    w2.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});

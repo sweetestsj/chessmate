@@ -44,9 +44,9 @@ export async function saveSettings(settings, storage = defaultStorage()) {
 }
 
 // ---- input normalisation (accepts engine.analyze() result shape) ----
-function evalText({ cp, mate }) {
+function evalText({ cp, mate }, suppressMate = false) {
   if (mate != null) return mate < 0 ? `getting mated in ${-mate}` : `mate in ${mate}`;
-  if (cp == null) return 'unknown';
+  if (cp == null) return suppressMate ? 'decisively winning (side to move)' : 'unknown';
   return `${cp > 0 ? '+' : ''}${(cp / 100).toFixed(2)} pawns (side to move)`;
 }
 
@@ -134,7 +134,9 @@ export function buildPrompt(input) {
   const { fen, best, pv = [], eval: ev, evalCp, mate } = input || {};
   const lang = normalizeLang(input?.lang);
   const bestMove = moveStr(best);
+  const suppressMate = Boolean(input?.suppressMate);
   const e = normEval({ eval: ev, evalCp, mate });
+  if (suppressMate && e.mate != null && e.mate > 0) e.mate = null;
   const f = moveFacts(fen, best);
   const label = f?.san || bestMove;
   const line = (pv || []).slice(1, 4).join(' ');
@@ -157,7 +159,7 @@ export function buildPrompt(input) {
     vp.examples.join('\n') + langInstruction;
   const user = `Position (FEN): ${fen}\nRecommended move: ${label}${f ? ` (UCI ${f.uci})` : ''}\n` +
     (f ? `Facts: ${factsText(f)}\n` : '') +
-    `Engine evaluation: ${evalText(e)}\n` + (line ? `Engine's expected continuation (UCI, for your understanding only, do not quote): ${line}\n` : '') +
+    `Engine evaluation: ${evalText(e, suppressMate)}\n` + (line ? `Engine's expected continuation (UCI, for your understanding only, do not quote): ${line}\n` : '') +
     vp.styleLine(idea) +
     vp.ask(label) +
     (lang === 'ko' ? '\n한국어로 간결하게 한 문장으로 답하세요. 체스 기보(SAN)는 원문 그대로 유지하세요.' : '');

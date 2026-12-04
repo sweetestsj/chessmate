@@ -6,7 +6,7 @@ import {
   maybeShowBanner, findBanner, updateBannerLang,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning,
 } from './fairplay.js';
-import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
+import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV, hasDominationTargets } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
@@ -27,7 +27,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey } from './san.js';
+import { parseFen, positionKey, moveFacts } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -568,8 +568,8 @@ export function start(doc = document, opts = {}) {
       clearMateUi();
       return;
     }
-    const { fen, move, pv, mate } = displayedSuggestion;
-    if (!Number.isFinite(mate) || mate <= 0) {
+    const { fen, move, pv, mate, suppressMate } = displayedSuggestion;
+    if (suppressMate || !Number.isFinite(mate) || mate <= 0) {
       clearMateUi();
       return;
     }
@@ -638,8 +638,19 @@ export function start(doc = document, opts = {}) {
       const selMatchesLine = !isBook && sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
       const mateVal = isBook ? null : (Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null));
       const matePv = isBook ? [] : (Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []));
+      const moveDeliversMate = !isBook && Boolean(moveFacts(fen, move)?.mate);
+      const suppressMate = !isBook && (
+        Boolean(sel.suppressMate)
+        || (suggestions.getMode() === 'dominate' && !take && hasDominationTargets(fen) && !moveDeliversMate)
+      );
 
-      displayedSuggestion = { fen, move, pv: isBook ? null : matePv, mate: mateVal };
+      displayedSuggestion = {
+        fen,
+        move,
+        pv: isBook ? null : (suppressMate ? [] : matePv),
+        mate: suppressMate ? null : mateVal,
+        suppressMate,
+      };
       lastPlannedSig = null;
       lastMateSig = null;
       lastPieceHintSig = null;
@@ -662,6 +673,10 @@ export function start(doc = document, opts = {}) {
 
       clearPieceHintUi();
 
+      const explainRes = suppressMate
+        ? { ...res, eval: undefined, evalCp: sel.evalCp, mate: null, pv: matePv, suppressMate: true }
+        : { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv };
+
       if (hintLevel === 'principle') {
         removeArrow(board);
         if (isBook) {
@@ -675,11 +690,11 @@ export function start(doc = document, opts = {}) {
             formatText: (txt) => formatPrincipleHint(txt, { fen, move: book.move, lang: currentLang }),
           });
         } else {
-          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
           const cachedAi = getCachedAi(moveKey);
           flow.show(
             sel.move,
-            { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+            explainRes,
             fen,
             {
               mode: sel.effectiveMode,
@@ -715,11 +730,11 @@ export function start(doc = document, opts = {}) {
       }
 
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
-      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
       const cachedAi = getCachedAi(moveKey);
       flow.show(
         sel.move,
-        { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+        explainRes,
         fen,
         {
           mode: sel.effectiveMode,

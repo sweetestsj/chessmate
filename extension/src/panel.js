@@ -1759,6 +1759,7 @@ export async function requestRationale(input, { sendMessage, fallback = explainM
   const msg = { type: 'chessmate:explain', input: {
     fen: input.fen, best: input.best, pv: input.pv, eval: input.eval, evalCp: input.evalCp, mate: input.mate,
     lines: input.lines, mode: input.mode, idea: input.idea,
+    ...(input.suppressMate ? { suppressMate: true } : {}),
     ...(hasLang ? { lang } : {}) } };
   try {
     const r = await sendMessage(msg);

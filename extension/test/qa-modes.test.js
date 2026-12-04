@@ -468,6 +468,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
     castle_or_dev: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5',
     under_pressure: '3qr1k1/5ppp/2p5/3p4/4Q3/8/5PPP/5RK1 w - - 0 1',
     mate_in_2: '6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1',
+    mate_cleared: '6k1/8/6K1/8/8/8/8/R7 w - - 0 1',
     single_legal_move: '8/8/8/8/8/Pk6/3n4/K7 w - - 0 1',
   };
   const cfgMap = { gimmicky: GIMMICKY, aggressive: AGGRESSIVE, defensive: DEFENSIVE, solid: SOLID, dominate: DOMINATE };
@@ -492,9 +493,15 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
 
         if (mode !== 'orthodox') {
           const cfg = cfgMap[mode];
-          if (name === 'mate_in_2') {
+          if (name === 'mate_in_2' && mode === 'dominate') {
+            assert.equal(s.fallback, false);
+            assert.equal(s.suppressMate, true);
+            assert.notEqual(chosen, bestUci);
+            assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateWinFloorCp));
+          } else if (name === 'mate_in_2' || name === 'mate_cleared') {
             assert.equal(s.fallback, true);
             assert.equal(s.fallbackReason, 'forced-mate');
+            assert.equal(Boolean(s.suppressMate), false);
           } else if (name === 'single_legal_move') {
             assert.equal(s.fallback, true);
             assert.equal(s.fallbackReason, 'single-move');
@@ -514,7 +521,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
 
         const why = fallbackText({
           fen, best: s.move, evalCp: s.evalCp, mate: s.mate, pv: s.pv,
-          mode: s.effectiveMode, idea: s.idea,
+          mode: s.effectiveMode, idea: s.idea, suppressMate: s.suppressMate,
         });
         assert.ok(words(why) <= MAX_WORDS && why.length <= MAX_CHARS, `${name}/${mode} why too long: ${why}`);
         assert.equal(why.split(/[.!?]+/).filter(Boolean).length, 1, `${name}/${mode}: ${why}`);

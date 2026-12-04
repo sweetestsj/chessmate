@@ -585,6 +585,7 @@ test('Real Stockfish WASM: 6-vibe explainMove outputs <=25w 1-sentence explanati
           pv: sel.pv,
           mode: sel.effectiveMode,
           idea: sel.idea,
+          suppressMate: sel.suppressMate,
         });
         checkFormat(why, `${fx.name}/${m.id}`);
         const whyKo = explainMove({
@@ -595,6 +596,7 @@ test('Real Stockfish WASM: 6-vibe explainMove outputs <=25w 1-sentence explanati
           pv: sel.pv,
           mode: sel.effectiveMode,
           idea: sel.idea,
+          suppressMate: sel.suppressMate,
         }, { lang: 'ko' });
         assert.ok(whyKo.length > 0 && whyKo.length <= MAX_CHARS && words(whyKo) <= MAX_WORDS, `${fx.name}/${m.id} ko: ${whyKo}`);
       }
@@ -602,5 +604,104 @@ test('Real Stockfish WASM: 6-vibe explainMove outputs <=25w 1-sentence explanati
   } finally {
     eng.dispose();
   }
+});
+
+test('Dominate suppressMate suppresses checkmate explanations and explains domination ideas in EN, KO, and buildPrompt', () => {
+  const winPromoFen = '6k1/P1p2p1p/6p1/8/8/8/4QPPP/6K1 w - - 0 1';
+  const promoEn = explainMove({
+    fen: winPromoFen,
+    best: 'a7a8q',
+    evalCp: null,
+    mate: 8,
+    pv: ['a7a8q'],
+    mode: 'dominate',
+    idea: 'queen-promotion',
+    suppressMate: true,
+  });
+  checkFormat(promoEn, 'dominate/suppressMate promo EN');
+  assert.doesNotMatch(promoEn, /\b(?:checkmate|mate)\b/i);
+  assert.match(promoEn, /queen|promot/i);
+
+  const promoKo = explainMove({
+    fen: winPromoFen,
+    best: 'a7a8q',
+    evalCp: null,
+    mate: 8,
+    pv: ['a7a8q'],
+    mode: 'dominate',
+    idea: 'queen-promotion',
+    suppressMate: true,
+  }, { lang: 'ko' });
+  assert.ok(promoKo.length > 0 && promoKo.length <= MAX_CHARS && words(promoKo) <= MAX_WORDS);
+  assert.doesNotMatch(promoKo, /메이트/);
+  assert.match(promoKo, /퀸|승진/);
+
+  const capFen = '6k1/p4ppp/8/8/8/8/4QPPP/R5K1 w - - 0 1';
+  const capEn = explainMove({
+    fen: capFen,
+    best: 'a1a7',
+    evalCp: 1499,
+    mate: null,
+    pv: ['a1a7'],
+    mode: 'dominate',
+    idea: 'material-crush',
+    suppressMate: true,
+  });
+  checkFormat(capEn, 'dominate/suppressMate capture EN');
+  assert.doesNotMatch(capEn, /\b(?:checkmate|mate)\b/i);
+  assert.match(capEn, /win|takes|captur|material/i);
+
+  const pawnFen = '6k1/5p2/P7/8/8/8/1Q4K1/8 w - - 0 1';
+  const pawnEn = explainMove({
+    fen: pawnFen,
+    best: 'a6a7',
+    evalCp: null,
+    mate: 4,
+    pv: ['a6a7'],
+    mode: 'dominate',
+    idea: 'pawn-queening',
+    suppressMate: true,
+  });
+  checkFormat(pawnEn, 'dominate/suppressMate pawn EN');
+  assert.doesNotMatch(pawnEn, /\b(?:checkmate|mate)\b/i);
+  assert.match(pawnEn, /pawn|seventh|promot/i);
+
+  const promptSuppressed = buildPrompt({
+    fen: winPromoFen,
+    best: 'a7a8q',
+    evalCp: null,
+    mate: 8,
+    pv: ['a7a8q'],
+    mode: 'dominate',
+    idea: 'queen-promotion',
+    suppressMate: true,
+  });
+  assert.doesNotMatch(promptSuppressed.user, /mate in 8/i);
+  assert.match(promptSuppressed.user, /dominate|material|promot/i);
+
+  // Cleared board (suppressMate: false): normal checkmate copy is restored
+  const clearedFen = '6k1/8/6K1/8/8/8/8/R7 w - - 0 1';
+  const clearedEn = explainMove({
+    fen: clearedFen,
+    best: 'a1a8',
+    evalCp: null,
+    mate: 1,
+    pv: ['a1a8'],
+    mode: 'orthodox',
+    suppressMate: false,
+  });
+  checkFormat(clearedEn, 'cleared/mate EN');
+  assert.match(clearedEn, /checkmate immediately/i);
+
+  const clearedKo = explainMove({
+    fen: clearedFen,
+    best: 'a1a8',
+    evalCp: null,
+    mate: 1,
+    pv: ['a1a8'],
+    mode: 'orthodox',
+    suppressMate: false,
+  }, { lang: 'ko' });
+  assert.match(clearedKo, /체크메이트/);
 });
 
