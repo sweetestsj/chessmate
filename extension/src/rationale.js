@@ -118,6 +118,16 @@ const VIBE_PROMPTS = {
     styleLine: (idea) => `Style: solid low-risk positional move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
     ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the calm positional or simplifying benefit behind ${label}.`,
   },
+  dominate: {
+    intro: 'Stockfish confirmed this DOMINATE move maximizes material advantage or pushes toward a new queen while staying decisively sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the promotion, passed-pawn race, or material gain. ',
+    examples: [
+      'Promote your pawn to a queen immediately to build an overwhelming material advantage.',
+      'Push your passed pawn toward the seventh rank to force a decisive new queen.',
+      'Capture the undefended piece cleanly to widen your point differential without risking stalemate.',
+    ],
+    styleLine: (idea) => `Style: dominate material and queen-promotion move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state how ${label} maximizes material or advances toward a new queen.`,
+  },
 };
 
 export function buildPrompt(input) {

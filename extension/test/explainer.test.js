@@ -527,9 +527,11 @@ test('real Stockfish under Node: accurate <=25w explanations on classic tactical
   console.log('Real Stockfish explainer examples:\n' + report.join('\n'));
 });
 
-test('5-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) across all vibes', () => {
+test('6-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) across all vibes', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
   const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const promoPos = '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1';
+  const passedPos = '4k3/8/8/3P4/8/8/8/4K3 w - - 0 1';
   const samples = [
     { mode: 'orthodox', fen: START, best: 'e2e4', idea: null, evalCp: 30 },
     { mode: 'gimmicky', fen: italian, best: 'a2a3', idea: 'flank-pawn', evalCp: 10 },
@@ -539,12 +541,19 @@ test('5-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) ac
     { mode: 'defensive', fen: castlePos, best: 'a2a3', idea: 'prophylaxis', evalCp: 15 },
     { mode: 'solid', fen: italian, best: 'b1c3', idea: 'safe-development', evalCp: 25 },
     { mode: 'solid', fen: italian, best: 'd2d3', idea: 'solid-structure', evalCp: 20 },
+    { mode: 'dominate', fen: promoPos, best: 'e7e8q', idea: 'queen-promotion', evalCp: 950 },
+    { mode: 'dominate', fen: passedPos, best: 'd5d6', idea: 'passed-pawn-push', evalCp: 350 },
+    { mode: 'dominate', fen: italian, best: 'a2a4', idea: 'pawn-queening', evalCp: 20 },
+    { mode: 'dominate', fen: italian, best: 'a2a4', idea: 'material-crush', evalCp: 20 },
   ];
 
-  assert.equal(modeList().length, 5);
+  assert.equal(modeList().length, 6);
   for (const s of samples) {
     const why = explainMove(s);
     checkFormat(why, `${s.mode}/${s.idea}`);
+    const whyKo = explainMove(s, { lang: 'ko' });
+    assert.ok(whyKo.length > 0 && whyKo.length <= MAX_CHARS, `${s.mode}/${s.idea} ko len`);
+    assert.ok(words(whyKo) <= MAX_WORDS, `${s.mode}/${s.idea} ko words=${words(whyKo)}: ${whyKo}`);
     const fallbackNoIdea = explainMove({ fen: s.fen, best: s.best, mode: s.mode, evalCp: s.evalCp });
     checkFormat(fallbackNoIdea, `${s.mode}/none`);
     const prompt = buildPrompt({ ...s, pv: [s.best] });
@@ -552,12 +561,14 @@ test('5-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) ac
     assert.equal(prompt.system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean).length, 3);
   }
   assert.ok(IDEAS['castle-safety'] && IDEAS['king-attack'] && IDEAS['safe-development']);
+  assert.ok(IDEAS['queen-promotion'] && IDEAS['pawn-queening'] && IDEAS['passed-pawn-push'] && IDEAS['material-crush']);
 });
 
-test('Real Stockfish WASM: 5-vibe explainMove outputs <=25w 1-sentence explanations across vibes', { timeout: 120000 }, async () => {
+test('Real Stockfish WASM: 6-vibe explainMove outputs <=25w 1-sentence explanations across vibes', { timeout: 120000 }, async () => {
   const fixtures = [
     { name: 'italian', fen: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4' },
     { name: 'castle_or_dev', fen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5' },
+    { name: 'dominate_queening', fen: '6k1/P4p2/8/8/3Q4/8/6K1/8 w - - 0 1' },
   ];
   const eng = realEngine();
   try {
@@ -576,6 +587,16 @@ test('Real Stockfish WASM: 5-vibe explainMove outputs <=25w 1-sentence explanati
           idea: sel.idea,
         });
         checkFormat(why, `${fx.name}/${m.id}`);
+        const whyKo = explainMove({
+          fen: fx.fen,
+          best: sel.move,
+          evalCp: sel.evalCp,
+          mate: sel.mate,
+          pv: sel.pv,
+          mode: sel.effectiveMode,
+          idea: sel.idea,
+        }, { lang: 'ko' });
+        assert.ok(whyKo.length > 0 && whyKo.length <= MAX_CHARS && words(whyKo) <= MAX_WORDS, `${fx.name}/${m.id} ko: ${whyKo}`);
       }
     }
   } finally {

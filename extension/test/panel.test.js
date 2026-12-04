@@ -1353,6 +1353,90 @@ test('panel: soft-blunder banners (user_soft amber dashed & opp_soft teal dashed
   assert.equal(banner.getAttribute('aria-label'), '상대 경미한 실수');
 });
 
+test('panel: 6-Vibe symmetric 3x2 grid (incl. Dominate / 압도) inside 260px with 0px extra vertical height, EN/KO live switching, and MO idempotency (issue #67)', async () => {
+  const { PANEL_WIDTH } = await import('../src/panel.js');
+  const { modeList } = await import('../src/modes.js');
+  assert.equal(PANEL_WIDTH, 260);
+  assert.equal(BAR_HEIGHT, 208);
+
+  const dom6 = createDom();
+  dom6.doc.defaultView.innerWidth = 500;
+  dom6.doc.defaultView.innerHeight = 460;
+  const b6 = dom6.makeBoard();
+  dom6.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom6.body.appendChild(b6);
+
+  const dom5 = createDom();
+  dom5.doc.defaultView.innerWidth = 500;
+  dom5.doc.defaultView.innerHeight = 460;
+  const b5 = dom5.makeBoard();
+  dom5.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom5.body.appendChild(b5);
+
+  const common = {
+    coachingModes: [{ id: 'full', label: 'Full overlay' }],
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
+  };
+
+  let cur6 = 'dominate';
+  const p6 = createPanel({
+    doc: dom6.doc,
+    getBoard: () => b6,
+    ...common,
+    modes: modeList('en'),
+    getModes: modeList,
+    getMode: () => cur6,
+    onModeChange: (id) => { cur6 = id; p6.setMode(id); },
+  });
+  const p5 = createPanel({
+    doc: dom5.doc,
+    getBoard: () => b5,
+    ...common,
+    modes: modeList('en').slice(0, 5),
+    getMode: () => 'orthodox',
+  });
+
+  p6.setBarVisible(true, 'Ready');
+  p5.setBarVisible(true, 'Ready');
+  const root6 = findPanel(dom6.doc);
+  const root5 = findPanel(dom5.doc);
+  assert.equal(root6.style.width, '260px');
+  assert.equal(root6.style.top, root5.style.top, '6th pill in 3x2 grid adds 0px vertical height in place()');
+
+  const group6 = root6.querySelector('[role="radiogroup"]');
+  const pills6 = group6.querySelectorAll('[role="radio"]');
+  assert.equal(group6.style.display, 'flex');
+  assert.equal(group6.style.flexWrap, 'wrap');
+  assert.equal(pills6.length, 6);
+  assert.deepEqual(pills6.map((p) => p.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+  assert.deepEqual(pills6.map((p) => p.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false', 'true']);
+  for (const pill of pills6) {
+    assert.equal(pill.style.flex, '1 0 30%', 'each pill uses 1 0 30% for symmetric 3x2 wrapping inside 260px');
+    assert.equal(pill.style.whiteSpace, 'nowrap');
+  }
+
+  // Collapsed status uses localized Dominate label
+  p6.setCollapsed(true);
+  assert.equal(root6.querySelector('[data-chessmate-status]').textContent, 'Ready · Dominate');
+  p6.setLang('ko');
+  assert.equal(root6.querySelector('[data-chessmate-status]').textContent, 'Ready · 압도');
+  p6.setBarVisible(true, '준비됨');
+  assert.equal(root6.querySelector('[data-chessmate-status]').textContent, '준비됨 · 압도');
+  p6.setCollapsed(false);
+  assert.deepEqual(pills6.map((p) => p.textContent), ['정석', '변칙', '공격적', '수비적', '견고함', '압도']);
+  assert.equal(pills6[5].getAttribute('title'), '압도: 기물 차이를 극대화하고 폰을 퀸으로 승진시켜 완승을 노립니다');
+
+  // MO idempotency for repeated setMode('dominate') and setLang('ko')
+  const spy = { queue: [], cb() {}, root: dom6.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom6.observers.add(spy);
+  for (let i = 0; i < 40; i++) {
+    p6.setMode('dominate');
+    p6.setLang('ko');
+  }
+  assert.equal(spy.queue.length, 0, 'repeated setMode("dominate") and setLang("ko") queue 0 DOM mutations');
+});
+
 
 
 

@@ -86,18 +86,19 @@ curl -s -H "x-goog-api-key: PASTE_REAL_KEY_HERE" -H "content-type: application/j
 ```
 Then put a listed model id in options -> Model. A 404 shows the provider's message in the panel's source line. Empty answers (`empty response (MAX_TOKENS)`) mean hidden thinking ate the output budget.
 
-Always-reachable Control Bar + 5-Vibe selector (issues #16, #35, #55)
-- [ ] A compact ChessMate control bar (`CHESSMATE` header + status badge + collapse `–/+` button + `Play mode` title label above 5 Vibe pills: **Orthodox | Gimmicky | Aggressive | Defensive | Solid** in a clean 3+2 wrap inside 260px) is reachable whenever a chess.com board is present — including pre-game lobby, bot-picker, opponent's turn, and game-over states. Default after a fresh install is **Orthodox**.
+Always-reachable Control Bar + 6-Vibe selector (issues #16, #35, #55, #67)
+- [ ] A compact ChessMate control bar (`CHESSMATE` header + status badge + collapse `–/+` button + `Play mode` title label above 6 Vibe pills: **Orthodox | Gimmicky | Aggressive | Defensive | Solid | Dominate** in a symmetric 3×2 grid inside 260px with 0px extra height) is reachable whenever a chess.com board is present — including pre-game lobby, bot-picker, opponent's turn, and game-over states. Default after a fresh install is **Orthodox**.
 - [ ] **Pre-game / inactive state (`Ready`):** switching Vibes works and persists to `chessmate.mode` in `chrome.storage.local`, while Stockfish worker load, engine search, LLM calls, arrows, blunder marks, live-game warning, and move/Why body remain **strictly zero/hidden**, and the bar does NOT cover `Start Game`, bot **Choose**, or **Rematch** controls.
 - [ ] **Opponent's turn (`Waiting for opponent…`):** move heading, `Why` body, and best-move arrow hide cleanly while the compact Vibe bar (and any active `Your blunder` banner / live-game warning) stays visible; clicking a Vibe persists immediately without triggering engine/LLM work.
 - [ ] **Orthodox:** arrow + heading show Stockfish's top move.
-- [ ] **Gimmicky / Aggressive / Defensive / Solid:** arrow, SAN heading, and 1-sentence `Why` text match the chosen vibe within soundness guardrails (`<= 50 cp` loss for Gimmicky/Aggressive/Defensive, `<= 40 cp` for Solid, never crossing `+-300 cp` decisive boundary or dropping forced mate):
+- [ ] **Gimmicky / Aggressive / Defensive / Solid / Dominate:** arrow, SAN heading, and 1-sentence `Why` text match the chosen vibe within soundness guardrails (`<= 50 cp` loss for Gimmicky/Aggressive/Defensive/Dominate in close positions, `<= 40 cp` for Solid, never crossing `+-300 cp` decisive boundary or dropping forced mate):
   - **Aggressive:** favors checks, captures, pawn breaks/storms, direct threats, and king-zone attacks.
   - **Defensive:** favors castling, rescuing/defending attacked pieces, prophylaxis (`a3`/`h3`), and king shelter.
   - **Solid:** favors safe minor development, centre control, sound pawn structure, and low-risk simplifications when ahead/equal.
   - **Gimmicky:** favors sound offbeat moves (flank pawns, knight hops/rim, fianchetto, rook lifts).
+  - **Dominate (`압도`):** maximizes material advantage and promotes pawns to Queens (`promotion === 'q'`), advances passed / 6th–7th-rank pawns, and makes material-winning captures/blocker clears; when already decisively winning (`>= +500 cp` or `mate > 0`), may prefer Queen promotions or 6th/7th-rank / passed-pawn pushes over immediate mate while strictly rejecting stalemates, draws, counter-mates, or drops below `+500 cp`.
 - [ ] Switching Vibe on your turn re-renders immediately from the cached MultiPV=5 search (no `"Thinking…"` delay for the move; instant engine `Why` updates at 0ms, AI reloads in background only if `Use AI` is enabled).
-- [ ] When no sound vibe-matching alternative exists (forced mate, single legal move, or alternatives exceed soundness bounds), the panel falls back to Stockfish rank-1 plus a concise fallback note (`"... showing the best move"`).
+- [ ] When no sound vibe-matching alternative exists (forced mate without a winning Dominate queen-promo/pawn push, single legal move, or alternatives exceed soundness bounds), the panel falls back to Stockfish rank-1 plus a concise fallback note (`"... showing the best move"`).
 - [ ] Reload the page / restart the browser: the chosen Vibe persists (`chessmate.mode`), and a second chess.com tab syncs automatically.
 - [ ] Panel clicks: Vibe pills, Opening `<select>`, and collapse/options controls are clickable (`pointer-events: auto`), while the rest of the container lets clicks pass through to chess.com (`pointer-events: none`).
 

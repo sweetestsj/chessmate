@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gimmickScore, aggressiveScore, defensiveScore, solidScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid,
-  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, MAX_MULTIPV, modeList,
+import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid, selectDominate,
+  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, modeList,
   loadMode, saveMode, createSuggestionController } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
 import { buildPrompt, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
+import { realEngine } from './sf-helper.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -240,13 +241,13 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   panel.thinking('e2e4', 'e4');
   const root = doc.body.children[0];
   const radios = findAll(root, (e) => e.attrs.role === 'radio');
-  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
-  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['true', 'false', 'false', 'false', 'false']);
+  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['true', 'false', 'false', 'false', 'false', 'false']);
   radios[1].listeners.click({});
   radios[2].listeners.click({});
   assert.deepEqual(picked, ['gimmicky', 'aggressive']);
   panel.setMode('gimmicky');
-  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false']);
+  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false', 'false']);
   assert.equal(radios[1].style.pointerEvents, undefined);
   const group = findAll(root, (e) => e.attrs.role === 'radiogroup')[0];
   assert.equal(group.style.pointerEvents, 'auto'); assert.ok(group.style.display === 'flex');
@@ -265,7 +266,7 @@ test('panel: no modes -> control hidden (backwards compatible); setMode before b
   assert.equal(findAll(doc.body.children[0], (e) => e.attrs.role === 'radiogroup')[0].style.display, 'none');
   const doc2 = fakeDoc(); const p2 = createPanel({ doc: doc2, modes: modeList(), getMode: () => 'orthodox' });
   p2.setMode('gimmicky'); p2.thinking('e2e4');
-  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false']);
+  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false', 'false']);
 });
 
 test('panelFlow: heading is the selected move, note shown, mode/idea go to the explainer, stale result dropped', async () => {
@@ -323,17 +324,19 @@ test('rationale: gimmicky fallback text is mode-aware, grammatical, prefix-free,
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky' }), /offbeat/i);
 });
 
-// ---------- 5-Vibe registry, scoring, guardrails, fallbacks, tie-breaks ----------
-test('mode registry lists all 5 vibes and normalizes cleanly', () => {
-  assert.deepEqual(modeList().map((m) => m.id), ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid']);
-  assert.deepEqual(modeList().map((m) => m.label), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid']);
-  for (const id of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid']) {
+// ---------- 6-Vibe registry, scoring, guardrails, fallbacks, tie-breaks ----------
+test('mode registry lists all 6 vibes and normalizes cleanly', () => {
+  assert.deepEqual(modeList().map((m) => m.id), ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']);
+  assert.deepEqual(modeList().map((m) => m.label), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+  for (const id of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']) {
     assert.equal(normalizeMode(id), id);
   }
   assert.equal(normalizeMode('unknown'), DEFAULT_MODE);
   assert.equal(AGGRESSIVE.maxLossCp, 50);
   assert.equal(DEFENSIVE.maxLossCp, 50);
   assert.equal(SOLID.maxLossCp, 40);
+  assert.equal(DOMINATE.maxLossCp, 50);
+  assert.equal(DOMINATE.dominateWinFloorCp, 500);
 });
 
 test('aggressiveScore, defensiveScore, and solidScore reward their respective themes and penalize antitheses', () => {
@@ -371,7 +374,7 @@ test('aggressiveScore, defensiveScore, and solidScore reward their respective th
   assert.equal(solidScore('badfen', 'e2e4'), null);
 });
 
-test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary, mate & single-move fallbacks, tie-breaks', () => {
+test('6-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary, mate & single-move fallbacks, tie-breaks', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
 
   // 45cp loss allowed by aggressive/defensive/gimmicky (<=50), rejected by solid (<=40)
@@ -409,9 +412,9 @@ test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   assert.equal(selectDefensive(rHold, italian).fallback, true);
   assert.equal(selectDefensive(rHold, italian).fallbackReason, 'no-sound-alternative');
 
-  // Forced mate -> fallbackReason 'forced-mate' for all non-orthodox vibes
+  // Forced mate (with no queen-promo/passed-pawn candidate) -> fallbackReason 'forced-mate' for all non-orthodox vibes
   const rMate = res([{ best: mv('c4f7'), evalCp: null, mate: 2, pv: ['c4f7'], multipv: 1 }, line('d2d3', 50, 2)], italian);
-  for (const mode of ['gimmicky', 'aggressive', 'defensive', 'solid']) {
+  for (const mode of ['gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']) {
     const s = applyMode(mode, rMate, italian);
     assert.equal(s.fallback, true);
     assert.equal(s.fallbackReason, 'forced-mate');
@@ -422,7 +425,7 @@ test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   // Single legal move -> fallbackReason 'single-move'
   const oneLegal = 'k7/8/1K6/2R5/8/8/8/8 b - - 0 1';
   const rOne = res([line('a8a7', -900, 1)], oneLegal);
-  for (const mode of ['aggressive', 'defensive', 'solid']) {
+  for (const mode of ['aggressive', 'defensive', 'solid', 'dominate']) {
     const s = applyMode(mode, rOne, oneLegal);
     assert.equal(s.fallback, true);
     assert.equal(s.fallbackReason, 'single-move');
@@ -439,11 +442,15 @@ test('5-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   assert.equal(uci(selectSolid(rTieLex, sym)), 'c2c3', 'lexicographic UCI breaks equal score+loss tie');
 });
 
-test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and solidScore handles null opts', () => {
+test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and solidScore/dominateScore handle null opts', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
   assert.doesNotThrow(() => solidScore(italian, 'b1c3', null));
   assert.ok(solidScore(italian, 'b1c3', null).score > 0);
   assert.doesNotThrow(() => solidScore(italian, 'b1c3', { topEvalCp: NaN }));
+  assert.doesNotThrow(() => dominateScore(italian, 'b1c3', null));
+  assert.doesNotThrow(() => dominateScore(null, 'e2e4'));
+  assert.equal(dominateScore(null, 'e2e4'), null);
+  assert.equal(dominateScore('garbage', 'e2e4'), null);
 
   // 1) Candidate with NaN evalCp is skipped, never selected
   const candNan = res([line('d2d3', 30, 1), line('a2a4', NaN, 2)], italian);
@@ -451,6 +458,7 @@ test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guar
   assert.equal(s1.fallback, true);
   assert.equal(s1.effectiveMode, 'orthodox');
   assert.equal(uci(s1), 'd2d3');
+  assert.equal(applyMode('dominate', res([line('d2d3', 600, 1), line('e7e8q', NaN, 2)], '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1'), '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1').fallback, true);
 
   // 2) Top line with NaN evalCp must not promote a -900cp blunder line
   const topNan = res([line('d2d3', NaN, 1), line('a2a4', -900, 2)], italian);
@@ -459,11 +467,234 @@ test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guar
   assert.equal(s2.fallbackReason, 'no-alternatives');
   assert.equal(s2.effectiveMode, 'orthodox');
   assert.equal(uci(s2), 'd2d3');
+  assert.equal(applyMode('dominate', topNan, italian).fallbackReason, 'no-alternatives');
 
   // 3) Candidate with Infinity / -Infinity is skipped
   const candInf = res([line('d2d3', 30, 1), line('f3g5', Infinity, 2), line('e1g1', -Infinity, 3)], italian);
   assert.equal(applyMode('aggressive', candInf, italian).fallback, true);
   assert.equal(applyMode('defensive', candInf, italian).fallback, true);
+  assert.equal(applyMode('dominate', candInf, italian).fallback, true);
+});
+
+// ---------- Dominate mode unit tests ----------
+test('dominateScore: Queen promotion, passed/7th-rank pawns, material captures, blocker clearing, and Black symmetry', () => {
+  // Queen promotion >> underpromotion and non-promotion
+  const promoW = '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1';
+  const qW = dominateScore(promoW, 'e7e8q');
+  const rW = dominateScore(promoW, 'e7e8r');
+  const bW = dominateScore(promoW, 'e7e8b');
+  const nW = dominateScore(promoW, 'e7e8n');
+  assert.equal(qW.idea, 'queen-promotion');
+  assert.ok(qW.score >= 10);
+  assert.ok(qW.score > rW.score && qW.score > bW.score && qW.score > nW.score);
+
+  // Black mirror symmetry for promotion
+  const promoB = '8/6k1/8/8/8/8/4p1K1/8 b - - 0 1';
+  const qB = dominateScore(promoB, 'e2e1q');
+  const nB = dominateScore(promoB, 'e2e1n');
+  assert.equal(qB.idea, 'queen-promotion');
+  assert.equal(qB.score, qW.score);
+  assert.ok(qB.score > nB.score);
+
+  // Passed pawn reaching 7th rank (+8) > non-passed 7th rank (+6) > passed 6th (+5) > passed 4th/5th (+4)
+  const w7Passed = '4k3/8/P7/8/8/8/8/4K3 w - - 0 1';
+  const w7BlockedSide = '4k3/1p6/P7/8/8/8/8/4K3 w - - 0 1';
+  const b7Passed = '4k3/8/8/8/8/p7/8/4K3 b - - 0 1';
+  const s7p = dominateScore(w7Passed, 'a6a7');
+  const s7np = dominateScore(w7BlockedSide, 'a6a7');
+  const s7b = dominateScore(b7Passed, 'a3a2');
+  assert.equal(s7p.idea, 'pawn-queening');
+  assert.equal(s7np.idea, 'pawn-queening');
+  assert.equal(s7b.idea, 'pawn-queening');
+  assert.ok(s7p.score > s7np.score);
+  assert.equal(s7p.score, s7b.score);
+
+  const passed6 = '4k3/8/8/P7/8/8/8/4K3 w - - 0 1';
+  const passed4 = '4k3/8/8/8/8/8/P7/4K3 w - - 0 1';
+  assert.equal(dominateScore(passed6, 'a5a6').idea, 'passed-pawn-push');
+  assert.equal(dominateScore(passed4, 'a2a4').idea, 'passed-pawn-push');
+  assert.ok(s7p.score > dominateScore(passed6, 'a5a6').score);
+  assert.ok(dominateScore(passed6, 'a5a6').score > dominateScore(passed4, 'a2a4').score);
+
+  // Material-winning capture and clearing blocker in front of passed pawn
+  const capFree = '4k3/8/8/3b4/8/8/3R4/4K3 w - - 0 1';
+  const sCap = dominateScore(capFree, 'd2d5');
+  assert.equal(sCap.idea, 'material-crush');
+  assert.ok(sCap.score >= 4);
+
+  const clearBlocker = 'k7/4n2R/4P3/8/8/8/8/4K3 w - - 0 1';
+  const clearNoPawn = 'k7/4n2R/8/8/8/8/8/4K3 w - - 0 1';
+  assert.ok(dominateScore(clearBlocker, 'h7e7').score >= dominateScore(clearNoPawn, 'h7e7').score);
+  assert.equal(dominateScore(clearBlocker, 'h7e7').idea, 'material-crush');
+
+  // Moving friendly piece out of a passed pawn's path (+2) / attacking a blocker (+2)
+  const moveOutOfWay = '4k3/4N3/4P3/8/8/8/8/4K3 w - - 0 1';
+  assert.ok(dominateScore(moveOutOfWay, 'e7g6').score >= 2);
+  const atkBlocker = '6k1/4n3/4P3/8/8/8/R7/4K3 w - - 0 1';
+  assert.equal(dominateScore(atkBlocker, 'a2a7').idea, 'material-crush');
+  assert.ok(dominateScore(atkBlocker, 'a2a7').score >= 2);
+
+  // Prototype keys & invalid moves
+  assert.equal(dominateScore(START, '__proto__'), null);
+  assert.equal(dominateScore(START, 'e7e5'), null);
+});
+
+test('selectDominate: close-position soundness, winning queen-promo/passed-pawn override, stalemate & counter-mate rejection, Black symmetry', () => {
+  // 1. Close/equal position (< +500 cp): enforces maxLossCp=50 and decisiveCp=300
+  const closePos = '4k3/8/8/3p4/4P3/8/P7/4K3 w - - 0 1';
+  // Quiet rank-1 Ke1-d2 (+30 cp), passed/capture e4d5 (+10 cp, loss 20 <= 50) -> picks e4d5
+  const rCloseOk = res([line('e1d2', 30, 1), line('e4d5', 10, 2)], closePos);
+  const pickClose = selectDominate(rCloseOk, closePos);
+  assert.equal(pickClose.fallback, false);
+  assert.equal(pickClose.effectiveMode, 'dominate');
+  assert.equal(uci(pickClose), 'e4d5');
+
+  // Loss 51 cp rejected in close position
+  const rCloseTooMuch = res([line('e1d2', 30, 1), line('e4d5', -21, 2)], closePos);
+  const fbClose = selectDominate(rCloseTooMuch, closePos);
+  assert.equal(fbClose.fallback, true);
+  assert.equal(fbClose.fallbackReason, 'no-sound-alternative');
+  assert.equal(uci(fbClose), 'e1d2');
+
+  // Decisive 300 cp boundary enforced when top < 500
+  const rDecisive = res([line('e1d2', 320, 1), line('e4d5', 290, 2)], closePos);
+  assert.equal(selectDominate(rDecisive, closePos).fallback, true);
+
+  // 2. Decisively winning (>= +500 cp or forced mate): prefers Queen promotion over mate-in-1 / +850 cp top line when still >= +500 / mate > 0
+  const winPromoFen = '6k1/P1p2ppp/8/8/8/8/4QPPP/6K1 w - - 0 1';
+  const rMateVsPromo = res([
+    line('e2e8', null, 1, { mate: 1 }),
+    line('a7a8q', 1200, 2),
+  ], winPromoFen);
+  const pickPromo = selectDominate(rMateVsPromo, winPromoFen);
+  assert.equal(pickPromo.fallback, false);
+  assert.equal(pickPromo.effectiveMode, 'dominate');
+  assert.equal(uci(pickPromo), 'a7a8q');
+  assert.equal(pickPromo.idea, 'queen-promotion');
+
+  // Also preserves mate > 0 when Queen promotion gives forced mate
+  const rMateVsPromoMate = res([
+    line('e2e8', null, 1, { mate: 1 }),
+    line('a7a8q', null, 2, { mate: 3 }),
+  ], winPromoFen);
+  const pickPromoMate = selectDominate(rMateVsPromoMate, winPromoFen);
+  assert.equal(pickPromoMate.fallback, false);
+  assert.equal(uci(pickPromoMate), 'a7a8q');
+  assert.equal(pickPromoMate.mate, 3);
+
+  // Passed 7th-rank pawn push allowed when >= 500 cp even with >50 cp gap from top
+  const passed7Fen = '6k1/5p2/P7/8/8/8/1Q4K1/8 w - - 0 1';
+  const rPassedWin = res([
+    line('b2b7', 950, 1),
+    line('a6a7', 650, 2), // loss 300 > 50, but top >= 500 and cand >= 500
+  ], passed7Fen);
+  const pickPassed = selectDominate(rPassedWin, passed7Fen);
+  assert.equal(pickPassed.fallback, false);
+  assert.equal(uci(pickPassed), 'a6a7');
+  assert.equal(pickPassed.idea, 'pawn-queening');
+
+  // Drops below 500 cp (< dominateWinFloorCp) -> REJECTED!
+  const rDropBelow500 = res([
+    line('b2b7', 950, 1),
+    line('a6a7', 450, 2),
+  ], passed7Fen);
+  assert.equal(selectDominate(rDropBelow500, passed7Fen).fallback, true);
+
+  // 3. Stalemate & counter-mate rejections (both evalCp === 0, mate <= 0, AND actual board stalemate!)
+  const stalemateTrapFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
+  // a7a8q on stalemateTrapFen is ACTUAL stalemate on board! Rejected even if mocked with evalCp: 900 or evalCp: 0!
+  const rStalemateZero = res([
+    line('e6g6', null, 1, { mate: 1 }),
+    line('a7a8q', 0, 2),
+  ], stalemateTrapFen);
+  const fbStale1 = selectDominate(rStalemateZero, stalemateTrapFen);
+  assert.equal(fbStale1.fallback, true);
+  assert.equal(fbStale1.fallbackReason, 'forced-mate');
+  assert.equal(uci(fbStale1), 'e6g6');
+
+  const rStalemateMisScored = res([
+    line('e6g6', null, 1, { mate: 1 }),
+    line('a7a8q', 900, 2), // board check still catches stalemate!
+  ], stalemateTrapFen);
+  assert.equal(selectDominate(rStalemateMisScored, stalemateTrapFen).fallback, true);
+
+  // Counter-mate (mate <= 0) rejected
+  const rCounterMate = res([
+    line('e2e8', null, 1, { mate: 1 }),
+    line('a7a8q', null, 2, { mate: -1 }),
+    line('a7a8r', null, 3, { mate: 0 }),
+  ], winPromoFen);
+  assert.equal(selectDominate(rCounterMate, winPromoFen).fallback, true);
+
+  // Deterministic tie-breaks in winning position (score desc -> lossCp asc -> uci asc)
+  const twoPromosFen = '6k1/P6P/8/8/8/8/4Q1K1/8 w - - 0 1';
+  const rTiePromo = res([
+    line('e2e8', 1500, 1),
+    line('h7h8q', 1350, 2),
+    line('a7a8q', 1400, 3), // smaller loss
+  ], twoPromosFen);
+  assert.equal(uci(selectDominate(rTiePromo, twoPromosFen)), 'a7a8q');
+  const rTieLexPromo = res([
+    line('e2e8', 1500, 1),
+    line('h7h8q', 1400, 2),
+    line('a7a8q', 1400, 3), // equal score + equal loss -> lexicographic 'a7a8q'
+  ], twoPromosFen);
+  assert.equal(uci(selectDominate(rTieLexPromo, twoPromosFen)), 'a7a8q');
+
+  // Black-to-move mirror symmetry in Dominate selection + KO fallback note
+  const blackWinFen = '6k1/4qppp/8/8/8/8/p1P2PPP/6K1 b - - 0 1';
+  const rBlack = res([line('e7e1', null, 1, { mate: 1 }), line('a2a1q', 1200, 2)], blackWinFen);
+  const pickBlack = selectDominate(rBlack, blackWinFen);
+  assert.equal(pickBlack.fallback, false);
+  assert.equal(uci(pickBlack), 'a2a1q');
+  assert.equal(pickBlack.idea, 'queen-promotion');
+
+  const rKoFb = applyMode('dominate', res([line('e1d2', 30, 1), line('a1b1', 20, 2)], closePos), closePos, { lang: 'ko' });
+  assert.equal(rKoFb.fallback, true);
+  assert.match(rKoFb.note, /압도/);
+});
+
+test('Real Stockfish WASM: Dominate mode promotes pawns / pushes passed pawns in winning positions without stalemate and stays sound in close positions', { timeout: 120000 }, async () => {
+  const e = realEngine();
+  try {
+    // 1. Multi-queen winning position without stalemate: White already has Qd4 + a7 pawn vs Kg8+f7
+    const multiQueenFen = '6k1/P4p2/8/8/3Q4/8/6K1/8 w - - 0 1';
+    const rMQ = await e.analyze(multiQueenFen, { depth: 10, multipv: MAX_MULTIPV });
+    const sMQ = applyMode('dominate', rMQ, multiQueenFen);
+    assert.ok(sMQ && sMQ.move);
+    assert.ok((sMQ.evalCp != null && sMQ.evalCp >= 500) || (sMQ.mate != null && sMQ.mate > 0), `expected decisive win, got evalCp=${sMQ.evalCp} mate=${sMQ.mate}`);
+    // Stockfish will include a7a8q as top or MultiPV candidate and Dominate picks a Queen promo or keeps forced win without stalemate
+    const hasPromoInPv = rMQ.lines.some((l) => l.best.promotion === 'q');
+    if (hasPromoInPv) {
+      assert.equal(sMQ.move.promotion, 'q', `expected Queen promotion, got ${uci(sMQ)}`);
+    }
+
+    // 2. Passed pawn race while ahead: a6a7 pushes passed pawn to 7th rank
+    const passedRaceFen = '6k1/5p2/P7/8/8/8/1Q4K1/8 w - - 0 1';
+    const rPR = await e.analyze(passedRaceFen, { depth: 10, multipv: MAX_MULTIPV });
+    const sPR = applyMode('dominate', rPR, passedRaceFen);
+    assert.ok(sPR && sPR.move);
+    assert.ok((sPR.evalCp != null && sPR.evalCp >= 500) || (sPR.mate != null && sPR.mate > 0));
+
+    // 3. Stalemate trap position: a7a8q stalemates Kh7; Dominate must NEVER pick a7a8q
+    const stalemateTrapFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
+    const rSt = await e.analyze(stalemateTrapFen, { depth: 8, multipv: MAX_MULTIPV });
+    const sSt = applyMode('dominate', rSt, stalemateTrapFen);
+    assert.ok(sSt && sSt.move);
+    assert.notEqual(uci(sSt), 'a7a8q', 'Dominate must never play stalemating Queen promotion');
+    assert.ok((sSt.evalCp != null && sSt.evalCp >= 500) || (sSt.mate != null && sSt.mate > 0));
+
+    // 4. Close/equal position: Dominate stays within 50 cp of rank 1
+    const equalFen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+    const rEq = await e.analyze(equalFen, { depth: 10, multipv: MAX_MULTIPV });
+    const sEq = applyMode('dominate', rEq, equalFen);
+    assert.ok(sEq && sEq.move);
+    if (!sEq.fallback) {
+      assert.ok(sEq.lossCp <= DOMINATE.maxLossCp);
+    }
+  } finally {
+    e.dispose();
+  }
 });
 
 
