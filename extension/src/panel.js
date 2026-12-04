@@ -8,10 +8,12 @@ const PANEL_ATTR = 'data-chessmate-panel';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
-const BAR_BASE_HEIGHT = 96;  // compact bar height without opening/hint rows (backwards compatible)
+const BAR_BASE_HEIGHT = 96;  // compact bar height without mode-label/opening/hint rows (backwards compatible)
+export const MODE_LABEL_HEIGHT = 18;
 export const OPENING_ROW_HEIGHT = 32;
 const HINT_ROW_HEIGHT = 30;
-export const BAR_HEIGHT = BAR_BASE_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + 5-vibe pills + opening row + hint row)
+export const BAR_HEIGHT = BAR_BASE_HEIGHT + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + HINT_ROW_HEIGHT; // compact control bar height (header + mode label + 5-vibe pills + opening row + hint row)
+let nextModeLabelId = 0;
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
@@ -334,9 +336,23 @@ export function createPanel({
     els.link.addEventListener('click', (e) => { e.preventDefault(); openOptions(); });
 
     // compact segmented Vibe selector: outside the collapsible body (index 3)
-    els.modes = add(root, 'div', { display: modes.length ? 'flex' : 'none', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto', margin: '6px 0 0' });
+    els.modeRow = add(root, 'div', {
+      display: modes.length ? 'flex' : 'none', flexDirection: 'column', gap: '4px',
+      margin: '6px 0 0', pointerEvents: 'auto',
+    });
+    els.modeRow.setAttribute('data-chessmate-mode-row', '');
+    els.modeLabel = add(els.modeRow, 'span', {
+      display: modes.length ? 'block' : 'none',
+      fontSize: '11px', fontWeight: '600', lineHeight: '1.2', color: 'rgba(244,244,244,0.75)',
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+    });
+    els.modeLabel.setAttribute('data-chessmate-mode-label', '');
+    const modeLabelId = `chessmate-mode-label-${++nextModeLabelId}`;
+    els.modeLabel.setAttribute('id', modeLabelId);
+    els.modeLabel.textContent = t('panel.modeLabel', {}, activeLang);
+    els.modes = add(els.modeRow, 'div', { display: modes.length ? 'flex' : 'none', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto' });
     els.modes.setAttribute('role', 'radiogroup');
-    els.modes.setAttribute('aria-label', t('controls.vibeAria', {}, activeLang));
+    els.modes.setAttribute('aria-labelledby', modeLabelId);
     els.modeBtns = {};
     for (const m of modes) {
       const b = add(els.modes, 'div', {
@@ -545,6 +561,8 @@ export function createPanel({
     const showControls = !activeFeedbackMode && (hasSuggestion || !collapsed);
     setStyleIfChanged(els.body, 'display', collapsed || !hasSuggestion || bodyHidden || activeFeedbackMode ? 'none' : 'block');
     setStyleIfChanged(els.move, 'display', hasSuggestion && !activeFeedbackMode ? 'flex' : 'none');
+    setStyleIfChanged(els.modeRow, 'display', modes.length && showControls ? 'flex' : 'none');
+    setStyleIfChanged(els.modeLabel, 'display', modes.length && showControls ? 'block' : 'none');
     setStyleIfChanged(els.modes, 'display', modes.length && showControls ? 'flex' : 'none');
     setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showControls ? 'flex' : 'none');
     setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showControls ? 'flex' : 'none');
@@ -604,7 +622,7 @@ export function createPanel({
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
     setStyleIfChanged(els.body, 'order', flex ? '3' : '');
     if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '4' : '');
-    setStyleIfChanged(els.modes, 'order', flex ? '5' : '');
+    setStyleIfChanged(els.modeRow, 'order', flex ? '5' : '');
     setStyleIfChanged(els.openingRow, 'order', flex ? '6' : '');
     setStyleIfChanged(els.hintRow, 'order', flex ? '7' : '');
     if (els.feedbackRow) setStyleIfChanged(els.feedbackRow, 'order', flex ? '8' : '');
@@ -1198,8 +1216,8 @@ export function createPanel({
     }
     setTextIfChanged(els.whyLabel, t('panel.why', {}, l));
 
+    if (els.modeLabel) setTextIfChanged(els.modeLabel, t('panel.modeLabel', {}, l));
     if (els.modes && els.modeBtns) {
-      setAttrIfChanged(els.modes, 'aria-label', t('controls.vibeAria', {}, l));
       const dynModes = typeof getModes === 'function' ? getModes(l) : null;
       for (const m of modes) {
         const b = els.modeBtns[m.id];
@@ -1305,8 +1323,13 @@ export function createPanel({
       ? 42
       : activeFeedbackMode
         ? (42 + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0))
-        : (BAR_BASE_HEIGHT + (openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0) + (hintLevels.length ? HINT_ROW_HEIGHT : 0) + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0));
+        : (BAR_BASE_HEIGHT
+            + (modes.length ? MODE_LABEL_HEIGHT : 0)
+            + (openings.length && openingVisible ? OPENING_ROW_HEIGHT : 0)
+            + (hintLevels.length ? HINT_ROW_HEIGHT : 0)
+            + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0));
     const sugHeight = EST_HEIGHT
+      + (modes.length ? MODE_LABEL_HEIGHT : 0)
       + (hintLevels.length ? HINT_ROW_HEIGHT : 0)
       + (feedbackControlShown ? FEEDBACK_ROW_HEIGHT : 0)
       - (openings.length && !openingVisible ? OPENING_ROW_HEIGHT : 0);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
-  OPENING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
+  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
 } from '../src/panel.js';
 import { createDom } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
@@ -359,8 +359,8 @@ test('panel: Opening <select> row, Book badge, reasonLine(book), and sticky bar 
   panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
   panel.setBanner({ kind: 'user', text: 'Blunder: you lost ~3.0 pawns' });
   const top = parseFloat(root.style.top);
-  // Est height = 128 (bar) + 56 (warning) + 48 (banner) = 232 -> placed cleanly within [8, vh - 232 - 8]
-  assert.ok(top + 232 <= 680 - 8 + 1, `sticky bar top=${top} would clip bottom of 680px viewport`);
+  // Est height = 146 (bar with mode label + opening row) + 56 (warning) + 48 (banner) = 250 -> placed cleanly within [8, vh - 250 - 8]
+  assert.ok(top + 250 <= 680 - 8 + 1, `sticky bar top=${top} would clip bottom of 680px viewport`);
 });
 
 test('panel: compact THREAT callout renders 1-line warning (+1 more), survives result() & clear(), clears on setThreats([]), and stays plain text', () => {
@@ -561,7 +561,7 @@ test('panel: MATE IN X badge + SAN preview line renders cleanly, survives result
 
 test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT placement, hideBody/heading, and mate badge without SAN line', async () => {
   const { BAR_HEIGHT } = await import('../src/panel.js');
-  assert.equal(BAR_HEIGHT, 158);
+  assert.equal(BAR_HEIGHT, 176);
 
   const dom = createDom();
   dom.doc.defaultView.innerWidth = 500;
@@ -609,7 +609,7 @@ test('panel: Hint Ladder 3-pill radiogroup (Piece | Idea | Arrow), BAR_HEIGHT pl
   assert.equal(panel.getHintLevel(), 'principle');
   assert.deepEqual(pills.map((p) => p.getAttribute('aria-checked')), ['false', 'true', 'false']);
 
-  // Sticky BAR_HEIGHT (158) + warning (56) + banner (48) = 262 accounted for in place()
+  // Sticky BAR_HEIGHT (176) + warning (56) + banner (48) = 280 accounted for in place()
   panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
   panel.setBanner({ kind: 'user', text: 'Blunder' });
   const barTop = parseFloat(root.style.top);
@@ -698,13 +698,13 @@ test('panel: setOpeningVisible/isOpeningVisible, place() height adjustment, coll
   const root = findPanel(dom.doc);
   const openingRow = root.querySelector('[data-chessmate-opening-row]');
   assert.equal(openingRow.style.display, 'flex');
-  const barTopVisible = parseFloat(root.style.top); // 400 - 158 - 16 = 226
+  const barTopVisible = parseFloat(root.style.top); // 400 - 176 - 16 = 208
 
   // Hide opening row in bar mode -> display becomes none and place() shifts down by OPENING_ROW_HEIGHT (32px)
   panel.setOpeningVisible(false);
   assert.equal(panel.isOpeningVisible(), false);
   assert.equal(openingRow.style.display, 'none');
-  const barTopHidden = parseFloat(root.style.top); // 400 - (158 - 32) - 16 = 258
+  const barTopHidden = parseFloat(root.style.top); // 400 - (176 - 32) - 16 = 240
   assert.equal(barTopHidden - barTopVisible, OPENING_ROW_HEIGHT, 'bar mode place() subtracts OPENING_ROW_HEIGHT when opening hidden');
 
   // Collapse & expand preserves openingVisible === false
@@ -717,11 +717,11 @@ test('panel: setOpeningVisible/isOpeningVisible, place() height adjustment, coll
   // Suggestion mode -> place() also accounts for OPENING_ROW_HEIGHT
   panel.result('e2e4', { san: 'e4', text: 'Control the center.', source: 'engine' });
   assert.equal(openingRow.style.display, 'none');
-  const sugTopHidden = parseFloat(root.style.top); // 400 - (190 + 30 - 32) - 16 = 196
+  const sugTopHidden = parseFloat(root.style.top); // 400 - (190 + 18 + 30 - 32) - 16 = 178
   panel.setOpeningVisible(true);
   assert.equal(panel.isOpeningVisible(), true);
   assert.equal(openingRow.style.display, 'flex');
-  const sugTopVisible = parseFloat(root.style.top); // 400 - (190 + 30) - 16 = 164
+  const sugTopVisible = parseFloat(root.style.top); // 400 - (190 + 18 + 30) - 16 = 146
   assert.equal(sugTopHidden - sugTopVisible, OPENING_ROW_HEIGHT, 'suggestion mode place() adjusts by OPENING_ROW_HEIGHT');
 
   // MutationObserver idempotency: repeated same-value calls queue 0 DOM mutations
@@ -866,4 +866,178 @@ test('panel: setRecap/getRecap renders POST-GAME RECAP card, handles dismiss (po
   assert.equal(rows.filter((r) => r.style.display === 'flex').length, 0);
   assert.ok(recapEl.textContent.includes('Clean game'));
 });
+
+test('panel: Play mode title label ([data-chessmate-mode-label]) styling, aria-labelledby, live setLang, feedbackMode hide, MO idempotency, and place() height (issue #55)', () => {
+  assert.equal(MODE_LABEL_HEIGHT, 18);
+  assert.equal(BAR_HEIGHT, 96 + MODE_LABEL_HEIGHT + OPENING_ROW_HEIGHT + 30);
+
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 400;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  dom.body.appendChild(board);
+
+  let fb = false;
+  const modes = [
+    { id: 'orthodox', label: 'Orthodox' },
+    { id: 'gimmicky', label: 'Gimmicky' },
+    { id: 'aggressive', label: 'Aggressive' },
+    { id: 'defensive', label: 'Defensive' },
+    { id: 'solid', label: 'Solid' },
+  ];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes,
+    getMode: () => 'orthodox',
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+    hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
+    getHintLevel: () => 'full',
+    getFeedbackMode: () => fb,
+    onFeedbackModeChange: (v) => { fb = v; panel.setFeedbackMode(v); },
+  });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const modeRow = root.querySelector('[data-chessmate-mode-row]');
+  const modeLabel = root.querySelector('[data-chessmate-mode-label]');
+  const group = root.querySelector('[role="radiogroup"]');
+  const openingLabel = root.querySelector('[data-chessmate-opening-row]').children[0];
+  const hintLabel = root.querySelector('[data-chessmate-hint-row]').children[0];
+
+  // Placed inside [data-chessmate-mode-row] right above the 5-Vibe radiogroup and wired via aria-labelledby
+  assert.ok(modeRow && modeRow.style.display === 'flex' && modeRow.style.flexDirection === 'column');
+  assert.ok(modeLabel && modeLabel.style.display !== 'none');
+  assert.equal(modeRow.children[0], modeLabel);
+  assert.equal(modeRow.children[1], group);
+  assert.equal(modeLabel.textContent, 'Play mode');
+  assert.ok(modeLabel.getAttribute('id'));
+  assert.equal(group.getAttribute('aria-labelledby'), modeLabel.getAttribute('id'));
+
+  // Typography, weight, color, and wrapping match Opening / Hint labels cleanly inside 260px
+  assert.equal(root.style.width, '260px');
+  assert.equal(modeLabel.style.fontSize, openingLabel.style.fontSize);
+  assert.equal(modeLabel.style.fontWeight, openingLabel.style.fontWeight);
+  assert.equal(modeLabel.style.color, openingLabel.style.color);
+  assert.equal(modeLabel.style.fontSize, hintLabel.style.fontSize);
+  assert.equal(modeLabel.style.fontWeight, hintLabel.style.fontWeight);
+  assert.equal(modeLabel.style.color, hintLabel.style.color);
+  assert.equal(modeLabel.style.whiteSpace, 'nowrap');
+
+  // Live language switching updates [data-chessmate-mode-label] between 'Play mode' and '플레이 모드'
+  panel.setLang('ko');
+  assert.equal(modeLabel.textContent, '플레이 모드');
+  assert.equal(group.getAttribute('aria-labelledby'), modeLabel.getAttribute('id'));
+  panel.setLang('en');
+  assert.equal(modeLabel.textContent, 'Play mode');
+
+  // Hides cleanly when feedbackMode === true alongside the mode pills, and restores on false
+  panel.setFeedbackMode(true);
+  assert.equal(modeRow.style.display, 'none');
+  assert.equal(modeLabel.style.display, 'none');
+  assert.equal(group.style.display, 'none');
+  panel.setFeedbackMode(false);
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(modeLabel.style.display, 'block');
+  assert.equal(group.style.display, 'flex');
+
+  // Bar collapse hides modeRow & modeLabel; suggestion collapse keeps them outside collapsible body
+  panel.setCollapsed(true);
+  assert.equal(modeRow.style.display, 'none');
+  assert.equal(modeLabel.style.display, 'none');
+  panel.setCollapsed(false);
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(modeLabel.style.display, 'block');
+
+  panel.result('e2e4', { san: 'e4', text: 'Push central pawn.', source: 'engine' });
+  panel.setCollapsed(true);
+  assert.equal(root.children[2].style.display, 'none');
+  assert.equal(modeRow.style.display, 'flex');
+  assert.equal(modeLabel.style.display, 'block');
+  panel.setCollapsed(false);
+  panel.clear();
+
+  // MO idempotency: repeated setLang / setBarVisible / setFeedbackMode queue 0 DOM mutations
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 40; i++) {
+    panel.setLang('en');
+    panel.setBarVisible(true, 'Ready');
+    panel.setFeedbackMode(false);
+  }
+  assert.equal(spy.queue.length, 0, 'repeated en / bar / feedbackMode calls queue 0 DOM mutations');
+  panel.setLang('ko');
+  spy.queue.length = 0;
+  for (let i = 0; i < 40; i++) panel.setLang('ko');
+  assert.equal(spy.queue.length, 0, 'repeated setLang("ko") queues 0 DOM mutations');
+  panel.setLang('en');
+
+  // place() height delta: compare panel with modes vs empty modes in both bar & suggestion modes
+  const domNoModes = createDom();
+  domNoModes.doc.defaultView.innerWidth = 500;
+  domNoModes.doc.defaultView.innerHeight = 400;
+  const boardNoModes = domNoModes.makeBoard();
+  domNoModes.rect = () => ({ left: 20, right: 460, top: 10, bottom: 160, width: 440, height: 150 });
+  domNoModes.body.appendChild(boardNoModes);
+  const pNoModes = createPanel({
+    doc: domNoModes.doc,
+    getBoard: () => boardNoModes,
+    modes: [],
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+    hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
+    getHintLevel: () => 'full',
+    getFeedbackMode: () => false,
+    onFeedbackModeChange: () => {},
+  });
+  pNoModes.setBarVisible(true, 'Ready');
+  const rootNoModes = findPanel(domNoModes.doc);
+  assert.equal(rootNoModes.querySelector('[data-chessmate-mode-row]').style.display, 'none');
+  assert.equal(rootNoModes.querySelector('[data-chessmate-mode-label]').style.display, 'none');
+  assert.equal(
+    parseFloat(rootNoModes.style.top) - parseFloat(root.style.top),
+    MODE_LABEL_HEIGHT,
+    'bar mode place() adds MODE_LABEL_HEIGHT when modes present',
+  );
+  pNoModes.result('e2e4', { san: 'e4', text: 'Push central pawn.', source: 'engine' });
+  panel.result('e2e4', { san: 'e4', text: 'Push central pawn.', source: 'engine' });
+  assert.equal(
+    parseFloat(rootNoModes.style.top) - parseFloat(root.style.top),
+    MODE_LABEL_HEIGHT,
+    'suggestion mode place() adds MODE_LABEL_HEIGHT when modes present',
+  );
+
+  // Narrow-viewport obstacle avoidance regression: 18px extra height prevents placing below board where 176px bar would clip vh=700
+  const domTight = createDom();
+  domTight.doc.defaultView.innerWidth = 500;
+  domTight.doc.defaultView.innerHeight = 700;
+  const boardTight = domTight.makeBoard();
+  const tightBoardRect = { left: 20, right: 460, top: 200, bottom: 520, width: 440, height: 320 };
+  domTight.rect = () => tightBoardRect;
+  domTight.body.appendChild(boardTight);
+  const pTight = createPanel({
+    doc: domTight.doc,
+    getBoard: () => boardTight,
+    modes,
+    getMode: () => 'orthodox',
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    getOpening: () => 'any',
+    hintLevels: [{ id: 'piece', label: 'Piece' }, { id: 'principle', label: 'Idea' }, { id: 'full', label: 'Arrow' }],
+    getHintLevel: () => 'full',
+  });
+  pTight.setBarVisible(true, 'Ready');
+  const tightTop = parseFloat(findPanel(domTight.doc).style.top);
+  assert.ok(tightTop + BAR_HEIGHT <= tightBoardRect.top, `placed cleanly above board (${tightTop} + ${BAR_HEIGHT} <= ${tightBoardRect.top}) instead of clipping bottom`);
+
+  // Initial lang === 'ko' renders Korean label immediately on build
+  const domKo = createDom();
+  const bKo = domKo.makeBoard();
+  domKo.body.appendChild(bKo);
+  const pKo = createPanel({ doc: domKo.doc, getBoard: () => bKo, modes, lang: 'ko' });
+  pKo.setBarVisible(true, '준비됨');
+  assert.equal(findPanel(domKo.doc).querySelector('[data-chessmate-mode-label]').textContent, '플레이 모드');
+});
+
 
