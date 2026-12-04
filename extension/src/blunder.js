@@ -99,10 +99,17 @@ export function lossText(c, lang = 'en') {
   return pawns >= 10 ? '~10+ pawns' : `~${pawns.toFixed(1)} pawns`;
 }
 
-/** Banner text for a verdict. Pass `{ revealMove: false }` to withhold the `: <SAN>` reply hint (used in Piece/Idea hint modes). */
+/** Banner text for a verdict. Pass `{ revealMove: false }` to withhold the `: <SAN>` reply hint (used in Piece/Idea hint and Point coaching modes). */
 export function bannerText(v, { revealMove = true, lang = 'en' } = {}) {
   if (!v) return '';
   const l = normalizeLang(lang);
+  if (v.variant === 'ok' || v.severity === 'ok' || v.level === 'ok') {
+    const mover = v.mover === 'opp' || v.kind === 'opp' ? 'opp' : 'user';
+    const rawSan = typeof v.san === 'string' ? v.san : (typeof v.move?.san === 'string' ? v.move.san : '');
+    const san = rawSan.trim();
+    if (mover === 'opp') return san ? t('point.oppOk', { san }, l) : t('point.oppOkFallback', {}, l);
+    return san ? t('point.userOk', { san }, l) : t('point.userOkFallback', {}, l);
+  }
   const isSoft = (v.severity || v.level || v.classification?.level) === 'soft_blunder';
   if (isSoft) {
     if (v.kind === 'user') {
@@ -161,7 +168,7 @@ export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFA
  * A user verdict lives for 2 plies (shown while the opponent replies), an opponent verdict for 1.
  */
 export function createBlunderTracker({
-  peek, request, onVerdict = () => {}, onMoveJudged = () => {}, enabled = () => true, alertsEnabled = () => true, onError = () => {},
+  peek, request, onVerdict = () => {}, onMoveJudged = () => {}, onReset = () => {}, enabled = () => true, alertsEnabled = () => true, onError = () => {},
   thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, softBlunderCp = SOFT_BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
@@ -188,6 +195,7 @@ export function createBlunderTracker({
     epoch++; ply = 0; memo.clear(); passiveQueue.length = 0; dropPending(); clearVerdict();
     st = next || null;
     stSettled = !!(next && settled);
+    try { onReset(st); } catch (e) { onError(e); }
   }
 
   const peekScored = (fen) => {
@@ -302,7 +310,7 @@ export function createBlunderTracker({
       const severity = c.level;
       const markKind = severity === 'soft_blunder' ? `${kind}_soft` : kind;
       const v = {
-        kind, level: severity, severity, markKind, fen: curFen, prevFen, ply: myPly,
+        kind, level: severity, severity, markKind, fen: curFen, prevFen, ply: myPly, gamePly,
         move: { uci, from: m[1], to: m[2], san },
         best, classification: c,
       };
@@ -313,7 +321,7 @@ export function createBlunderTracker({
     }
   }
 
-  function flushCached() {
+  function flushCached({ allowRequest = false } = {}) {
     try {
       if (!enabled() || !passiveQueue.length) return;
       const remaining = [];
@@ -324,6 +332,8 @@ export function createBlunderTracker({
         const hasAfter = !!(prevRes?.lines?.find((l) => uciOf(l.best) === item.uci && scoreOf(l)) || peekScored(item.curFen));
         if (before && hasAfter) {
           judge(item.prevFen, item.curFen, item.uci, item.myEpoch, item.myPly, item.mover, item.userColor, item.gamePly, { passiveOnly: true });
+        } else if (allowRequest && alertsEnabled()) {
+          judge(item.prevFen, item.curFen, item.uci, item.myEpoch, item.myPly, item.mover, item.userColor, item.gamePly, { passiveOnly: false });
         } else {
           remaining.push(item);
         }

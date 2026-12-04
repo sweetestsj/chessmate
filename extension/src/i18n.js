@@ -126,11 +126,16 @@ const DICT = Object.freeze({
     'banner.oppLabel': 'Opponent blunder',
     'banner.userSoftLabel': 'Your soft blunder',
     'banner.oppSoftLabel': 'Opponent slip',
+    'banner.okLabel': 'Move feedback',
     'banner.userSoft': 'Soft blunder: lost {loss}{better}',
     'banner.userSoftNoLoss': 'Soft blunder{better}',
     'banner.userSoftBetter': ', better was {san}',
     'banner.oppSoftReveal': 'Opponent slipped! Press the edge{san}',
     'banner.oppSoftHidden': 'Opponent slipped! Look for the best reply.',
+    'point.userOk': 'Okay move ({san})',
+    'point.userOkFallback': 'Okay move',
+    'point.oppOk': 'Opponent played okay ({san})',
+    'point.oppOkFallback': 'Opponent played okay',
     'book.badge': 'Book · {name}',
 
     // Controls
@@ -332,11 +337,16 @@ const DICT = Object.freeze({
     'banner.oppLabel': '상대 블런더',
     'banner.userSoftLabel': '내 경미한 실수',
     'banner.oppSoftLabel': '상대 경미한 실수',
+    'banner.okLabel': '수 피드백',
     'banner.userSoft': '경미한 실수: {loss} 손실{better}',
     'banner.userSoftNoLoss': '경미한 실수{better}',
     'banner.userSoftBetter': ', 최선수는 {san}',
     'banner.oppSoftReveal': '상대 실수! 이점을 잡으세요{san}',
     'banner.oppSoftHidden': '상대 실수! 최선수를 찾아보세요.',
+    'point.userOk': '무난한 수 ({san})',
+    'point.userOkFallback': '무난한 수',
+    'point.oppOk': '상대 무난한 수 ({san})',
+    'point.oppOkFallback': '상대 무난한 수',
     'book.badge': '북 · {name}',
 
     // Controls
