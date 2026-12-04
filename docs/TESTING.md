@@ -170,6 +170,11 @@ Point coaching (M6.3 / issue #62)
   - Hard blunder -> `??` red circle (user) / `!` gold-green diamond (opp) board mark + matching red/green banner.
   - Opponent blunders/slips withhold `: <SAN>` so the user finds the punish independently.
 - [ ] **Live transitions, language toggle & recap:** `EN <-> 한국어` immediately re-renders active `ok` / `soft_blunder` / `blunder` banners with **0** extra Stockfish calls; `point -> full` clears `'ok'`, reveals `: <SAN>`, and starts full suggestions; `full -> point` strips all pre-move overlays/`WHY` and hides `: <SAN>`; `point -> disabled` / `point -> post_game` stops Stockfish and clears all banners/marks; `neg:game-over` shows the post-game 3-moment recap using recorded evaluations.
+- [ ] **One-shot `'Hint next move'` button (`다음 수 힌트`, issue #66):**
+  - Compact action button (`[data-chessmate-point-hint]`) shows **only** in `Point coaching` during an active game on the user's turn while expanded and unrevealed; hidden pre-game, collapsed, opponent's turn, game-over, and in `Full overlay` / `Post-game only` / `Disabled`.
+  - Before click, `Point coaching` remains 100% independent (`0` arrows, `0` threats/planned-threats/mate-seq/`WHY`, `0` `MultiPV=5`, `0` LLM calls).
+  - Clicking triggers high-priority Stockfish (`MultiPV=5`), enters disabled `'Analyzing…'` / `'분석 중…'` loading state (ignoring double-clicks), renders **full guidance** (arrow, SAN heading, `WHY` + optional AI, opponent `THREAT`, planned `PLANTS`, `MATE IN X` sequence, `: <SAN>` reveal on active opponent blunder/slip), and hides the button for the rest of that turn.
+  - Playing a move, opponent turn, game-over, or mode switch clears/cancels active or in-flight hints cleanly (discarding stale responses) and restores the button on the next user turn; live `EN <-> 한국어` toggle re-renders active one-shot hints with `0` extra Stockfish calls.
 
 Language toggle — English / Korean (한국어, issue #46)
 - [ ] **Header `EN | 한국어` toggle & 0px bar height:** compact `EN | 한국어` button sits beside `–` in the panel header with **0px** added vertical bar height (`pointer-events: auto`), and `#lang` `<select>` sits in Options (`chessmate.lang`, default `en`).
