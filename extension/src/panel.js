@@ -252,7 +252,21 @@ export function createPanel({
     : (typeof getFeedbackMode === 'function' ? (getFeedbackMode() ? 'post_game' : 'full') : DEFAULT_COACHING_MODE);
   const isFullCoaching = () => activeCoachingMode === 'full';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
-  const sticky = () => !isDisabledCoaching() && !!(bannerSpec || warningText || (isFullCoaching() && threatList.length) || recapSpec);
+  // Blunder & point-coaching banner.
+  //  user      (hard): red/orange solid + warning icon (shakes)
+  //  opp       (hard): green/gold dashed + target icon (gold glow)
+  //  user_soft (soft): amber dashed + warning icon (gentle fade-in, no shake)
+  //  opp_soft  (soft): teal dashed + lightning icon (subtle teal pulse)
+  //  ok        (point): calm emerald/slate solid + checkmark icon (no intrusive animation)
+  const BANNERS = {
+    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', borderStyle: 'solid', color: '#ffffff', role: 'alert', labelKey: 'banner.userLabel' },
+    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', borderStyle: 'dashed', color: '#ffffff', role: 'status', labelKey: 'banner.oppLabel' },
+    user_soft: { icon: '⚠', bg: '#6e4708', border: '#f59f00', borderStyle: 'dashed', color: '#ffffff', role: 'status', labelKey: 'banner.userSoftLabel' },
+    opp_soft: { icon: '⚡', bg: '#0c4a42', border: '#20c997', borderStyle: 'dashed', color: '#ffffff', role: 'status', labelKey: 'banner.oppSoftLabel' },
+    ok: { icon: '✓', bg: '#1e2f26', border: '#40916c', borderStyle: 'solid', color: '#e6f4ea', role: 'status', labelKey: 'banner.okLabel' },
+  };
+  const isBannerShown = () => !isDisabledCoaching() && activeCoachingMode !== 'post_game' && !!bannerSpec && Object.hasOwn(BANNERS, bannerSpec.variant);
+  const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isFullCoaching() && threatList.length) || recapSpec);
   const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isFullCoaching() && (plannedList.length || mateSeq)));
   const idleDisplay = () => (useFlex() ? 'flex' : (barVisible ? 'block' : 'none'));
   const modeLabelById = (id) => {
@@ -668,22 +682,13 @@ export function createPanel({
     setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
     setAttrIfChanged(els.toggle, 'aria-label', collapsed ? t('panel.expandAria', {}, activeLang) : t('panel.collapseAria', {}, activeLang));
   }
-  // Blunder banner.
-  //  user      (hard): red/orange solid + warning icon (shakes)
-  //  opp       (hard): green/gold dashed + target icon (gold glow)
-  //  user_soft (soft): amber dashed + warning icon (gentle fade-in, no shake)
-  //  opp_soft  (soft): teal dashed + lightning icon (subtle teal pulse)
-  const BANNERS = {
-    user: { icon: '⚠', bg: '#8a1111', border: '#ff4d00', borderStyle: 'solid', role: 'alert', labelKey: 'banner.userLabel' },
-    opp: { icon: '🎯', bg: '#12562a', border: '#ffd43b', borderStyle: 'dashed', role: 'status', labelKey: 'banner.oppLabel' },
-    user_soft: { icon: '⚠', bg: '#6e4708', border: '#f59f00', borderStyle: 'dashed', role: 'status', labelKey: 'banner.userSoftLabel' },
-    opp_soft: { icon: '⚡', bg: '#0c4a42', border: '#20c997', borderStyle: 'dashed', role: 'status', labelKey: 'banner.oppSoftLabel' },
-  };
   const resolveBannerVariant = (spec) => {
     if (!spec || typeof spec !== 'object') return null;
-    const raw = spec.variant || (spec.severity === 'soft_blunder'
-      ? (spec.kind === 'opp' ? 'opp_soft' : spec.kind === 'user' ? 'user_soft' : null)
-      : spec.kind);
+    const raw = spec.variant || (spec.severity === 'ok'
+      ? 'ok'
+      : spec.severity === 'soft_blunder'
+        ? (spec.kind === 'opp' ? 'opp_soft' : spec.kind === 'user' ? 'user_soft' : null)
+        : spec.kind);
     return typeof raw === 'string' && Object.hasOwn(BANNERS, raw) ? raw : null;
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
@@ -708,7 +713,7 @@ export function createPanel({
   function applyBanner() {
     if (!els) return;
     const variant = bannerSpec?.variant;
-    const b = !isDisabledCoaching() && variant && Object.hasOwn(BANNERS, variant) ? BANNERS[variant] : null;
+    const b = isBannerShown() ? BANNERS[variant] : null;
     if (!els.banner) {
       if (!b) { applyLayout(); return; }
       els.banner = doc.createElement('div');
@@ -720,6 +725,7 @@ export function createPanel({
     setTextIfChanged(els.banner, `${b.icon} ${bannerSpec.text}`);
     setStyleIfChanged(els.banner, 'display', 'block');
     setStyleIfChanged(els.banner, 'background', b.bg);
+    setStyleIfChanged(els.banner, 'color', b.color || '#ffffff');
     setStyleIfChanged(els.banner, 'border', `2px ${b.borderStyle} ${b.border}`);
     setAttrIfChanged(els.banner, 'role', b.role);
     setAttrIfChanged(els.banner, 'aria-label', t(b.labelKey, {}, activeLang));
@@ -745,7 +751,7 @@ export function createPanel({
             [{ opacity: 0.4 }, { opacity: 1 }],
             { duration: 350, iterations: 1 },
           );
-        } else {
+        } else if (variant === 'opp_soft') {
           els.banner.animate(
             [{ boxShadow: '0 0 0 rgba(32,201,151,0)' }, { boxShadow: '0 0 10px rgba(32,201,151,0.65)' }, { boxShadow: '0 0 0 rgba(32,201,151,0)' }],
             { duration: 1300, iterations: 2 },
@@ -758,19 +764,22 @@ export function createPanel({
     const variant = resolveBannerVariant(spec);
     bannerSpec = spec && spec.text && variant
       ? {
-          kind: variant === 'user_soft' ? 'user' : (variant === 'opp_soft' ? 'opp' : variant),
+          kind: spec.kind === 'user' || spec.kind === 'opp'
+            ? spec.kind
+            : (variant === 'user_soft' || variant === 'user' ? 'user' : (variant === 'opp_soft' || variant === 'opp' ? 'opp' : 'ok')),
           variant,
-          severity: variant.endsWith('_soft') ? 'soft_blunder' : 'blunder',
+          severity: variant === 'ok' ? 'ok' : (variant.endsWith('_soft') ? 'soft_blunder' : 'blunder'),
           text: String(spec.text),
         }
       : null;
-    if (bannerSpec && !isDisabledCoaching() && !root) build();
+    const showB = isBannerShown();
+    if (showB && !root) build();
     if (!root) return;
-    if (bannerSpec && !isDisabledCoaching()) show(); // the banner may need the panel while there is no suggestion (opponent's turn)
+    if (showB) show(); // the banner may need the panel while there is no suggestion (opponent's turn or point coaching)
     applyBanner();
     applyCollapsed();
-    if ((!bannerSpec || isDisabledCoaching()) && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
-    else if (!bannerSpec) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (!showB && !(isFullCoaching() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!showB) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
@@ -1309,6 +1318,7 @@ export function createPanel({
     const prevShown = coachingControlShown;
     if (next !== DEFAULT_COACHING_MODE) coachingControlShown = true;
     if (next === activeCoachingMode && prevShown === coachingControlShown && root) return next;
+    if (next !== 'point' && bannerSpec?.variant === 'ok') bannerSpec = null;
     applyCoachingMode(next);
     if (!root) return next;
     applyWarning();
@@ -1486,7 +1496,7 @@ export function createPanel({
     const stickyExtra = isDisabled
       ? 0
       : ((warningText ? WARN_EST_HEIGHT : 0)
-        + (bannerSpec ? BANNER_EST_HEIGHT : 0)
+        + (isBannerShown() ? BANNER_EST_HEIGHT : 0)
         + (isFull && threatList.length ? THREAT_EST_HEIGHT : 0)
         + (isFull && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
         + (isFull && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)

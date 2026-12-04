@@ -414,9 +414,12 @@ export function start(doc = document, opts = {}) {
 
   // One cached MultiPV analysis per position; switching mode, opening, or hint level re-renders from it without re-analysing.
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
+  let pointOk = null; // latest okay-move feedback in 'point' mode: { mover, san, ply }
+  let lastPointPly = 0;
   let blunderOn = true;
   let blunderReady = typeof storage?.get !== 'function';
   let blunderTouched = false;
+  const isPointCoaching = () => !disabled && active && coachingModeReady && coachingMode === 'point';
   const canRunEngine = () => !disabled && coachingModeReady && (
     (active && (coachingMode === 'full' || (coachingMode === 'point' && blunderReady && blunderOn)))
     || (postGameActive && coachingMode === 'post_game')
@@ -438,9 +441,31 @@ export function start(doc = document, opts = {}) {
       text: v.classification ? bannerText(v, { lang: currentLang }) : v.text,
     };
   };
+  const formatPointOkBanner = (ok) => {
+    if (!ok) return null;
+    return {
+      kind: ok.mover === 'opp' ? 'opp' : 'user',
+      variant: 'ok',
+      severity: 'ok',
+      text: bannerText({ variant: 'ok', kind: ok.mover, san: ok.san }, { lang: currentLang }),
+    };
+  };
   const refreshBlunderBanner = () => {
     if (disabled) return;
-    panel.setBanner(blunder && blunderReady && blunderOn && isBlunderAllowed() ? formatBlunderBanner(blunder) : null);
+    if (blunder && blunderReady && blunderOn && isBlunderAllowed()) {
+      panel.setBanner(formatBlunderBanner(blunder));
+      return;
+    }
+    if (coachingMode === 'point' && pointOk && blunderReady && blunderOn && isBlunderAllowed()) {
+      panel.setBanner(formatPointOkBanner(pointOk));
+      return;
+    }
+    panel.setBanner(null);
+  };
+  const warmPointBaseline = (fen) => {
+    if (!fen || !isPointCoaching() || !blunderReady || !blunderOn) return;
+    if (scheduler.peek(fen)) return;
+    scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' }).catch(() => {});
   };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
@@ -794,8 +819,13 @@ export function start(doc = document, opts = {}) {
 
   const showVerdict = (v) => {
     if (disabled) return;
+    if (v && coachingMode === 'point' && Number.isFinite(v.gamePly) && v.gamePly < lastPointPly) return;
     const prev = blunder;
     blunder = v && blunderReady && blunderOn && isBlunderAllowed() ? v : null;
+    if (blunder && coachingMode === 'point') {
+      pointOk = null;
+      if (Number.isFinite(blunder.gamePly)) lastPointPly = Math.max(lastPointPly, blunder.gamePly);
+    }
     refreshBlunderBanner();
     if (board) {
       if (blunder) showBlunderMarks(board, { kind: blunder.kind, severity: blunder.severity || blunder.level || 'blunder', markKind: blunder.markKind, square: blunder.move.to }, doc);
@@ -807,6 +837,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const clearBlunderUi = () => {
+    pointOk = null;
     try { tracker.clearVerdict(); } catch { /* ignore */ }
     showVerdict(null);
   };
@@ -819,17 +850,51 @@ export function start(doc = document, opts = {}) {
     },
     enabled: () => isBlunderAllowed(),
     alertsEnabled: () => isBlunderAllowed() && blunderReady && blunderOn,
+    onReset: (baseline) => {
+      pointOk = null;
+      lastPointPly = 0;
+      blunder = null;
+      if (!disabled) refreshBlunderBanner();
+      if (baseline?.fen) warmPointBaseline(baseline.fen);
+    },
     onVerdict: showVerdict,
-    onMoveJudged: (entry) => { if (isBlunderAllowed()) recorder.recordMove(entry); },
+    onMoveJudged: (entry) => {
+      if (!isBlunderAllowed()) return;
+      recorder.recordMove(entry);
+      if (coachingMode === 'point' && entry && Number.isFinite(entry.ply) && entry.ply >= lastPointPly) {
+        lastPointPly = entry.ply;
+        if (entry.classification === 'blunder' || entry.classification === 'soft_blunder') {
+          pointOk = null;
+        } else {
+          pointOk = { mover: entry.mover === 'opp' ? 'opp' : 'user', san: entry.san || '', ply: entry.ply };
+          try { tracker.clearVerdict(); } catch { /* ignore */ }
+          blunder = null;
+          if (board) { try { clearBlunderMarks(board); } catch { /* ignore */ } }
+          refreshBlunderBanner();
+        }
+      }
+    },
     onError: (e) => console.debug('[ChessMate] blunder', e),
   });
 
+  const onBlunderReady = () => {
+    if (disabled) return;
+    refreshBlunderBanner();
+    if (isPointCoaching() && blunderReady && blunderOn) {
+      try { tracker.flushCached?.({ allowRequest: true }); } catch { /* ignore */ }
+      if (lastState?.fen) warmPointBaseline(lastState.fen);
+    }
+  };
   Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => {
     blunderReady = true;
     if (disabled) return;
     if (!blunderTouched && typeof v === 'boolean') blunderOn = v;
     if (!blunderOn) clearBlunderUi();
-  }).catch(() => { blunderReady = true; });
+    else onBlunderReady();
+  }).catch(() => {
+    blunderReady = true;
+    onBlunderReady();
+  });
   Promise.resolve(safe(() => loadThreatAlerts(storage))).then((v) => {
     threatAlertsReady = true;
     if (disabled) return;
@@ -866,6 +931,7 @@ export function start(doc = document, opts = {}) {
       blunderReady = true;
       blunderOn = normalizeBlunderEnabled(ch[BLUNDER_KEY].newValue);
       if (!blunderOn) clearBlunderUi();
+      else onBlunderReady();
     }
   }));
 
@@ -911,6 +977,8 @@ export function start(doc = document, opts = {}) {
 
   function clearAllAssist({ stopEngine = true, clearRecap = false, resetRecorded = false } = {}) {
     clearPreMoveAssist();
+    pointOk = null;
+    lastPointPly = 0;
     blunder = null;
     syncBanner(false);
     syncLive(false);
@@ -988,6 +1056,7 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         if (lastState) {
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+          warmPointBaseline(lastState.fen);
         }
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
@@ -995,6 +1064,7 @@ export function start(doc = document, opts = {}) {
       }
       return;
     }
+    pointOk = null;
     if (active && board) {
       const cur = lastState || safe(() => readState(board, doc));
       if (cur) lastState = cur;
@@ -1015,6 +1085,7 @@ export function start(doc = document, opts = {}) {
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (board && (active || barActive)) {
       try {
+        refreshBlunderBanner();
         if (changed) {
           panel.setOpeningVisible(true);
           if (!controlsFoldManual) panel.setControlsFolded(false);
@@ -1144,6 +1215,9 @@ export function start(doc = document, opts = {}) {
     active = false;
     lastState = null;
     displayedSuggestion = null;
+    pointOk = null;
+    lastPointPly = 0;
+    blunder = null;
     if (wasActive || !keepBar) controlsFoldManual = false;
     syncBanner(false);
     syncLive(false);
@@ -1346,6 +1420,7 @@ export function start(doc = document, opts = {}) {
           lastState = safe(() => readState(board, doc)) || null;
           if (lastState) {
             tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+            if (tracker.ply === 0) warmPointBaseline(lastState.fen);
           }
           updateBar(true, computeBarStatus());
           panel.reposition();
