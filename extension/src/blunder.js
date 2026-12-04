@@ -1,15 +1,23 @@
 // Blunder detector. Pure logic (win-probability, classification, loss text) plus a tracker that attributes the move
 // played between two observed positions and judges it with engine evals (injected, cached). No DOM here.
 import { findMovePath, applyMove, positionKey, sanOf, parseFen } from './san.js';
-import { normalizeLang } from './i18n.js';
+import { normalizeLang, t } from './i18n.js';
 
 export const BLUNDER_KEY = 'chessmate.blunderAlerts';
 export const DEFAULT_BLUNDER_ENABLED = true;
 
 /** Win-probability drop (0..1, mover's point of view) at which a move is classed. */
-export const THRESHOLDS = Object.freeze({ inaccuracy: 0.10, mistake: 0.15, blunder: 0.20 });
-/** Centipawn loss (mover POV, non-mate before) that also flags a blunder when win-prob drops >= inaccuracy (catches hanging pieces from worse positions). */
+export const THRESHOLDS = Object.freeze({
+  inaccuracy: 0.07,
+  softBlunderFloor: 0.08,
+  blunderCpDrop: 0.10,
+  softBlunder: 0.12,
+  blunder: 0.20,
+});
+/** Centipawn loss (mover POV, non-mate before) that also flags a hard blunder when win-prob drops >= 0.10 (catches hanging pieces from worse positions). */
 export const BLUNDER_CP = 200;
+/** Centipawn loss (mover POV, non-mate before) that flags a soft blunder when win-prob drops >= 0.08 and after < 450 cp (~1-2 pawn tactical/strategic slips). */
+export const SOFT_BLUNDER_CP = 110;
 /** If both evals are at least this good (same side) the game is already decided: never flag. */
 export const DECIDED_CP = 700;
 export const MATE_CP = 10000;
@@ -46,9 +54,13 @@ export const negate = (s) => (s ? { cp: s.cp == null ? null : -s.cp, mate: s.mat
 
 /**
  * Classify one move from the mover's point of view. before/after are scores ({cp,mate}) for the mover.
- * Returns { level: 'blunder'|'mistake'|'inaccuracy'|null, drop, lossCp, decided, missedMate, allowedMate } or null (no data).
+ * Returns { level: 'blunder'|'soft_blunder'|'inaccuracy'|null, drop, lossCp, decided, missedMate, allowedMate } or null (no data).
  */
-export function classify(before, after, { thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, decidedCp = DECIDED_CP } = {}) {
+export function classify(
+  before,
+  after,
+  { thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, softBlunderCp = SOFT_BLUNDER_CP, decidedCp = DECIDED_CP } = {},
+) {
   const b = scoreToCp(before), a = scoreToCp(after);
   if (b == null || a == null) return null;
   const drop = winProb(b) - winProb(a);
@@ -58,9 +70,13 @@ export function classify(before, after, { thresholds = THRESHOLDS, blunderCp = B
   const allowedMate = after.mate != null && after.mate <= 0 && !(before.mate != null && before.mate <= 0);
   let level = null;
   if (!decided) {
-    const cpBlunder = before.mate == null && lossCp >= blunderCp && drop >= thresholds.inaccuracy && a < 400;
+    const blunderFloor = thresholds.blunderCpDrop ?? 0.10;
+    const softFloor = thresholds.softBlunderFloor ?? 0.08;
+    const softThresh = thresholds.softBlunder ?? thresholds.mistake ?? 0.12;
+    const cpBlunder = before.mate == null && lossCp >= blunderCp && drop >= blunderFloor && a < 400;
+    const cpSoftBlunder = before.mate == null && lossCp >= softBlunderCp && drop >= softFloor && a < 450;
     if (drop >= thresholds.blunder || allowedMate || cpBlunder) level = 'blunder';
-    else if (drop >= thresholds.mistake) level = 'mistake';
+    else if (drop >= softThresh || cpSoftBlunder) level = 'soft_blunder';
     else if (drop >= thresholds.inaccuracy) level = 'inaccuracy';
   }
   return { level, drop, lossCp, decided, missedMate, allowedMate };
@@ -86,7 +102,20 @@ export function lossText(c, lang = 'en') {
 /** Banner text for a verdict. Pass `{ revealMove: false }` to withhold the `: <SAN>` reply hint (used in Piece/Idea hint modes). */
 export function bannerText(v, { revealMove = true, lang = 'en' } = {}) {
   if (!v) return '';
-  if (normalizeLang(lang) === 'ko') {
+  const l = normalizeLang(lang);
+  const isSoft = (v.severity || v.level || v.classification?.level) === 'soft_blunder';
+  if (isSoft) {
+    if (v.kind === 'user') {
+      const loss = lossText(v.classification, l);
+      const better = v.best?.san ? t('banner.userSoftBetter', { san: v.best.san }, l) : '';
+      return loss
+        ? t('banner.userSoft', { loss, better }, l)
+        : t('banner.userSoftNoLoss', { better }, l);
+    }
+    if (!revealMove) return t('banner.oppSoftHidden', {}, l);
+    return t('banner.oppSoftReveal', { san: v.best?.san ? `: ${v.best.san}` : '' }, l);
+  }
+  if (l === 'ko') {
     const better = v.best?.san ? ` (최선: ${v.best.san})` : '';
     if (v.kind === 'user') return `블런더: ${lossText(v.classification, 'ko')} 손실${better}`;
     if (!revealMove) return '상대 블런더! 이기는 수를 찾아보세요.';
@@ -126,13 +155,14 @@ export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFA
  * Deps: peek(fen) -> engine result|null (cache lookup, stm POV, optional .lines/.best),
  *       request(fen) -> Promise<result> (may reject: engine failure => no verdict),
  *       onVerdict(verdict|null), onMoveJudged(entry), enabled() -> bool, alertsEnabled() -> bool.
- * Verdict: { kind:'user'|'opp', level:'blunder', fen, prevFen, ply, move:{uci,from,to,san}, best:{uci,san}|null,
- *            classification, text }.
+ * Verdict: { kind:'user'|'opp', level:'blunder'|'soft_blunder', severity:'blunder'|'soft_blunder',
+ *            markKind:'user'|'opp'|'user_soft'|'opp_soft', fen, prevFen, ply,
+ *            move:{uci,from,to,san}, best:{uci,san}|null, classification, text }.
  * A user verdict lives for 2 plies (shown while the opponent replies), an opponent verdict for 1.
  */
 export function createBlunderTracker({
   peek, request, onVerdict = () => {}, onMoveJudged = () => {}, enabled = () => true, alertsEnabled = () => true, onError = () => {},
-  thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
+  thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, softBlunderCp = SOFT_BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
   let stSettled = false; // true only after a board-ahead settleMs reset whose move list may catch up later
@@ -220,12 +250,13 @@ export function createBlunderTracker({
       if (myEpoch !== epoch) return; // stale: game/position context changed while waiting
       if (!after) return;
       memo.set(positionKey(curFen), negate(after)); // stm-of-curFen POV, reused when the next ply is judged
-      const c = classify(before, after, { thresholds, blunderCp, decidedCp });
+      const c = classify(before, after, { thresholds, blunderCp, softBlunderCp, decidedCp });
       if (!c) return;
+      const isAlertable = c.level === 'blunder' || c.level === 'soft_blunder';
       const freshForVerdict = !!alertsEnabled() && ply - myPly < MAX_AGE[kind] && !(current && current.ply > myPly);
       let best = null;
       let prevBest = null;
-      if (c.level === 'blunder' && freshForVerdict) {
+      if (isAlertable && freshForVerdict) {
         if (kind === 'user') {
           if (!prevRes) {
             prevRes = peek(prevFen) || (await getRes(prevFen, myEpoch, myPly, kind).catch(() => null));
@@ -265,11 +296,13 @@ export function createBlunderTracker({
           lossCp: c.lossCp,
         });
       } catch (e) { onError(e); }
-      if (!alertsEnabled() || c.level !== 'blunder') return;
+      if (!alertsEnabled() || !isAlertable) return;
       if (ply - myPly >= MAX_AGE[kind] || (current && current.ply > myPly)) return; // too late or superseded by a newer ply
       const m = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/.exec(uci);
+      const severity = c.level;
+      const markKind = severity === 'soft_blunder' ? `${kind}_soft` : kind;
       const v = {
-        kind, level: 'blunder', fen: curFen, prevFen, ply: myPly,
+        kind, level: severity, severity, markKind, fen: curFen, prevFen, ply: myPly,
         move: { uci, from: m[1], to: m[2], san },
         best, classification: c,
       };

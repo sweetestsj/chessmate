@@ -7,7 +7,7 @@ import { normalizeLang } from './i18n.js';
 export const DEFAULT_MAX_PLIES = 300;
 export const MAX_MOMENT_WORDS = 20;
 
-const LEVELS = new Set(['blunder', 'mistake', 'inaccuracy']);
+const LEVELS = new Set(['blunder', 'soft_blunder', 'mistake', 'inaccuracy']);
 
 function normScore(s) {
   const n = scoreOf(s);
@@ -187,7 +187,7 @@ export function estimateRating(accuracy, userMoves) {
   let mistakes = 0;
   for (const m of scored) {
     if (m.classification === 'blunder' || m.drop >= 0.20) blunders++;
-    else if (m.classification === 'mistake' || m.drop >= 0.15) mistakes++;
+    else if (m.classification === 'soft_blunder' || m.classification === 'mistake' || (m.classification !== 'inaccuracy' && m.drop >= 0.12)) mistakes++;
   }
   const blunderRate = blunders / scored.length;
   const mistakeRate = mistakes / scored.length;
@@ -325,7 +325,7 @@ function criticalityScore(m, prev) {
 
   if (prev && prev.mover === 'opp') {
     const prevCls = normClass(prev.classification, prev.before, prev.after);
-    if (prevCls === 'blunder' || prevCls === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.15)) {
+    if (prevCls === 'blunder' || prevCls === 'soft_blunder' || prevCls === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.12)) {
       score += 60;
     }
   }
@@ -348,7 +348,7 @@ function formatBestMoment(m, prev, lang = 'en') {
   const facts = safeMoveFacts(m.fenBefore, m.uci || m.san);
   const san = m.san || '';
   const prevCls = prev && prev.mover === 'opp' ? normClass(prev.classification, prev.before, prev.after) : null;
-  const afterOppErr = prev && prev.mover === 'opp' && (prevCls === 'blunder' || prevCls === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.15));
+  const afterOppErr = prev && prev.mover === 'opp' && (prevCls === 'blunder' || prevCls === 'soft_blunder' || prevCls === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.12));
 
   if (ko) {
     const moveLabel = `${m.moveNumber}수: ${mv}`;
@@ -427,15 +427,15 @@ export function buildRecap(history, opts = {}) {
   let mistakes = 0;
   for (const m of scoredUser) {
     if (m.classification === 'blunder') blunders++;
-    else if (m.classification === 'mistake') mistakes++;
+    else if (m.classification === 'soft_blunder' || m.classification === 'mistake') mistakes++;
   }
 
   const usedPlies = new Set();
   const moments = [];
 
-  // 1. Biggest blunder: user move with largest win-prob drop (classification === 'blunder' || drop >= 0.15)
+  // 1. Biggest blunder: user move with largest win-prob drop (classification === 'blunder'|'soft_blunder' || drop >= 0.12)
   const blunderCands = scoredUser.filter(
-    (m) => !isDecided(m.before, m.after) && (m.classification === 'blunder' || m.drop >= 0.15),
+    (m) => !isDecided(m.before, m.after) && (m.classification === 'blunder' || m.classification === 'soft_blunder' || m.classification === 'mistake' || (m.classification !== 'inaccuracy' && m.drop >= 0.12)),
   );
   if (blunderCands.length) {
     blunderCands.sort((a, b) => (b.drop - a.drop) || ((b.lossCp ?? 0) - (a.lossCp ?? 0)) || (a.ply - b.ply));
@@ -444,7 +444,7 @@ export function buildRecap(history, opts = {}) {
     moments.push(formatBlunderMoment(pick, lang));
   }
 
-  // 2. Missed opportunity: user move right after an opponent blunder/mistake (or position where bestSan won >= 200 cp / forced mate)
+  // 2. Missed opportunity: user move right after an opponent blunder/soft_blunder (or position where bestSan won >= 200 cp / forced mate)
   const missedCands = [];
   for (const m of scoredUser) {
     if (usedPlies.has(m.ply)) continue;
@@ -452,7 +452,7 @@ export function buildRecap(history, opts = {}) {
     if (m.bestSan && m.san && m.bestSan === m.san) continue;
     const prev = prevByPly.get(m.ply);
     const afterOppErr = !!(prev && prev.mover === 'opp' && (
-      prev.classification === 'blunder' || prev.classification === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.15)
+      prev.classification === 'blunder' || prev.classification === 'soft_blunder' || prev.classification === 'mistake' || (Number.isFinite(prev.drop) && prev.drop >= 0.12)
     ));
     const bCp = scoreToCp(m.before);
     const mateAvail = !!(m.before?.mate != null && m.before.mate > 0);

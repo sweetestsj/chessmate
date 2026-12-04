@@ -132,3 +132,58 @@ test('panel banner text is plain text, never markup', () => {
   p.setBanner({ kind: 'user', text: '<img src=x onerror=alert(1)>' });
   assert.ok(doc.body.children[0].children.at(-1).textContent.includes('<img src=x'));
 });
+
+test('soft_blunder marks (user_soft & opp_soft) differ from hard blunders and each other in color, badge, border/ring, and animation', () => {
+  const uHard = blunderMarkShapes('user', 'e4');
+  const oHard = blunderMarkShapes('opp', 'e4');
+  const uSoft = blunderMarkShapes('user', 'e4', 'w', { severity: 'soft_blunder' });
+  const oSoft = blunderMarkShapes('opp', 'e4', 'w', { severity: 'soft_blunder' });
+  const uSoftByKey = blunderMarkShapes('user_soft', 'e4');
+  const oSoftByKey = blunderMarkShapes('opp_soft', 'e4');
+  assert.deepEqual(uSoft.shapes, uSoftByKey.shapes);
+  assert.deepEqual(oSoft.shapes, oSoftByKey.shapes);
+  assert.equal(uSoft.severity, 'soft_blunder');
+  assert.equal(uSoft.markKind, 'user_soft');
+  assert.equal(oSoft.severity, 'soft_blunder');
+  assert.equal(oSoft.markKind, 'opp_soft');
+
+  const textOf = (m) => m.shapes.filter((s) => s.text).map((s) => s.text).join('');
+  assert.equal(textOf(uHard), '??');
+  assert.equal(textOf(uSoft), '?');
+  assert.equal(textOf(oHard), '!');
+  assert.equal(textOf(oSoft), '?!');
+
+  // User soft blunder: amber square + dashed border + round ? badge, gentle fade-in (no shake animateTransform)
+  const uSoftRect = uSoft.shapes.find((s) => s.tag === 'rect');
+  const uSoftBadge = uSoft.shapes.find((s) => s.tag === 'circle');
+  assert.equal(uSoftRect.attrs.fill, '#f59f00');
+  assert.equal(uSoftRect.attrs.stroke, '#e67700');
+  assert.ok(uSoftRect.attrs['stroke-dasharray'], 'user soft border is dashed');
+  assert.ok(uSoftBadge && uSoftBadge.attrs.fill === '#e67700');
+  assert.ok(!uSoft.shapes.some((s) => s.tag === 'polygon'));
+  assert.ok(uSoft.shapes.every((s) => s.anims.every((a) => a.tag !== 'animateTransform')), 'user soft has no aggressive shake');
+
+  // Opponent soft blunder: soft teal tint + dashed teal ring + diamond ?! badge, subtle pulse
+  const oSoftRect = oSoft.shapes.find((s) => s.tag === 'rect');
+  const oSoftRing = oSoft.shapes.find((s) => s.tag === 'circle');
+  const oSoftDiamond = oSoft.shapes.find((s) => s.tag === 'polygon');
+  assert.equal(oSoftRect.attrs.fill, '#20c997');
+  assert.equal(oSoftRing.attrs.stroke, '#0ca678');
+  assert.ok(oSoftRing.attrs['stroke-dasharray'], 'opp soft ring is dashed');
+  assert.equal(oSoftDiamond.attrs.fill, '#0ca678');
+  assert.ok(oSoftRing.anims.some((a) => a.tag === 'animate' && a.attrs.attributeName === 'r'));
+
+  // Reduced motion drops all animations while keeping all 4 specs distinguishable
+  const staticSpecs = [
+    blunderMarkShapes('user', 'd5', 'b', { animate: false }),
+    blunderMarkShapes('opp', 'd5', 'b', { animate: false }),
+    blunderMarkShapes('user_soft', 'd5', 'b', { animate: false }),
+    blunderMarkShapes('opp_soft', 'd5', 'b', { animate: false }),
+  ];
+  for (const m of staticSpecs) {
+    assert.equal(m.fade.length, 0);
+    assert.ok(m.shapes.every((s) => s.anims.length === 0));
+  }
+  assert.equal(new Set(staticSpecs.map((m) => JSON.stringify(m.shapes))).size, 4);
+});
+

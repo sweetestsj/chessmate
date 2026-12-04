@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { winProb, scoreOf, scoreToCp, negate, classify, lossText, bannerText, createBlunderTracker, loadBlunderEnabled, saveBlunderEnabled, BLUNDER_KEY, THRESHOLDS, BLUNDER_CP, DECIDED_CP } from '../src/blunder.js';
+import { winProb, scoreOf, scoreToCp, negate, classify, lossText, bannerText, createBlunderTracker, loadBlunderEnabled, saveBlunderEnabled, BLUNDER_KEY, THRESHOLDS, BLUNDER_CP, SOFT_BLUNDER_CP, DECIDED_CP } from '../src/blunder.js';
 import { legalMoves, applyMove, findMovePath, positionKey, sanOf } from '../src/san.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
@@ -27,25 +27,36 @@ test('scores: mate handling and negate', () => {
   assert.deepEqual(negate({ cp: null, mate: 0 }), { cp: null, mate: 1 }); // stm mated => other side delivered mate
 });
 
-test('classify: thresholds catch hanging minor pieces (~250-300+ cp) without flagging small inaccuracies', () => {
+test('classify: thresholds catch hard blunders & ~1-2 pawn soft blunders without flagging quiet opening moves', () => {
   const cp = (x) => ({ cp: x, mate: null });
   assert.equal(classify(cp(0), cp(-20)).level, null);
-  assert.equal(classify(cp(0), cp(-100)).level, null); // ~9%, 100cp
-  assert.equal(classify(cp(0), cp(-120)).level, 'inaccuracy'); // ~10.9%, 120cp: not a blunder
-  assert.equal(classify(cp(0), cp(-130)).level, 'inaccuracy');
-  assert.equal(classify(cp(0), cp(-180)).level, 'mistake'); // ~16.0%, 180cp: mistake, not blunder
+  assert.equal(classify(cp(0), cp(-50)).level, null); // ~4.6%, 50cp quiet opening move
+  assert.equal(classify(cp(30), cp(-30)).level, null); // ~5.5%, 60cp quiet opening move
+  assert.equal(classify(cp(0), cp(-85)).level, 'inaccuracy'); // ~7.8%, 85cp: inaccuracy only
+  assert.equal(classify(cp(0), cp(-100)).level, 'inaccuracy'); // ~9.1%, 100cp: inaccuracy only
+  assert.equal(classify(cp(0), cp(-120)).level, 'soft_blunder'); // 120cp, drop ~10.9% >= 8%, after < 450
+  assert.equal(classify(cp(0), cp(-160)).level, 'soft_blunder'); // ~14.4%, 160cp: ~1.6 pawn slip
+  assert.equal(classify(cp(100), cp(-50)).level, 'soft_blunder'); // ~13.7%, 150cp
+  assert.equal(classify(cp(-100), cp(-250)).level, 'soft_blunder'); // ~12.4%, 150cp
+  assert.equal(classify(cp(0), cp(-180)).level, 'soft_blunder'); // ~16.1%, 180cp (e.g. exchange slip)
+  assert.equal(classify(cp(300), cp(180)).level, 'soft_blunder'); // lossCp 120 >= 110, drop ~9.1% >= 8%, after < 450
+  assert.equal(classify(cp(-400), cp(-620)).level, 'soft_blunder'); // lossCp 220, drop ~9.4% < 10% hard floor, >= 8% soft floor
   assert.equal(classify(cp(0), cp(-250)).level, 'blunder'); // ~21.5%, 250cp
   assert.equal(classify(cp(0), cp(-300)).level, 'blunder'); // hanging a free minor piece from equality (drop ~0.251)
   assert.equal(classify(cp(55), cp(-281)).level, 'blunder'); // losing a bishop for a pawn (drop ~0.288)
   assert.equal(classify(cp(-150), cp(-450)).level, 'blunder'); // hanging minor piece from slightly worse
-  assert.equal(classify(cp(-200), cp(-500)).level, 'blunder'); // drop ~0.187 < 0.20, caught by lossCp >= 200
-  assert.equal(classify(cp(-250), cp(-550)).level, 'blunder'); // drop ~0.168 < 0.20, caught by lossCp >= 200
-  assert.equal(classify(cp(650), cp(450)).level, null); // still winning +4.5, drop ~0.076 < 0.10
+  assert.equal(classify(cp(-200), cp(-500)).level, 'blunder'); // drop ~0.187 < 0.20, caught by lossCp >= 200 & drop >= 0.10
+  assert.equal(classify(cp(-250), cp(-550)).level, 'blunder'); // drop ~0.168 < 0.20, caught by lossCp >= 200 & drop >= 0.10
+  assert.equal(classify(cp(650), cp(450)).level, 'inaccuracy'); // still +4.5, drop ~0.076 (< 0.08 soft floor, >= 0.07 inaccuracy)
+  assert.equal(classify(cp(600), cp(470)).level, null); // drop ~0.052 < 0.07
   assert.equal(classify(cp(0), cp(-400)).level, 'blunder');
   assert.equal(classify(cp(300), cp(-300)).level, 'blunder');
   assert.equal(classify(cp(-50), cp(150)).level, null); // improved
   assert.equal(classify(null, cp(0)), null);
+  assert.equal(THRESHOLDS.inaccuracy, 0.07);
+  assert.equal(THRESHOLDS.softBlunder, 0.12);
   assert.equal(THRESHOLDS.blunder, 0.2);
+  assert.equal(SOFT_BLUNDER_CP, 110);
   assert.equal(BLUNDER_CP, 200);
   assert.equal(DECIDED_CP, 700);
 });
@@ -73,7 +84,7 @@ test('classify: mate scores', () => {
   assert.equal(f.level, 'blunder'); assert.equal(f.allowedMate, true);
   assert.equal(classify(m(-3), m(-1)).level, null); // already getting mated
   const e = classify(m(2), { cp: 500, mate: null });
-  assert.equal(e.missedMate, true); assert.notEqual(e.level, 'blunder'); // still winning big: not a blunder
+  assert.equal(e.missedMate, true); assert.notEqual(e.level, 'blunder'); // still winning big: not a hard blunder
 });
 
 test('text', () => {
@@ -85,6 +96,34 @@ test('text', () => {
   assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: { san: 'Qxd5' } }), 'Blunder: you lost ~4.5 pawns, better was Qxd5');
   assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: null }), 'Blunder: you lost ~4.5 pawns');
   assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered! Take the gain: Bxg5');
+  assert.equal(
+    bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: { san: 'Qc2' } }),
+    'Soft blunder: lost ~1.6 pawns, better was Qc2',
+  );
+  assert.equal(
+    bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: null }),
+    'Soft blunder: lost ~1.6 pawns',
+  );
+  assert.equal(
+    bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: { san: 'Qc2' } }, { lang: 'ko' }),
+    '경미한 실수: ~1.6 폰 손실, 최선수는 Qc2',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }),
+    'Opponent slipped! Press the edge: Qxb2',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false }),
+    'Opponent slipped! Look for the best reply.',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { lang: 'ko' }),
+    '상대 실수! 이점을 잡으세요: Qxb2',
+  );
+  assert.equal(
+    bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false, lang: 'ko' }),
+    '상대 실수! 최선수를 찾아보세요.',
+  );
   assert.equal(bannerText(null), '');
 });
 
@@ -509,3 +548,269 @@ test('tracker: 1-ply move list lagging past settleMs catches up and takeback set
   assert.equal(tr.verdict?.kind, 'opp');
   assert.equal(tr.verdict?.move.uci, 'e7e5');
 });
+
+test('tracker: user & opponent soft_blunder (~1.5-2 pawns) emit distinct severity/markKind/best SAN and expire cleanly', async () => {
+  const g = game(['e2e4', 'e7e5', 'd1h5', 'b8c6', 'g1f3']);
+  const judged = [];
+  const h = harness({ evals: {
+    [key(g.fens[2])]: { evalCp: 10, best: 'g1f3' },    // white before Qh5
+    [key(g.fens[3])]: { evalCp: 160, best: 'b8c6' },   // after Qh5 black +160 => white lost 170cp (drop ~0.15)
+    [key(g.fens[4])]: { evalCp: -155, best: 'g1f3' },  // after Nc6 white -155 => black kept edge
+  } });
+  // Wrap onMoveJudged via a dedicated tracker too
+  const tr = createBlunderTracker({
+    peek: (fen) => (h.known.has(key(fen)) ? {
+      evalCp: h.known.get(key(fen)).evalCp,
+      best: { from: h.known.get(key(fen)).best.slice(0, 2), to: h.known.get(key(fen)).best.slice(2, 4), promotion: null },
+      lines: [],
+    } : null),
+    request: async () => null,
+    onVerdict: (v) => h.verdicts.push(v),
+    onMoveJudged: (e) => judged.push(e),
+    setTimer: () => 1, clearTimer: () => {},
+  });
+  for (let i = 0; i <= 3; i++) tr.observe({ fen: g.fens[i], moves: g.sans.slice(0, i), orient: 'w' });
+  await h.flush(); await h.flush();
+
+  const uv = tr.verdict;
+  assert.equal(uv?.kind, 'user');
+  assert.equal(uv?.severity, 'soft_blunder');
+  assert.equal(uv?.level, 'soft_blunder');
+  assert.equal(uv?.markKind, 'user_soft');
+  assert.equal(uv?.best?.san, 'Nf3');
+  assert.equal(uv?.text, 'Soft blunder: lost ~1.7 pawns, better was Nf3');
+  assert.equal(judged.at(-1)?.classification, 'soft_blunder');
+
+  // Opponent replies soundly: user soft verdict lives 2 plies
+  tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  await h.flush(); await h.flush();
+  assert.equal(tr.verdict?.markKind, 'user_soft');
+
+  // Next user move clears user soft verdict
+  tr.observe({ fen: g.fens[5], moves: g.sans.slice(0, 5), orient: 'w' });
+  assert.equal(tr.verdict, null);
+
+  // Opponent soft blunder (~155 cp loss)
+  const g2 = game(['d2d4', 'e7e5', 'g1f3', 'f7f6']);
+  const h2 = harness({ evals: {
+    [key(g2.fens[3])]: { evalCp: 0, best: 'b8c6' },
+    [key(g2.fens[4])]: { evalCp: 155, best: 'd4e5' },
+  } });
+  for (let i = 2; i <= 4; i++) h2.tr.observe({ fen: g2.fens[i], moves: g2.sans.slice(0, i), orient: 'w' });
+  await h2.flush(); await h2.flush();
+  const ov = h2.tr.verdict;
+  assert.equal(ov?.kind, 'opp');
+  assert.equal(ov?.severity, 'soft_blunder');
+  assert.equal(ov?.level, 'soft_blunder');
+  assert.equal(ov?.markKind, 'opp_soft');
+  assert.equal(ov?.best?.san, 'dxe5');
+  assert.equal(ov?.text, 'Opponent slipped! Press the edge: dxe5');
+});
+
+test('content.js integration: user/opp soft_blunder marks & banners, no gold-arrow override on opp soft blunder, Hint Ladder & EN/KO live switch', async () => {
+  const { createDom, createClock, tick } = await import('./fakedom.js');
+  const { findOverlay } = await import('../src/overlay.js');
+  const { MODE_KEY } = await import('../src/modes.js');
+  const { HINT_LEVEL_KEY } = await import('../src/hints.js');
+  const { LANG_KEY } = await import('../src/i18n.js');
+
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  // Game: 1. e4 e5 2. Bd3 (user soft blunder ~160cp) Nc6 (opp normal) 3. Nf3 h6 (opp soft blunder ~155cp) 4. c3 Qh4 (opp hard blunder ~885cp)
+  const g = game(['e2e4', 'e7e5', 'f1d3', 'b8c6', 'g1f3', 'h7h6', 'c2c3', 'd8h4']);
+  const k = positionKey;
+  const workerEvals = {
+    [k(g.fens[0])]: [
+      'info depth 10 multipv 1 score cp 25 pv e2e4 e7e5',
+      'info depth 10 multipv 2 score cp 20 pv d2d4 d7d5',
+      'bestmove e2e4',
+    ],
+    [k(g.fens[1])]: [
+      'info depth 10 multipv 1 score cp -25 pv e7e5 g1f3',
+      'bestmove e7e5',
+    ],
+    [k(g.fens[2])]: [
+      'info depth 10 multipv 1 score cp 20 pv g1f3 b8c6',
+      'info depth 10 multipv 2 score cp -140 pv f1d3 b8c6', // user soft blunder (~160cp loss, drop ~0.14)
+      'bestmove g1f3',
+    ],
+    [k(g.fens[3])]: [
+      'info depth 10 multipv 1 score cp 140 pv b8c6 g1f3',
+      'bestmove b8c6',
+    ],
+    [k(g.fens[4])]: [
+      'info depth 10 multipv 1 score cp -140 pv g1f3 g8f6',
+      'bestmove g1f3',
+    ],
+    [k(g.fens[5])]: [
+      'info depth 10 multipv 1 score cp 135 pv g8f6 b1c3', // black to move before h6 (+135cp)
+      'bestmove g8f6',
+    ],
+    [k(g.fens[6])]: [
+      // After 3...h6?! white is +20cp => black went +135 -> -20 (loss 155cp, drop ~0.14 => opp soft_blunder)
+      // MultiPV 1 is d3c4 (Bc4), MultiPV 2 is a2a3 (a3, picked by gimmicky mode within 50cp budget!)
+      'info depth 10 multipv 1 score cp 20 pv d3c4 g8f6',
+      'info depth 10 multipv 2 score cp 0 pv a2a3 g8f6',
+      'bestmove d3c4',
+    ],
+    [k(g.fens[7])]: [
+      'info depth 10 multipv 1 score cp -15 pv g8f6 d3c4', // after 4.c3 White stays ~+15cp
+      'bestmove g8f6',
+    ],
+    [k(g.fens[8])]: [
+      // After 4...Qh4?? white has +900cp (black lost ~885cp => opp hard blunder!)
+      'info depth 10 multipv 1 score cp 900 pv f3h4 c6d4',
+      'info depth 10 multipv 2 score cp 860 pv a2a3 c6d4',
+      'bestmove f3h4',
+    ],
+  };
+
+  let goCalls = 0;
+  const store = { [MODE_KEY]: 'gimmicky', [HINT_LEVEL_KEY]: 'full', [LANG_KEY]: 'en' };
+  const storageListeners = [];
+  const storage = {
+    get: async (keys) => (typeof keys === 'string' && keys in store ? { [keys]: store[keys] } : {}),
+    set: async (o) => Object.assign(store, o),
+  };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: { local: storage, onChanged: { addListener: (fn) => storageListeners.push(fn) } },
+  };
+  globalThis.chrome = api;
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    constructor() { this.fen = START; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('position fen ')) this.fen = s.slice('position fen '.length).split(' moves ')[0];
+      else if (s.startsWith('go')) {
+        goCalls++;
+        const lines = workerEvals[k(this.fen)] || ['info depth 10 multipv 1 score cp 0 pv e2e4', 'bestmove e2e4'];
+        for (const l of lines) say(l);
+      }
+    }
+    terminate() {}
+  };
+
+  const content = await import('../src/content.js');
+  const settle = async (clock, ms = 1200, step = 40) => {
+    for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
+  };
+  const el = (dom, tag, cls = '', text = '') => {
+    const n = dom.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+
+  try {
+    content.__resetEngine();
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/6060' }, chromeApi: api, storage,
+    });
+    await settle(clock, 1200);
+
+    // 1. e4 e5
+    dom.movePiece('e2', 'e4'); page.addMove('e4');
+    await settle(clock, 600);
+    dom.movePiece('e7', 'e5'); page.addMove('e5');
+    await settle(clock, 1200);
+
+    // 2. Bd3 (user soft blunder -> amber ? mark + amber dashed banner)
+    dom.movePiece('f1', 'd3'); page.addMove('Bd3');
+    await settle(clock, 600);
+    const marks1 = findOverlay(page.board)?.querySelector('[data-chessmate-marks]');
+    const banner = dom.doc.querySelector('[data-chessmate-banner]');
+    assert.equal(marks1?.getAttribute('data-chessmate-marks'), 'user_soft');
+    assert.equal(marks1?.getAttribute('data-chessmate-severity'), 'soft_blunder');
+    assert.equal(marks1?.querySelector('text')?.textContent, '?');
+    assert.equal(banner?.getAttribute('data-chessmate-banner'), 'user_soft');
+    assert.equal(banner?.style.border, '2px dashed #f59f00');
+    assert.match(banner?.textContent || '', /^⚠ Soft blunder: lost ~1\.6 pawns, better was Nf3$/);
+
+    // Live EN -> KO on user soft blunder with 0 extra engine calls
+    const goAtUserSoft = goCalls;
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+    assert.equal(goCalls, goAtUserSoft);
+    assert.match(banner?.textContent || '', /^⚠ 경미한 실수: ~1\.6 폰 손실, 최선수는 Nf3$/);
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+
+    // 2... Nc6 3. Nf3
+    dom.movePiece('b8', 'c6'); page.addMove('Nc6');
+    await settle(clock, 1200);
+    dom.movePiece('g1', 'f3'); page.addMove('Nf3');
+    await settle(clock, 600);
+
+    // 3... h6?! (opp soft blunder -> teal ?! mark + teal dashed ⚡ banner, NO gold arrow override!)
+    dom.movePiece('h7', 'h6'); page.addMove('h6');
+    await settle(clock, 1200);
+    const marks2 = findOverlay(page.board)?.querySelector('[data-chessmate-marks]');
+    const arrow2 = findOverlay(page.board)?.querySelector('[data-chessmate-arrow]');
+    const line2 = arrow2?.children?.[0];
+    const head2 = arrow2?.children?.[1];
+    assert.equal(marks2?.getAttribute('data-chessmate-marks'), 'opp_soft');
+    assert.equal(marks2?.getAttribute('data-chessmate-severity'), 'soft_blunder');
+    assert.equal(marks2?.querySelector('text')?.textContent, '?!');
+    assert.equal(banner?.getAttribute('data-chessmate-banner'), 'opp_soft');
+    assert.equal(banner?.style.border, '2px dashed #20c997');
+    assert.match(banner?.textContent || '', /^⚡ Opponent slipped! Press the edge: Bc4$/);
+    // Soft blunder must NOT force thick pulsing gold-outlined arrow or Orthodox override (gimmicky a3 stays!)
+    assert.equal(line2?.getAttribute('stroke-width'), '2.6', 'opp soft blunder keeps normal arrow width');
+    assert.equal(head2?.getAttribute('stroke'), null, 'opp soft blunder does not add gold outline');
+    assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'a3', 'active Vibe (gimmicky a3) preserved');
+
+    // Hint Ladder Idea mode hides : Bc4 in soft opp banner, then Arrow reveals it again
+    const goAtOppSoft = goCalls;
+    dom.doc.querySelector('[data-chessmate-hint-level="principle"]').click();
+    await tick();
+    assert.equal(goCalls, goAtOppSoft);
+    assert.equal(banner?.textContent, '⚡ Opponent slipped! Look for the best reply.');
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+    assert.equal(banner?.textContent, '⚡ 상대 실수! 최선수를 찾아보세요.');
+    dom.doc.querySelector('[data-chessmate-hint-level="full"]').click();
+    await tick();
+    assert.equal(banner?.textContent, '⚡ 상대 실수! 이점을 잡으세요: Bc4');
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+
+    // 4. c3 Qh4?? (opp hard blunder -> green ! mark + green 🎯 banner + thick gold-outlined arrow + Orthodox override Nxh4)
+    dom.movePiece('c2', 'c3'); page.addMove('c3');
+    await settle(clock, 600);
+    dom.movePiece('d8', 'h4'); page.addMove('Qh4');
+    await settle(clock, 1200);
+    const marks3 = findOverlay(page.board)?.querySelector('[data-chessmate-marks]');
+    const arrow3 = findOverlay(page.board)?.querySelector('[data-chessmate-arrow]');
+    assert.equal(marks3?.getAttribute('data-chessmate-marks'), 'opp');
+    assert.equal(marks3?.querySelector('text')?.textContent, '!');
+    assert.equal(banner?.getAttribute('data-chessmate-banner'), 'opp');
+    assert.match(banner?.textContent || '', /^🎯 Opponent blundered! Take the gain: Nxh4$/);
+    assert.equal(arrow3?.children?.[0]?.getAttribute('stroke-width'), '4', 'hard opp blunder keeps thick emphasised arrow');
+    assert.equal(arrow3?.children?.[1]?.getAttribute('stroke'), '#ffd43b', 'hard opp blunder keeps gold outline');
+    assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'Nxh4', 'hard opp blunder forces Orthodox best move');
+
+    w.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+

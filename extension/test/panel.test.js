@@ -1277,5 +1277,66 @@ test('panel: secondary controls fold toggle ([data-chessmate-controls-toggle]), 
   );
 });
 
+test('panel: soft-blunder banners (user_soft amber dashed & opp_soft teal dashed) differ from hard blunders, stay MO-idempotent, and localize aria-label', () => {
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+  const panel = createPanel({ doc: dom.doc, getBoard: () => board });
+  const root = findPanel(dom.doc) || (panel.setBarVisible(true, 'Ready'), findPanel(dom.doc));
+
+  const animCalls = [];
+  const origCreate = dom.doc.createElement.bind(dom.doc);
+  // Spy on banner element animations if created lazily
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+
+  // 1. User soft blunder (amber dashed border + ⚠ + gentle fade-in, no shake)
+  panel.setBanner({ variant: 'user_soft', text: 'Soft blunder: lost ~1.5 pawns, better was Qc2' });
+  const banner = root.querySelector('[data-chessmate-banner]');
+  assert.ok(banner);
+  banner.animate = (frames, opts) => animCalls.push({ frames, opts });
+  assert.equal(banner.getAttribute('data-chessmate-banner'), 'user_soft');
+  assert.equal(banner.getAttribute('data-chessmate-banner-severity'), 'soft_blunder');
+  assert.equal(banner.getAttribute('role'), 'status');
+  assert.equal(banner.getAttribute('aria-label'), 'Your soft blunder');
+  assert.match(banner.textContent, /^⚠ Soft blunder:/);
+  assert.equal(banner.style.border, '2px dashed #f59f00');
+  const userSoftBg = banner.style.background;
+
+  // 2. Opponent soft blunder (teal dashed border + ⚡ + subtle teal pulse)
+  panel.setBanner({ kind: 'opp', severity: 'soft_blunder', text: 'Opponent slipped! Press the edge: Qxb2' });
+  assert.equal(banner.getAttribute('data-chessmate-banner'), 'opp_soft');
+  assert.equal(banner.getAttribute('data-chessmate-banner-severity'), 'soft_blunder');
+  assert.equal(banner.getAttribute('aria-label'), 'Opponent slip');
+  assert.match(banner.textContent, /^⚡ Opponent slipped!/);
+  assert.equal(banner.style.border, '2px dashed #20c997');
+  assert.notEqual(banner.style.background, userSoftBg);
+  assert.equal(animCalls.length, 1);
+  assert.ok(!JSON.stringify(animCalls[0].frames).includes('translateX'));
+
+  // 3. Hard user blunder still uses red solid border + alert + shake
+  panel.setBanner({ kind: 'user', text: 'Blunder: you lost ~4.0 pawns' });
+  assert.equal(banner.getAttribute('data-chessmate-banner'), 'user');
+  assert.equal(banner.style.border, '2px solid #ff4d00');
+  assert.equal(banner.getAttribute('role'), 'alert');
+  assert.ok(JSON.stringify(animCalls.at(-1).frames).includes('translateX'));
+
+  // 4. Hard opp blunder still uses green dashed + gold border + 🎯
+  panel.setBanner({ kind: 'opp', text: 'Opponent blundered! Take the gain: Bxg5' });
+  assert.equal(banner.getAttribute('data-chessmate-banner'), 'opp');
+  assert.equal(banner.style.border, '2px dashed #ffd43b');
+  assert.match(banner.textContent, /^🎯 Opponent blundered!/);
+
+  // 5. MO idempotency and live setLang on soft banners
+  panel.setBanner({ variant: 'user_soft', text: 'Soft blunder: lost ~1.5 pawns' });
+  dom.observers.add(spy);
+  for (let i = 0; i < 30; i++) panel.setBanner({ variant: 'user_soft', text: 'Soft blunder: lost ~1.5 pawns' });
+  assert.equal(spy.queue.length, 0, 'repeated identical soft banner queues 0 DOM mutations');
+  panel.setLang('ko');
+  assert.equal(banner.getAttribute('aria-label'), '내 경미한 실수');
+  panel.setBanner({ variant: 'opp_soft', text: '상대 실수! 이점을 잡으세요: Qxb2' });
+  assert.equal(banner.getAttribute('aria-label'), '상대 경미한 실수');
+});
+
+
 
 

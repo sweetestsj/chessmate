@@ -739,3 +739,45 @@ test('content.js regression: blunderAlerts: false from start AND mid-game toggle
   }
 });
 
+test('recap.js counts soft_blunder in mistakes, factors it into estimateRating, and surfaces soft_blunder moments cleanly', () => {
+  const rec = createGameRecorder();
+  rec.recordMove({
+    ply: 1, moveNumber: 1, mover: 'user', san: 'e4', uci: 'e2e4',
+    fenBefore: START, before: { cp: 20, mate: null }, after: { cp: 20, mate: null }, bestSan: 'e4', bestUci: 'e2e4',
+    classification: null, drop: 0, lossCp: 0,
+  });
+  rec.recordMove({
+    ply: 2, moveNumber: 1, mover: 'opp', san: 'f6', uci: 'f7f6',
+    fenBefore: applyMove(START, 'e2e4'), before: { cp: -20, mate: null }, after: { cp: 145, mate: null }, bestSan: 'e5', bestUci: 'e7e5',
+    classification: 'soft_blunder', drop: winProb(-20) - winProb(-165), lossCp: 165,
+  });
+  rec.recordMove({
+    ply: 3, moveNumber: 2, mover: 'user', san: 'd4', uci: 'd2d4',
+    fenBefore: applyMove(applyMove(START, 'e2e4'), 'f7f6'), before: { cp: 165, mate: null }, after: { cp: 165, mate: null }, bestSan: 'd4', bestUci: 'd2d4',
+    classification: null, drop: 0, lossCp: 0,
+  });
+  rec.recordMove({
+    ply: 5, moveNumber: 3, mover: 'user', san: 'Bd3', uci: 'f1d3',
+    fenBefore: 'r1b1kb1r/pp2pppp/1qn2n2/2pp4/3P1B2/2P1PN2/PP3PPP/RN1QKB1R w KQkq - 2 6',
+    before: { cp: 0, mate: null }, after: { cp: -155, mate: null }, bestSan: 'Qc2', bestUci: 'd1c2',
+    classification: 'soft_blunder', drop: winProb(0) - winProb(-155), lossCp: 155,
+  });
+  const recap = buildRecap(rec.snapshot());
+  assert.ok(recap);
+  assert.equal(recap.blunders, 0);
+  assert.equal(recap.mistakes, 1, 'soft_blunder increments recap.mistakes');
+  assert.equal(recap.moments[0].kind, 'blunder');
+  assert.match(recap.moments[0].summary, /^Move 3: Bd3\? lost ~1\.6 pawns; better was Qc2\.$/);
+  // estimateRating penalizes soft_blunder vs identical accuracy with zero soft blunders
+  const cleanMoves = [
+    { mover: 'user', drop: 0.075, classification: null },
+    { mover: 'user', drop: 0.075, classification: null },
+  ];
+  const softMoves = [
+    { mover: 'user', drop: 0.15, classification: 'soft_blunder' },
+    { mover: 'user', drop: 0, classification: null },
+  ];
+  assert.ok(estimateRating(80, cleanMoves) > estimateRating(80, softMoves));
+});
+
+
