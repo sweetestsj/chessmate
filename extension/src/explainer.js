@@ -665,7 +665,7 @@ function filePawnCounts(board, fileIdx, color) {
 
 /** Concise, deterministic, engine-backed 1-sentence explanation (<= MAX_WORDS words, <= MAX_CHARS chars). */
 export function explainMove(input, opts = {}) {
-  const { fen, best, pv, eval: ev, evalCp, mate, lines, mode, idea } = input || {};
+  const { fen, best, pv, eval: ev, evalCp, mate, lines, mode, idea, suppressMate } = input || {};
   const lang = normalizeLang(opts?.lang ?? input?.lang);
   const ko = lang === 'ko';
   const kp = (p) => pieceName(p, 'ko');
@@ -679,8 +679,8 @@ export function explainMove(input, opts = {}) {
   // a. Immediate checkmate
   if (f?.mate) return out(ko ? '즉시 체크메이트를 만듭니다.' : 'Delivers checkmate immediately.');
 
-  // b. Mate in N
-  if (mt != null && mt > 0) {
+  // b. Mate in N (suppressed in Dominate mode while enemy pieces / friendly pawns remain)
+  if (mt != null && mt > 0 && !suppressMate) {
     return out(ko
       ? `${mt}수 안에 강제 체크메이트입니다.`
       : `Forces checkmate in ${mt} move${mt === 1 ? '' : 's'}.`);
@@ -1016,7 +1016,7 @@ export function explainMove(input, opts = {}) {
       else t = ko
         ? `균형을 지키며 리스크 없이 ${movKo}${josa(movKo, '을/를')} 안정적으로 배치합니다.`
         : `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
-    } else if (!t && mode === 'dominate' && !underPressure) {
+    } else if (!t && (mode === 'dominate' || suppressMate) && !underPressure) {
       if (f.type !== 'p' && idea === 'passed-pawn-push') t = ko
         ? '패스트 폰의 승진 경로를 열어 새 퀸 승진을 준비합니다.'
         : 'Clear the promotion path so your passed pawn can race toward a new queen.';
@@ -1027,6 +1027,9 @@ export function explainMove(input, opts = {}) {
       else if (f.captured) t = ko
         ? `${capKo}${josa(capKo, '을/를')} 잡아 기물 격차를 더 벌립니다.`
         : `Capture the ${f.captured} to widen your material advantage.`;
+      else if (f.type === 'p') t = ko
+        ? '폰을 전진시켜 새 퀸 승진을 준비합니다.'
+        : 'Push your pawn forward toward promotion to build toward extra queens.';
       else t = ko
         ? `${movKo}${josa(movKo, '으로/로')} 기물 차이를 벌리고 퀸 승진을 준비합니다.`
         : `Press your advantage with your ${f.piece} to build toward extra queens.`;
@@ -1124,7 +1127,7 @@ export function explainMove(input, opts = {}) {
       t = g ? g.tip : (ko
         ? '포지션 리스크를 최소화하며 안전한 칸에 기물 조화를 유지합니다.'
         : 'Keep your pieces coordinated on safe squares with minimal positional risk.');
-    } else if (mode === 'dominate' && !(cp != null && cp <= -300)) {
+    } else if ((mode === 'dominate' || suppressMate) && !(cp != null && cp <= -300)) {
       t = g ? g.tip : (ko
         ? '기물 차이를 최대한 벌리고 폰을 퀸으로 승진시켜 압도합니다.'
         : 'Widen your material lead and push pawns toward extra queens.');

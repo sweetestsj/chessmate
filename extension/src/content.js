@@ -382,7 +382,7 @@ export function start(doc = document, opts = {}) {
     modes: modeList(currentLang),
     getModes: (l) => modeList(l),
     getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); },
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) renderPointHint(pointHintResult.res, pointHintResult.fen, lastState); },
     openings: openingList(currentLang),
     getOpenings: (l) => openingList(l),
     getOpening: () => currentOpening,
@@ -568,8 +568,8 @@ export function start(doc = document, opts = {}) {
       clearMateUi();
       return;
     }
-    const { fen, move, pv, mate } = displayedSuggestion;
-    if (!Number.isFinite(mate) || mate <= 0) {
+    const { fen, move, pv, mate, suppressMate } = displayedSuggestion;
+    if (suppressMate || !Number.isFinite(mate) || mate <= 0) {
       clearMateUi();
       return;
     }
@@ -638,8 +638,15 @@ export function start(doc = document, opts = {}) {
       const selMatchesLine = !isBook && sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
       const mateVal = isBook ? null : (Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null));
       const matePv = isBook ? [] : (Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []));
+      const suppressMate = !isBook && !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
-      displayedSuggestion = { fen, move, pv: isBook ? null : matePv, mate: mateVal };
+      displayedSuggestion = {
+        fen,
+        move,
+        pv: isBook ? null : (suppressMate ? [] : matePv),
+        mate: suppressMate ? null : mateVal,
+        suppressMate,
+      };
       lastPlannedSig = null;
       lastMateSig = null;
       lastPieceHintSig = null;
@@ -662,6 +669,10 @@ export function start(doc = document, opts = {}) {
 
       clearPieceHintUi();
 
+      const explainRes = suppressMate
+        ? { ...res, eval: undefined, evalCp: sel.evalCp, mate: null, pv: matePv, suppressMate: true }
+        : { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv };
+
       if (hintLevel === 'principle') {
         removeArrow(board);
         if (isBook) {
@@ -675,11 +686,11 @@ export function start(doc = document, opts = {}) {
             formatText: (txt) => formatPrincipleHint(txt, { fen, move: book.move, lang: currentLang }),
           });
         } else {
-          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+          const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
           const cachedAi = getCachedAi(moveKey);
           flow.show(
             sel.move,
-            { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+            explainRes,
             fen,
             {
               mode: sel.effectiveMode,
@@ -715,11 +726,11 @@ export function start(doc = document, opts = {}) {
       }
 
       updateArrow(board, sel.move, doc, { emphasis: !!take }); // arrow first; the rationale never delays it
-      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+      const moveKey = `${positionKey(fen) || fen}|${moveUciStr(sel.move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
       const cachedAi = getCachedAi(moveKey);
       flow.show(
         sel.move,
-        { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+        explainRes,
         fen,
         {
           mode: sel.effectiveMode,
@@ -778,7 +789,16 @@ export function start(doc = document, opts = {}) {
 
   // Storage is best-effort (may be missing/erroring in incognito or after the extension was reloaded): never throws, never retried.
   const safe = (fn) => { try { return fn(); } catch { return undefined; } };
-  try { loadMode(storage).then((m) => { if (m && !disabled && !modeTouched) suggestions.setMode(m); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
+  try {
+    loadMode(storage).then((m) => {
+      if (m && !disabled && !modeTouched) {
+        suggestions.setMode(m);
+        if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+          renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
+        }
+      }
+    }).catch(() => {});
+  } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
   try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
   try { loadLang(storage).then((l) => { if (l && !disabled && !langTouched) setLang(l, { redraw: true }); }).catch(() => {}); } catch { /* storage unavailable */ }
   Promise.resolve(safe(() => loadHintLevel(storage))).then((lvl) => {
@@ -806,7 +826,13 @@ export function start(doc = document, opts = {}) {
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
     if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
-    if (ch?.[MODE_KEY]) safe(() => { modeTouched = true; suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue)); });
+    if (ch?.[MODE_KEY]) safe(() => {
+      modeTouched = true;
+      suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue));
+      if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
+        renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
+      }
+    });
     if (ch?.[OPENING_KEY]) safe(() => { openingTouched = true; setOpening(normalizeOpening(ch[OPENING_KEY].newValue)); });
     if (ch?.[HINT_LEVEL_KEY]) safe(() => {
       hintLevelTouched = true;
@@ -1032,27 +1058,37 @@ export function start(doc = document, opts = {}) {
 
   function renderPointHint(res, fen, state = lastState) {
     if (!board || !res?.best || !isPointHintRevealed(state)) return;
-    const sel = applyMode('orthodox', res, fen, { lang: currentLang });
-    if (!sel) return;
     const take = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
       && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen));
+    const sel = applyMode(take ? 'orthodox' : suggestions.getMode(), res, fen, { lang: currentLang });
+    if (!sel) return;
     const move = sel.move;
     const selMatchesLine = !!(sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move));
     const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
     const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
+    const suppressMate = !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
-    displayedSuggestion = { fen, move, pv: matePv, mate: mateVal };
+    displayedSuggestion = {
+      fen,
+      move,
+      pv: suppressMate ? [] : matePv,
+      mate: suppressMate ? null : mateVal,
+      suppressMate,
+    };
     lastPlannedSig = null;
     lastMateSig = null;
     lastPieceHintSig = null;
     clearPieceHintUi();
 
     updateArrow(board, move, doc, { emphasis: take });
-    const moveKey = `${positionKey(fen) || fen}|${moveUciStr(move)}|${sel.effectiveMode || 'orthodox'}|${currentLang}`;
+    const explainRes = suppressMate
+      ? { ...res, eval: undefined, evalCp: sel.evalCp, mate: null, pv: matePv, suppressMate: true }
+      : { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv };
+    const moveKey = `${positionKey(fen) || fen}|${moveUciStr(move)}|${sel.effectiveMode || 'orthodox'}|${suppressMate ? 'nomate' : 'mate'}|${currentLang}`;
     const cachedAi = getCachedAi(moveKey);
     flow.show(
       move,
-      { ...res, evalCp: sel.evalCp, mate: mateVal, pv: matePv },
+      explainRes,
       fen,
       {
         mode: sel.effectiveMode,
