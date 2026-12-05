@@ -312,7 +312,7 @@ export function createPanel({
   clearTimer = clearTimeout,
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, visionBranches = [], hoveredVisionBranch = null, recapSpec = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, visionBranches = [], visionPhase = 'vision', hoveredVisionBranch = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
@@ -339,7 +339,12 @@ export function createPanel({
   const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
   const isFullHintSelected = () => !isFullCoaching() || ((activeHintLevel ?? getHintLevel() ?? 'full') === 'full');
   const isTacticShown = () => isHintAllowed() && !mateSeq && !!tacticSeq && isFullHintSelected();
-  const isVisionShown = () => isMastermindCoaching() && !collapsed && visionBranches.length > 0;
+  const isVisionShown = () => (
+    isMastermindCoaching()
+    && !collapsed
+    && visionBranches.length > 0
+    && (visionPhase !== 'plan' || (isFullHintSelected() && !mateSeq && !tacticSeq))
+  );
   const syncTitle = (el, text, shown = true) => {
     if (!el) return;
     const v = shown && text != null ? String(text).trim() : '';
@@ -416,7 +421,7 @@ export function createPanel({
   const isBannerShown = () => !isDisabledCoaching() && !!bannerSpec && isBannerVariantAllowed(bannerSpec.variant);
   const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
   const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isVisionShown());
-  const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown()) ? 'block' : 'none'));
+  const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown() || isVisionShown()) ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
     const hit = dyn?.find((m) => m.id === id) || modes.find((m) => m.id === id);
@@ -930,6 +935,7 @@ export function createPanel({
       setStyleIfChanged(b, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
     }
     if (els.tactic || isTacticShown()) applyTactic();
+    if (els.vision || isVisionShown()) applyVision();
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
@@ -1388,7 +1394,12 @@ export function createPanel({
     if (!els) return;
     const has = isHintAllowed() && !!mateSeq;
     if (!els.mate) {
-      if (!has) { applyLayout(); if (els.tactic || isTacticShown()) applyTactic(); return; }
+      if (!has) {
+        applyLayout();
+        if (els.tactic || isTacticShown()) applyTactic();
+        if (els.vision || isVisionShown()) applyVision();
+        return;
+      }
       els.mate = doc.createElement('div');
       Object.assign(els.mate.style, {
         display: 'none', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap',
@@ -1424,6 +1435,7 @@ export function createPanel({
       setStyleIfChanged(els.mateText, 'display', 'none');
       setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
       if (els.tactic || isTacticShown()) applyTactic();
+      if (els.vision || isVisionShown()) applyVision();
       return;
     }
     const visible = !collapsed;
@@ -1440,6 +1452,7 @@ export function createPanel({
     setAttrIfChanged(els.mate, 'aria-label', mateAria);
     setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
     if (els.tactic) applyTactic();
+    if (els.vision || isVisionShown()) applyVision();
   }
 
   function setMateSequence(seq, opts = {}) {
@@ -1500,7 +1513,11 @@ export function createPanel({
     if (!els) return;
     const has = isTacticShown();
     if (!els.tactic) {
-      if (!has) { applyLayout(); return; }
+      if (!has) {
+        applyLayout();
+        if (els.vision || isVisionShown()) applyVision();
+        return;
+      }
       els.tactic = doc.createElement('div');
       Object.assign(els.tactic.style, {
         display: 'none', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap',
@@ -1535,6 +1552,7 @@ export function createPanel({
       syncTitle(els.tacticText, '', false);
       setStyleIfChanged(els.tacticText, 'display', 'none');
       setAttrIfChanged(els.tactic, 'data-chessmate-tactic', '');
+      if (els.vision || isVisionShown()) applyVision();
       return;
     }
     const visible = !collapsed;
@@ -1550,6 +1568,7 @@ export function createPanel({
     setAttrIfChanged(els.tactic, 'role', 'status');
     setAttrIfChanged(els.tactic, 'aria-label', tacticAria);
     setAttrIfChanged(els.tactic, 'data-chessmate-tactic', `+${tacticSeq.gain}`);
+    if (els.vision || isVisionShown()) applyVision();
   }
 
   function setTacticSequence(seq) {
@@ -1628,9 +1647,15 @@ export function createPanel({
     }
     return out;
   };
-  const visionBranchesSig = (list) => (
+  const normalizeVisionPhase = (phase) => (phase === 'plan' ? 'plan' : 'vision');
+  const resolveVisionPhase = (list, explicit) => {
+    if (explicit === 'plan' || explicit === 'vision') return explicit;
+    const fromBranch = Array.isArray(list) ? list.find((b) => b?.phase === 'plan' || b?.phase === 'vision')?.phase : null;
+    return fromBranch === 'plan' ? 'plan' : 'vision';
+  };
+  const visionBranchesSig = (list, phase = visionPhase) => (
     list.length
-      ? list.map((b) => `${b.branch}|${b.tier}|${b.outcomeTier}|${b.chipLabel}|${b.lineText}|${b.steps.map((s) => `${s.ply}:${s.uci}`).join(',')}`).join(';')
+      ? `${normalizeVisionPhase(phase)}|${list.map((b) => `${b.branch}|${b.tier}|${b.outcomeTier}|${b.chipLabel}|${b.lineText}|${b.steps.map((s) => `${s.ply}:${s.uci}`).join(',')}`).join(';')}`
       : ''
   );
 
@@ -1726,6 +1751,9 @@ export function createPanel({
     applyLayout();
     if (!has) {
       setStyleIfChanged(els.vision, 'display', 'none');
+      if (els.vision.getAttribute('data-chessmate-vision-phase') !== null) {
+        els.vision.removeAttribute('data-chessmate-vision-phase');
+      }
       setTextIfChanged(els.visionBadge, '');
       syncTitle(els.visionBadge, '', false);
       for (const btn of els.visionChipBtns) {
@@ -1739,8 +1767,10 @@ export function createPanel({
       }
       return;
     }
-    const badgeTxt = t('vision.badge', {}, activeLang);
-    const ariaTxt = t('vision.aria', {}, activeLang);
+    const phase = normalizeVisionPhase(visionPhase);
+    const badgeTxt = t(phase === 'plan' ? 'vision.planBadge' : 'vision.badge', {}, activeLang);
+    const ariaTxt = t(phase === 'plan' ? 'vision.planAria' : 'vision.aria', {}, activeLang);
+    setAttrIfChanged(els.vision, 'data-chessmate-vision-phase', phase);
     setAttrIfChanged(els.vision, 'aria-label', ariaTxt);
     setTextIfChanged(els.visionBadge, badgeTxt);
     syncTitle(els.visionBadge, ariaTxt, true);
@@ -1772,11 +1802,12 @@ export function createPanel({
     setStyleIfChanged(els.vision, 'display', 'flex');
   }
 
-  function setVisionBranches(branches) {
+  function setVisionBranches(branches, opts = {}) {
     const allow = isMastermindCoaching();
     const next = allow ? normalizeVisionBranches(branches) : [];
-    const nextSig = visionBranchesSig(next);
-    const curSig = visionBranchesSig(visionBranches);
+    const nextPhase = next.length ? resolveVisionPhase(branches, opts?.phase) : 'vision';
+    const nextSig = visionBranchesSig(next, nextPhase);
+    const curSig = visionBranchesSig(visionBranches, visionPhase);
     const prevShow = isVisionShown();
     const showSug = isHintAllowed() && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
@@ -1784,11 +1815,14 @@ export function createPanel({
     const curVisionOk = prevShow
       ? (!!els?.vision && els.vision.style.display === expectedVisionDisp)
       : (!els?.vision || els.vision.style.display === 'none');
-    if (nextSig === curSig && curVisionOk && ((!next.length || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) {
+    const curPhaseAttr = els?.vision?.getAttribute?.('data-chessmate-vision-phase') ?? '';
+    const phaseDomOk = !prevShow || curPhaseAttr === nextPhase;
+    if (nextSig === curSig && curVisionOk && phaseDomOk && ((!next.length || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) {
       return;
     }
     hoveredVisionBranch = null;
     visionBranches = next;
+    visionPhase = nextPhase;
     const willShow = isVisionShown();
     if (willShow && !root) build();
     if (!root) return;
@@ -2025,7 +2059,7 @@ export function createPanel({
           }).catch(() => {});
         });
 
-        actions.append(reviewLink, copyBtn);
+        actions.append(copyBtn, reviewLink);
         wrap.append(topLine, actions);
         els.recapList.appendChild(wrap);
         els.recapRows.push(rowState);
@@ -2298,12 +2332,14 @@ export function createPanel({
       mateSeq = null;
       tacticSeq = null;
       visionBranches = [];
+      visionPhase = 'vision';
       hoveredVisionBranch = null;
       pointHintVisible = false;
       pointHintLoading = false;
     }
     if (next !== 'mastermind') {
       visionBranches = [];
+      visionPhase = 'vision';
       hoveredVisionBranch = null;
     }
     if (next !== 'point' && bannerSpec?.variant === 'ok') bannerSpec = null;
@@ -2644,7 +2680,7 @@ export function createPanel({
     setHintLevel(id) {
       const prev = activeHintLevel ?? getHintLevel();
       applyHintLevel(id);
-      if (root && root.style.display !== 'none' && tacticSeq && (activeHintLevel ?? getHintLevel()) !== prev) {
+      if (root && root.style.display !== 'none' && (tacticSeq || (visionBranches.length && visionPhase === 'plan')) && (activeHintLevel ?? getHintLevel()) !== prev) {
         applyCollapsed();
         place();
       }
@@ -2670,6 +2706,7 @@ export function createPanel({
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
     getTacticSequence: () => (tacticSeq ? { ...tacticSeq, steps: tacticSeq.steps.map((s) => ({ ...s })) } : null),
     getVisionBranches: () => visionBranches.map((b) => ({ ...b, steps: b.steps.map((s) => ({ ...s })) })),
+    getVisionPhase: () => visionPhase,
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
@@ -2705,6 +2742,7 @@ export function createPanel({
         applyPlanned();
         applyMate();
         applyTactic();
+        if (els?.vision || isVisionShown()) applyVision();
         applyPointHint();
         applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
@@ -2724,6 +2762,7 @@ export function createPanel({
       stopDragListeners();
       clearRecapCopyTimers();
       visionBranches = [];
+      visionPhase = 'vision';
       hoveredVisionBranch = null;
       if (resizeTarget && resizeHandler && typeof resizeTarget.removeEventListener === 'function') {
         try { resizeTarget.removeEventListener('resize', resizeHandler); } catch { /* ignore */ }

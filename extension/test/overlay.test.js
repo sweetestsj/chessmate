@@ -620,6 +620,13 @@ test('overlay drawVisionBranches/clearVisionBranches: likelihood tiers, outcome 
   ctrl.updateArrow({ from: 'e2', to: 'e4' });
   ctrl.drawVisionBranches(branches, false);
   assert.equal(findOverlay(board).children.length, 2);
+  // Phase attribute: omitted when unspecified, 'vision' or 'plan' when provided
+  assert.equal(findOverlay(board).querySelector('[data-chessmate-vision]').attrs['data-chessmate-vision-phase'], undefined);
+  ctrl.drawVisionBranches(branches, false, { phase: 'plan' });
+  assert.equal(findOverlay(board).querySelector('[data-chessmate-vision]').attrs['data-chessmate-vision-phase'], 'plan');
+  ctrl.drawVisionBranches(branches, false, { phase: 'vision' });
+  assert.equal(findOverlay(board).querySelector('[data-chessmate-vision]').attrs['data-chessmate-vision-phase'], 'vision');
+
   ctrl.clear();
   assert.equal(findOverlay(board), null);
 });

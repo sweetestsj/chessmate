@@ -891,3 +891,15 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     globalThis.chrome = prevChrome;
   }
 });
+
+test('i18n: Mastermind ENEMY PLAN and Analysis ↗ keys resolve cleanly in EN and KO (issue #92)', () => {
+  assert.equal(t('vision.planBadge', {}, 'en'), 'ENEMY PLAN');
+  assert.equal(t('vision.planAria', {}, 'en'), "Enemy's presumed next moves");
+  assert.equal(t('recap.review', {}, 'en'), 'Analysis ↗');
+  assert.equal(t('recap.reviewTitle', {}, 'en'), 'Open position on Chess.com Analysis Board (new tab)');
+
+  assert.equal(t('vision.planBadge', {}, 'ko'), '상대 예상 응수');
+  assert.equal(t('vision.planAria', {}, 'ko'), '최선수 이후 상대 예상 응수');
+  assert.equal(t('recap.review', {}, 'ko'), '분석 ↗');
+  assert.equal(t('recap.reviewTitle', {}, 'ko'), '새 탭에서 Chess.com 분석 보드 열기');
+});

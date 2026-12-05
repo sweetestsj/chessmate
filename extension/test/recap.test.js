@@ -898,9 +898,13 @@ test('content.js integration: post-game recap moments render Review link (encode
 
     const rows = dom.doc.querySelectorAll('[data-chessmate-recap-row]').filter((r) => r.style.display === 'flex');
     assert.ok(rows.length >= 1);
+    const actionRows = rows.map((r) => r.querySelector('[data-chessmate-recap-actions]'));
     const reviewLinks = rows.map((r) => r.querySelector('[data-chessmate-recap-review]'));
     const copyBtns = rows.map((r) => r.querySelector('[data-chessmate-recap-copy]'));
-    assert.equal(reviewLinks[0].textContent, 'Review');
+    assert.equal(actionRows[0]?.children[0], copyBtns[0]);
+    assert.equal(actionRows[0]?.children[1], reviewLinks[0]);
+    assert.equal(reviewLinks[0].textContent, 'Analysis ↗');
+    assert.equal(reviewLinks[0].getAttribute('title'), 'Open position on Chess.com Analysis Board (new tab)');
     assert.equal(reviewLinks[0].getAttribute('target'), '_blank');
     assert.equal(reviewLinks[0].getAttribute('rel'), 'noopener noreferrer');
     const href = reviewLinks[0].getAttribute('href');
@@ -917,10 +921,11 @@ test('content.js integration: post-game recap moments render Review link (encode
     await tick();
     assert.equal(copyBtns[0].textContent, 'Copy FEN');
 
-    // Language switch updates Review / Copy FEN labels with 0 extra engine/LLM calls
+    // Language switch updates Analysis ↗ / Copy FEN labels with 0 extra engine/LLM calls
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
-    assert.equal(reviewLinks[0].textContent, '분석');
+    assert.equal(reviewLinks[0].textContent, '분석 ↗');
+    assert.equal(reviewLinks[0].getAttribute('title'), '새 탭에서 Chess.com 분석 보드 열기');
     assert.equal(copyBtns[0].textContent, 'FEN 복사');
     assert.equal(goCalls, goBefore);
     assert.equal(llmCalls, llmBefore);
