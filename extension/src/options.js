@@ -6,6 +6,7 @@ import {
   COACHING_MODE_KEY, FEEDBACK_MODE_KEY, normalizeCoachingMode, normalizeFeedbackMode, loadCoachingMode, saveCoachingMode,
 } from './feedback.js';
 import { fairplayCopy, LIVE_WARNING_KEY, normalizeLiveWarning, loadLiveWarning, saveLiveWarning } from './fairplay.js';
+import { EVAL_BAR_KEY, normalizeEvalBar, loadEvalBar, saveEvalBar } from './evalbar.js';
 import { LANG_KEY, DEFAULT_LANG, LANGUAGES, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -43,6 +44,7 @@ function applyOptionsLang(lang) {
   setTxt('blunderAlertsText', t('options.blunderAlerts', {}, l));
   setTxt('threatAlertsText', t('options.threatAlerts', {}, l));
   setTxt('threatPlannerText', t('options.threatPlanner', {}, l));
+  setTxt('evalBarText', t('options.evalBar', {}, l));
   setTxt('coachingModeLabel', t('options.coachingModeLabel', {}, l));
   setTxt('coachingModeDesc', t('options.coachingModeDesc', {}, l));
   setTxt('liveWarningText', t('options.liveWarning', {}, l));
@@ -96,6 +98,9 @@ async function init() {
       if (ch?.[LIVE_WARNING_KEY] && $('liveWarning')) {
         $('liveWarning').checked = normalizeLiveWarning(ch[LIVE_WARNING_KEY].newValue);
       }
+      if (ch?.[EVAL_BAR_KEY] && $('evalBar')) {
+        $('evalBar').checked = normalizeEvalBar(ch[EVAL_BAR_KEY].newValue);
+      }
     });
   } catch { /* ignore */ }
 
@@ -121,6 +126,14 @@ async function init() {
     plannerEl.addEventListener('change', () => {
       saveThreatPlanner(plannerEl.checked);
       setStatus(t(plannerEl.checked ? 'options.plannerOn' : 'options.plannerOff', {}, currentLang), 'ok');
+    });
+  }
+  const evalBarEl = $('evalBar');
+  if (evalBarEl) {
+    evalBarEl.checked = await loadEvalBar();
+    evalBarEl.addEventListener('change', () => {
+      saveEvalBar(evalBarEl.checked);
+      setStatus(t(evalBarEl.checked ? 'options.evalBarOn' : 'options.evalBarOff', {}, currentLang), 'ok');
     });
   }
   const coachingEl = $('coachingMode');

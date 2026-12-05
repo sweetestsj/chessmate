@@ -11,7 +11,8 @@ import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, no
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 import { createAnalysisScheduler } from './analysis.js';
-import { BLUNDER_KEY, bannerText, appraiseAlternativeMove, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { BLUNDER_KEY, bannerText, appraiseAlternativeMove, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker, scoreOf, negate } from './blunder.js';
+import { EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, createEvalBar } from './evalbar.js';
 import { createGameRecorder, buildRecap } from './recap.js';
 import {
   FEEDBACK_MODE_KEY, normalizeFeedbackMode,
@@ -182,9 +183,43 @@ export function start(doc = document, opts = {}) {
   let modeReevalGen = 0;
   let bookOverrideKey = null;
 
+  const evalBar = createEvalBar({ doc, getBoard: () => board, lang: currentLang });
+  let evalBarOn = DEFAULT_EVAL_BAR;
+  let evalBarReady = typeof storage?.get !== 'function';
+  let evalBarTouched = false;
+  let lastEvalSnapshot = null;
+
   const isSuggestionAllowed = () => !disabled && active && coachingModeReady && coachingMode === 'full';
   const isBlunderAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point');
+  const isEvalBarAllowed = () => (
+    !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point')
+    && evalBarReady && evalBarOn && !!board
+  );
   const curPosKey = (state = lastState) => (state?.fen ? (positionKey(state.fen) || state.fen) : null);
+  const syncEvalBar = (state = lastState) => {
+    if (!isEvalBarAllowed()) {
+      try { evalBar.hide(); } catch { /* ignore */ }
+      return;
+    }
+    const curState = state || (board ? safe(() => readState(board, doc)) : null);
+    const curOrient = curState?.className
+      ? orientation(curState.className)
+      : orientation(board?.className || '');
+    const cached = curState?.fen ? scheduler.peek(curState.fen) : null;
+    if (cached && scoreOf(cached)) {
+      lastEvalSnapshot = { fen: curState.fen, key: positionKey(curState.fen) || curState.fen, res: cached };
+    }
+    const src = (cached && scoreOf(cached))
+      ? { res: cached, fen: curState.fen }
+      : (lastEvalSnapshot ? { res: lastEvalSnapshot.res, fen: lastEvalSnapshot.fen } : null);
+    if (!src) {
+      try { evalBar.hide(); } catch { /* ignore */ }
+      return;
+    }
+    try {
+      evalBar.update(src.res, src.fen, { orient: curOrient, board, lang: currentLang });
+    } catch { /* ignore */ }
+  };
   const isPointHintRevealed = (state = lastState) => (
     !disabled && active && coachingModeReady && coachingMode === 'point'
     && !pointHintLoading && pointHintKey !== null && Boolean(state?.userTurn) && curPosKey(state) === pointHintKey
@@ -347,6 +382,7 @@ export function start(doc = document, opts = {}) {
     const changed = l !== currentLang;
     currentLang = l;
     try { panel.setLang(l); } catch { /* ignore */ }
+    try { evalBar.setLang(l); } catch { /* ignore */ }
     try { suggestions?.setLang(l, { redraw: false }); } catch { /* ignore */ }
     if (disabled || !changed) return l;
     try { updateBannerLang(doc, l); } catch { /* ignore */ }
@@ -547,8 +583,16 @@ export function start(doc = document, opts = {}) {
   };
   const warmPointBaseline = (fen) => {
     if (!fen || !isPointCoaching() || !blunderReady || !blunderOn) return;
-    if (scheduler.peek(fen)) return;
-    scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' }).catch(() => {});
+    if (scheduler.peek(fen)) {
+      syncEvalBar(lastState);
+      return;
+    }
+    scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' }).then((res) => {
+      if (res && scoreOf(res) && isPointCoaching() && lastState?.fen && curPosKey(lastState) === (positionKey(fen) || fen)) {
+        lastEvalSnapshot = { fen, key: curPosKey(lastState), res };
+        syncEvalBar(lastState);
+      }
+    }).catch(() => {});
   };
   let threatAlertsOn = DEFAULT_THREAT_ALERTS;
   let threatAlertsReady = !storage;
@@ -941,6 +985,12 @@ export function start(doc = document, opts = {}) {
       liveWarningOn = normalizeLiveWarning(ch[LIVE_WARNING_KEY].newValue);
       syncLive(active);
     });
+    if (ch?.[EVAL_BAR_KEY]) safe(() => {
+      evalBarTouched = true;
+      evalBarReady = true;
+      evalBarOn = normalizeEvalBar(ch[EVAL_BAR_KEY].newValue);
+      syncEvalBar(lastState);
+    });
   }));
 
   const showVerdict = (v) => {
@@ -994,14 +1044,26 @@ export function start(doc = document, opts = {}) {
       altAppraisal = null;
       lastFullFeedbackPly = 0;
       blunder = null;
+      lastEvalSnapshot = null;
       clearRecommended(baseline?.fen ? (positionKey(baseline.fen) || baseline.fen) : null);
-      if (!disabled) refreshBlunderBanner();
+      if (!disabled) {
+        refreshBlunderBanner();
+        syncEvalBar(lastState);
+      }
       if (baseline?.fen) warmPointBaseline(baseline.fen);
     },
     onVerdict: showVerdict,
     onMoveJudged: (entry) => {
       if (!isBlunderAllowed()) return;
       recorder.recordMove(entry);
+      if (entry?.fenAfter && entry?.after && (entry.after.cp != null || entry.after.mate != null)) {
+        const afterKey = positionKey(entry.fenAfter) || entry.fenAfter;
+        const stmAfter = negate({ cp: entry.after.cp ?? null, mate: entry.after.mate ?? null });
+        if (stmAfter && (!lastState?.fen || curPosKey(lastState) === afterKey || !scheduler.peek(lastState.fen))) {
+          lastEvalSnapshot = { fen: entry.fenAfter, key: afterKey, res: { evalCp: stmAfter.cp, mate: stmAfter.mate } };
+          syncEvalBar(lastState);
+        }
+      }
       const entryKey = entry?.fenBefore ? (positionKey(entry.fenBefore) || entry.fenBefore) : null;
       const rec = entry?.mover === 'user' && entryKey ? recommendedByKey.get(entryKey) : null;
       if (entry?.mover === 'user' && entryKey) recommendedByKey.delete(entryKey);
@@ -1091,6 +1153,15 @@ export function start(doc = document, opts = {}) {
     liveWarningReady = true;
     if (!disabled) syncLive(active);
   });
+  Promise.resolve(safe(() => loadEvalBar(storage))).then((v) => {
+    evalBarReady = true;
+    if (disabled) return;
+    if (!evalBarTouched && typeof v === 'boolean') evalBarOn = v;
+    syncEvalBar(lastState);
+  }).catch(() => {
+    evalBarReady = true;
+    if (!disabled) syncEvalBar(lastState);
+  });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
     if (ch?.[BLUNDER_KEY]) {
@@ -1110,7 +1181,11 @@ export function start(doc = document, opts = {}) {
     },
     onArrow: (best, res, fen) => {
       if (board && isSuggestionAllowed()) {
+        if (res && scoreOf(res)) {
+          lastEvalSnapshot = { fen, key: positionKey(fen) || fen, res };
+        }
         suggestions.setResult(res, fen);
+        syncEvalBar(lastState);
         try { tracker.flushCached?.(); } catch { /* ignore */ }
       }
     },
@@ -1301,6 +1376,9 @@ export function start(doc = document, opts = {}) {
         if (asyncHardBlunder) return;
 
         lastState = freshState;
+        if (scoreOf(wideRes)) {
+          lastEvalSnapshot = { fen: cachedFen, key: curKey, res: wideRes };
+        }
         if (expectedCoaching === 'full') {
           suggestions.setResult(wideRes, cachedFen);
         } else {
@@ -1308,6 +1386,7 @@ export function start(doc = document, opts = {}) {
           renderPointHint(wideRes, cachedFen, freshState);
           try { syncPointHintButton(freshState, freshActive); } catch { /* ignore */ }
         }
+        syncEvalBar(freshState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       })
       .catch((e) => {
@@ -1364,8 +1443,12 @@ export function start(doc = document, opts = {}) {
       lastState = freshState;
       pointHintLoading = false;
       pointHintResult = { key: curKey, fen, res };
+      if (scoreOf(res)) {
+        lastEvalSnapshot = { fen, key: curKey, res };
+      }
       syncPointHintButton(freshState, freshActive);
       renderPointHint(res, fen, freshState);
+      syncEvalBar(freshState);
       try { tracker.flushCached?.(); } catch { /* ignore */ }
       updateBar(true, computeBarStatus());
       panel.reposition();
@@ -1385,6 +1468,8 @@ export function start(doc = document, opts = {}) {
     pointHintKey = null;
     pointHintLoading = false;
     pointHintResult = null;
+    lastEvalSnapshot = null;
+    try { evalBar.hide(); } catch { /* ignore */ }
     try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
     clearPreMoveAssist();
     pointOk = null;
@@ -1482,12 +1567,15 @@ export function start(doc = document, opts = {}) {
           warmPointBaseline(lastState.fen);
         }
         syncPointHintButton(lastState);
+        syncEvalBar(lastState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
         syncPointHintButton(null);
+        syncEvalBar(null);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else {
         syncPointHintButton(null);
+        syncEvalBar(null);
       }
       return;
     }
@@ -1514,10 +1602,12 @@ export function start(doc = document, opts = {}) {
       syncPieceHint(lastState);
       syncMateSequence(lastState);
       syncPlannedThreats(lastState);
+      syncEvalBar(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (board && (active || barActive)) {
       try {
         refreshBlunderBanner();
+        syncEvalBar(null);
         if (changed) {
           panel.setOpeningVisible(true);
           if (!controlsFoldManual) panel.setControlsFolded(false);
@@ -1525,6 +1615,8 @@ export function start(doc = document, opts = {}) {
         updateBar(true, computeBarStatus());
         panel.reposition();
       } catch { /* ignore */ }
+    } else {
+      syncEvalBar(null);
     }
   }
 
@@ -1646,6 +1738,8 @@ export function start(doc = document, opts = {}) {
     const wasActive = active;
     active = false;
     lastState = null;
+    lastEvalSnapshot = null;
+    try { evalBar.hide(); } catch { /* ignore */ }
     displayedSuggestion = null;
     pointHintGen++;
     modeReevalGen++;
@@ -1736,6 +1830,7 @@ export function start(doc = document, opts = {}) {
     try { watcher && watcher.stop(); } catch { /* ignore */ } // stop() detaches: clears arrow, marks, panel flow
     try { deactivate({ keepBar: false }); } catch { /* ignore */ }
     try { panel.destroy(); } catch { /* ignore */ }
+    try { evalBar.destroy(); } catch { /* ignore */ }
     showNotice(why);
   } });
 
@@ -1754,6 +1849,8 @@ export function start(doc = document, opts = {}) {
       pointHintResult = null;
       altAppraisal = null;
       lastFullFeedbackPly = 0;
+      lastEvalSnapshot = null;
+      try { evalBar.hide(); } catch { /* ignore */ }
       clearRecommended();
       try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
       try { panel.setControlsFolded(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
@@ -1778,6 +1875,7 @@ export function start(doc = document, opts = {}) {
     detach: (b) => {
       cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
+      try { evalBar.destroy(); } catch { /* ignore */ }
       try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearPieceHint(b); } catch { /* ignore */ }
       board = null;
     },
@@ -1883,6 +1981,7 @@ export function start(doc = document, opts = {}) {
             if (tracker.ply === 0) warmPointBaseline(lastState.fen);
           }
           syncPointHintButton(lastState);
+          syncEvalBar(lastState);
           updateBar(true, computeBarStatus());
           panel.reposition();
           return;
@@ -1904,6 +2003,7 @@ export function start(doc = document, opts = {}) {
         syncPieceHint(lastState);
         syncMateSequence(lastState);
         syncPlannedThreats(lastState);
+        syncEvalBar(lastState);
         updateBar(true, computeBarStatus());
         panel.reposition();
       });
