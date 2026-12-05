@@ -2128,10 +2128,13 @@ export function createPanel({
           ? RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT
           : RECAP_BASE_HEIGHT + Math.max(1, recapSpec.moments.length) * RECAP_ROW_HEIGHT + actionRows * RECAP_ACTION_HEIGHT + (recapSpec.takeaway ? 34 : 0))
       : 0;
+    const bannerH = isBannerShown()
+      ? ((bannerSpec?.text?.length || 0) > 85 ? 80 : ((bannerSpec?.text?.length || 0) > 52 ? 68 : BANNER_EST_HEIGHT))
+      : 0;
     const stickyExtra = isDisabled
       ? 0
       : ((warningText ? WARN_EST_HEIGHT : 0)
-        + (isBannerShown() ? BANNER_EST_HEIGHT : 0)
+        + bannerH
         + (isHintMode && threatList.length ? THREAT_EST_HEIGHT : 0)
         + (isHintMode && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
         + (isHintMode && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)

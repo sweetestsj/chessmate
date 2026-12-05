@@ -545,15 +545,15 @@ export function start(doc = document, opts = {}) {
     if (!v) return null;
     const soft = isSoftVerdict(v);
     const variant = soft ? `${v.kind}_soft` : v.kind;
+    const revealMove = (coachingMode === 'full' && hintLevelReady && hintLevel === 'full') || isPointHintRevealed();
     if (v.kind === 'opp') {
-      const revealMove = (coachingMode === 'full' && hintLevelReady && hintLevel === 'full') || isPointHintRevealed();
       return { kind: v.kind, variant, severity: soft ? 'soft_blunder' : 'blunder', text: bannerText(v, { revealMove, lang: currentLang }) };
     }
     return {
       kind: v.kind,
       variant,
       severity: soft ? 'soft_blunder' : 'blunder',
-      text: v.classification ? bannerText(v, { lang: currentLang }) : v.text,
+      text: v.classification ? bannerText(v, { revealMove, lang: currentLang }) : v.text,
     };
   };
   const formatPointOkBanner = (ok) => {
