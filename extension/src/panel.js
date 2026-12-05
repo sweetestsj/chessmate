@@ -275,8 +275,16 @@ export function createPanel({
     user_soft: { icon: '⚠', bg: '#6e4708', border: '#f59f00', borderStyle: 'dashed', color: '#ffffff', role: 'status', labelKey: 'banner.userSoftLabel' },
     opp_soft: { icon: '⚡', bg: '#0c4a42', border: '#20c997', borderStyle: 'dashed', color: '#ffffff', role: 'status', labelKey: 'banner.oppSoftLabel' },
     ok: { icon: '✓', bg: '#1e2f26', border: '#40916c', borderStyle: 'solid', color: '#e6f4ea', role: 'status', labelKey: 'banner.okLabel' },
+    alt_good: { icon: '✓', bg: '#193529', border: '#52b788', borderStyle: 'solid', color: '#e6f4ea', role: 'status', labelKey: 'banner.altGoodLabel' },
+    alt_inaccuracy: { icon: '💡', bg: '#2c303a', border: '#60a5fa', borderStyle: 'dashed', color: '#e2e8f0', role: 'status', labelKey: 'banner.altInaccuracyLabel' },
   };
-  const isBannerShown = () => !isDisabledCoaching() && activeCoachingMode !== 'post_game' && !!bannerSpec && Object.hasOwn(BANNERS, bannerSpec.variant);
+  const isBannerVariantAllowed = (variant) => {
+    if (!variant || !Object.hasOwn(BANNERS, variant)) return false;
+    if (variant === 'ok') return activeCoachingMode === 'point';
+    if (variant === 'alt_good' || variant === 'alt_inaccuracy') return activeCoachingMode === 'full';
+    return activeCoachingMode === 'full' || activeCoachingMode === 'point';
+  };
+  const isBannerShown = () => !isDisabledCoaching() && !!bannerSpec && isBannerVariantAllowed(bannerSpec.variant);
   const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
   const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)));
   const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown()) ? 'block' : 'none'));
@@ -746,9 +754,13 @@ export function createPanel({
     if (!spec || typeof spec !== 'object') return null;
     const raw = spec.variant || (spec.severity === 'ok'
       ? 'ok'
-      : spec.severity === 'soft_blunder'
-        ? (spec.kind === 'opp' ? 'opp_soft' : spec.kind === 'user' ? 'user_soft' : null)
-        : spec.kind);
+      : spec.severity === 'good'
+        ? 'alt_good'
+        : spec.severity === 'inaccuracy'
+          ? 'alt_inaccuracy'
+          : spec.severity === 'soft_blunder'
+            ? (spec.kind === 'opp' ? 'opp_soft' : spec.kind === 'user' ? 'user_soft' : null)
+            : spec.kind);
     return typeof raw === 'string' && Object.hasOwn(BANNERS, raw) ? raw : null;
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
@@ -817,6 +829,11 @@ export function createPanel({
             [{ boxShadow: '0 0 0 rgba(32,201,151,0)' }, { boxShadow: '0 0 10px rgba(32,201,151,0.65)' }, { boxShadow: '0 0 0 rgba(32,201,151,0)' }],
             { duration: 1300, iterations: 2 },
           );
+        } else if (variant === 'alt_good' || variant === 'alt_inaccuracy') {
+          els.banner.animate(
+            [{ opacity: 0.6 }, { opacity: 1 }],
+            { duration: 280, iterations: 1 },
+          );
         }
       } catch { /* animation is decoration only */ }
     }
@@ -827,9 +844,15 @@ export function createPanel({
       ? {
           kind: spec.kind === 'user' || spec.kind === 'opp'
             ? spec.kind
-            : (variant === 'user_soft' || variant === 'user' ? 'user' : (variant === 'opp_soft' || variant === 'opp' ? 'opp' : 'ok')),
+            : (variant === 'user_soft' || variant === 'user' || variant === 'alt_good' || variant === 'alt_inaccuracy' ? 'user' : (variant === 'opp_soft' || variant === 'opp' ? 'opp' : 'ok')),
           variant,
-          severity: variant === 'ok' ? 'ok' : (variant.endsWith('_soft') ? 'soft_blunder' : 'blunder'),
+          severity: variant === 'ok'
+            ? 'ok'
+            : variant === 'alt_good'
+              ? 'good'
+              : variant === 'alt_inaccuracy'
+                ? 'inaccuracy'
+                : (variant.endsWith('_soft') ? 'soft_blunder' : 'blunder'),
           text: String(spec.text),
         }
       : null;
@@ -1428,6 +1451,7 @@ export function createPanel({
       pointHintLoading = false;
     }
     if (next !== 'point' && bannerSpec?.variant === 'ok') bannerSpec = null;
+    if (next !== 'full' && (bannerSpec?.variant === 'alt_good' || bannerSpec?.variant === 'alt_inaccuracy')) bannerSpec = null;
     applyCoachingMode(next);
     if (!root) return next;
     applyWarning();
