@@ -650,14 +650,16 @@ test('QA Gemini default & options.js DOM wiring: gemini-flash-lite-latest, think
   }
 });
 
-test('6-vibe prompt + 0ms explainer + fallback respect <=25 words, <=180 chars, 1 sentence across aggressive/defensive/solid/dominate', () => {
+test('6-vibe prompt + 0ms explainer + fallback respect <=25 words, <=180 chars, 1 sentence across aggressive/defensive/chaotic/dominate', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
   const underAttack = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
   const promoFen = '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1';
   const cases = [
     { fen: italian, best: 'f3g5', mode: 'aggressive', idea: 'king-attack', expectRe: /king|pressure|attack|threat|zone|check|f7/i },
     { fen: italian, best: 'e1g1', mode: 'defensive', idea: 'castle-safety', expectRe: /king|safe|castle|rook|shelter/i },
-    { fen: underAttack, best: 'b1c3', mode: 'solid', idea: 'solid-development', expectRe: /solid|safe|develop|centre|center|risk|control/i },
+    { fen: underAttack, best: 'b1c3', mode: 'defensive', idea: 'safe-development', expectRe: /solid|safe|develop|centre|center|risk|control|defend/i },
+    { fen: underAttack, best: 'b1c3', mode: 'solid', idea: 'solid-development', expectRe: /solid|safe|develop|centre|center|risk|control|defend/i },
+    { fen: italian, best: 'f3g5', mode: 'chaotic', idea: 'multi-threat', expectRe: /threat|chaos|tactical|answer|attack/i },
     { fen: italian, best: 'a2a3', mode: 'gimmicky', idea: 'flank-pawn', expectRe: /sound|flank|space|pawn/i },
     { fen: promoFen, best: 'e7e8q', mode: 'dominate', idea: 'queen-promotion', expectRe: /promot|queen|material/i },
     { fen: START, best: 'e2e4', mode: 'orthodox', expectRe: /centre|center|pawn|control/i },

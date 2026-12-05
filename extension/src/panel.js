@@ -631,10 +631,11 @@ export function createPanel({
   }
 
   function applyMode(id) {
-    activeMode = id;
+    const resolved = (id === 'solid' && !els?.modeBtns?.solid && els?.modeBtns?.defensive) ? 'defensive' : id;
+    activeMode = resolved;
     if (!els || !els.modeBtns) return;
     for (const [mid, b] of Object.entries(els.modeBtns)) {
-      const on = mid === id;
+      const on = mid === resolved;
       setAttrIfChanged(b, 'aria-checked', String(on));
       setStyleIfChanged(b, 'background', on ? '#81b64c' : 'rgba(255,255,255,0.06)');
       setStyleIfChanged(b, 'color', on ? '#1b1b1b' : '#f4f4f4');

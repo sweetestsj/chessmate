@@ -34,9 +34,9 @@ export const DEFENSIVE = Object.freeze({
   minScore: 2,
 });
 
-/** Solid tuning (low-risk positional play, tighter centipawn budget). */
-export const SOLID = Object.freeze({
-  maxLossCp: 40,
+/** Chaotic tuning (maximum tactical chaos & concurrent threats within a 65cp soundness guardrail). */
+export const CHAOTIC = Object.freeze({
+  maxLossCp: 65,
   decisiveCp: 300,
   minAdvantage: 1,
   minScore: 2,
@@ -375,10 +375,11 @@ export function aggressiveScore(fen, move) {
 }
 
 /**
- * Deterministic defensive / prophylaxis score: castling, rescuing attacked pieces, reinforcing
- * vulnerable points, blocking threats, eliminating attackers, and king shelter.
+ * Deterministic defensive / solid score: king safety, castling, rescuing/defending attacked pieces,
+ * eliminating threats, prophylaxis, safe minor development, centre control, and sound simplification.
  */
-export function defensiveScore(fen, move) {
+export function defensiveScore(fen, move, opts = {}) {
+  opts = opts && typeof opts === 'object' ? opts : {};
   const uci = uciOf(move);
   const pos = parseFen(fen);
   const f = moveFacts(fen, uci);
@@ -392,17 +393,18 @@ export function defensiveScore(fen, move) {
   const atksAfter = squareAttackers(after, x2, y2, enemy), defsAfter = squareAttackers(after, x2, y2, color);
   const moverVal = VALUES[f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type];
   const moverSafeAfter = !atksAfter.some((a) => a.type !== 'k' && VALUES[a.type] < moverVal) && (atksAfter.length === 0 || defsAfter.length > 0);
+  const topEvalCp = Number.isFinite(opts.topEvalCp) ? opts.topEvalCp : (Number.isFinite(opts.evalCp) ? opts.evalCp : null);
   let score = 0;
   const tagPts = new Map();
   const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
 
-  if (f.castle) add(5, 'castle-safety');
+  if (f.castle) add(6, 'castle-safety');
   if (!f.castle && f.type !== 'k' && f.type !== 'p' && atksBefore.length > 0 && moverSafeAfter) {
-    if (atksBefore.some((a) => VALUES[a.type] < moverVal) || defsBefore.length === 0) add(5, 'save-piece');
+    if (atksBefore.some((a) => VALUES[a.type] < moverVal) || defsBefore.length === 0) add(6, 'save-piece');
   }
   if (inCheck(board, color)) {
-    if (!f.captured && f.type !== 'k') add(3, 'defend-piece');
-    else if (f.type === 'k' && !f.castle && atksAfter.length === 0) add(3, 'king-shelter');
+    if (!f.captured && f.type !== 'k') add(4, 'defend-piece');
+    else if (f.type === 'k' && !f.castle && atksAfter.length === 0) add(4, 'king-shelter');
   }
 
   let helped = false;
@@ -424,70 +426,375 @@ export function defensiveScore(fen, move) {
 
   if (f.captured && r2 <= 3) add(f.capturedValue >= 3 ? 3 : 2, 'eliminate-threat');
   if (f.type === 'p' && !f.captured && r2 - r1 === 1 && r2 === 2 && (x2 === 0 || x2 === 1 || x2 === 6 || x2 === 7)) {
-    add(3, 'prophylaxis');
+    add(4, 'prophylaxis');
   }
   if (mk) {
     const kingWing = mk[0] <= 2 || mk[0] >= 6;
     if (f.type === 'p' && !f.captured && r2 - r1 === 1 && r2 <= 2 && Math.abs(x2 - mk[0]) <= 1 && rel(mk[1]) === 0 && x2 !== 5) {
       add(2, 'king-shelter');
     }
-    if (!f.castle && f.type !== 'k' && f.type !== 'p' && r2 <= 2 && Math.abs(x2 - mk[0]) <= 2 && moverSafeAfter) add(2, 'king-shelter');
+    if (kingWing && !f.castle && f.type !== 'k' && f.type !== 'p' && r2 <= 2 && Math.abs(x2 - mk[0]) <= 2 && moverSafeAfter) add(2, 'king-shelter');
     if (f.type === 'p' && kingWing && rel(mk[1]) === 0 && Math.abs(x2 - mk[0]) <= 1 && r2 >= 3) add(-3);
   }
   if (!f.castle && f.type !== 'k' && f.type !== 'p' && r2 < r1 && r2 <= 3 && moverSafeAfter) add(2, 'retreat-safety');
-  if (f.type === 'p' && x1 === 5 && r1 === 1 && r2 === 3) add(-3);
-  if (r2 >= 4 && !f.captured && !atksBefore.length) add(-2);
-  if (!moverSafeAfter && !f.captured) add(-2);
-  return finishWeightedScore(score, tagPts);
-}
 
-/**
- * Deterministic solid/positional score: safe minor development, centre control, solid pawn support,
- * calm castling, simplifying equal trades when ahead/equal, avoiding flank lunges or weakening cover.
- */
-export function solidScore(fen, move, opts = {}) {
-  opts = opts && typeof opts === 'object' ? opts : {};
-  const uci = uciOf(move);
-  const pos = parseFen(fen);
-  const f = moveFacts(fen, uci);
-  if (!pos || !f) return null;
-  const board = pos.board, after = makeAfterBoard(board, f);
-  const color = f.color, enemy = color === 'w' ? 'b' : 'w', white = color === 'w';
-  const rel = (y) => (white ? y : 7 - y);
-  const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank, r1 = rel(y1), r2 = rel(y2);
-  const mk = findKing(after, color);
-  const atksAfter = squareAttackers(after, x2, y2, enemy), defsAfter = squareAttackers(after, x2, y2, color);
-  const moverVal = VALUES[f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type];
-  const safeSq = !atksAfter.some((a) => a.type !== 'k' && VALUES[a.type] < moverVal) && (atksAfter.length === 0 || defsAfter.length > 0);
-  const topEvalCp = Number.isFinite(opts.topEvalCp) ? opts.topEvalCp : (Number.isFinite(opts.evalCp) ? opts.evalCp : null);
-  let score = 0;
-  const tagPts = new Map();
-  const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
-
-  if (f.develops && x2 >= 1 && x2 <= 6 && r2 <= 3 && safeSq) {
-    add(4, 'safe-development');
-    if (x2 >= 2 && x2 <= 5) add(1, 'safe-development');
+  // Merged Solid positional signals: safe development, centre control, solid pawn support, simplification & coordination
+  if (f.develops && x2 >= 1 && x2 <= 6 && r2 <= 3 && moverSafeAfter) {
+    add(2, 'safe-development');
   }
-  if (f.centre && (safeSq || (f.type === 'p' && atksAfter.length === 0))) add(3, 'centre-control');
-  if (f.type === 'p' && x2 >= 2 && x2 <= 5 && r2 <= 2 && (defsAfter.length > 0 || atksAfter.length === 0)) add(2, 'solid-structure');
-  if (f.castle) add(5, 'castle-solid');
+  const centreSafe = moverSafeAfter && atksAfter.length <= defsAfter.length;
+  if (f.centre && (centreSafe || (f.type === 'p' && atksAfter.length === 0))) add(2, 'centre-control');
+  if (f.type === 'p' && x2 >= 2 && x2 <= 5 && r2 <= 2 && (defsAfter.length > 0 || atksAfter.length === 0)) add(1, 'solid-structure');
   if (f.captured && (topEvalCp == null || topEvalCp >= -30)) {
     if (f.capturedValue >= 3 && f.capturedValue >= moverVal) add(3, 'simplify');
     else if (f.capturedValue === 1 && (x2 === 3 || x2 === 4)) add(2, 'simplify');
   }
-  if (!f.castle && !f.develops && (f.type === 'r' || f.type === 'b' || f.type === 'q') && x2 >= 2 && x2 <= 5 && r2 <= 2 && safeSq) {
-    add(f.type === 'r' ? 4 : 3, 'coordination');
+  if (!f.castle && !f.develops && (f.type === 'r' || f.type === 'b' || f.type === 'q') && x2 >= 2 && x2 <= 5 && r2 <= 2 && moverSafeAfter) {
+    add(f.type === 'r' ? 3 : 2, 'coordination');
   }
   if (f.type === 'k' && !f.castle && f.pieceCount <= 12 && x2 >= 2 && x2 <= 5 && atksAfter.length === 0) add(3, 'coordination');
 
-  if ((f.type === 'p' && (x2 === 0 || x2 === 7) && r2 >= 3) || (f.type === 'n' && (x2 === 0 || x2 === 7))) add(-4);
-  if (f.type === 'p' && (x2 === 0 || x2 === 1 || x2 === 6 || x2 === 7) && r2 >= 3) add(-2);
-  const kingWing = mk && (mk[0] <= 2 || mk[0] >= 6);
-  if (f.type === 'p' && kingWing && rel(mk[1]) === 0 && Math.abs(x2 - mk[0]) <= 1 && r2 >= 3) add(-4);
-  if (f.type === 'p' && x1 === 5 && r1 === 1 && r2 === 3) add(-4);
-  if (f.type === 'q' && r2 >= 4 && !f.captured) add(-3);
-  if (!safeSq && !f.captured && !(f.type === 'p' && atksAfter.length === 0)) add(-3);
+  if (f.type === 'n' && (x2 === 0 || x2 === 7)) add(-3);
+  if (f.type === 'p' && (x2 === 0 || x2 === 7) && r2 >= 3) add(-3);
+  if (f.type === 'p' && x1 === 5 && r1 === 1 && r2 === 3) add(-3);
+  if (r2 >= 4 && !f.captured && !atksBefore.length) add(-2);
   if (r2 >= 4 && !f.captured && f.type !== 'p') add(-1);
+  if (!moverSafeAfter && !f.captured && !(f.type === 'p' && atksAfter.length === 0)) add(-2);
+  return finishWeightedScore(score, tagPts);
+}
+
+const sqKey = (x, y) => x + y * 8;
+const sqStr = (x, y) => FILES[x] + (y + 1);
+
+function hasAnyLegalReplyBoard(board, color) {
+  const enemy = color === 'w' ? 'b' : 'w';
+  for (let r = 0; r < 8; r++) {
+    for (let f = 0; f < 8; f++) {
+      const p = board[r][f];
+      if (!p || colorOf(p) !== color) continue;
+      const t = p.toLowerCase();
+      if (t === 'p') {
+        const dr = color === 'w' ? 1 : -1;
+        for (const [x, y] of attacks(board, f, r, p)) {
+          if (board[y][x] && colorOf(board[y][x]) === enemy) {
+            const b = board.map((row) => row.slice());
+            b[y][x] = p; b[r][f] = null;
+            if (!inCheck(b, color)) return true;
+          }
+        }
+        if (board[r + dr]?.[f] === null) {
+          const b1 = board.map((row) => row.slice());
+          b1[r + dr][f] = p; b1[r][f] = null;
+          if (!inCheck(b1, color)) return true;
+          if (r === (color === 'w' ? 1 : 6) && board[r + 2 * dr]?.[f] === null) {
+            const b2 = board.map((row) => row.slice());
+            b2[r + 2 * dr][f] = p; b2[r][f] = null;
+            if (!inCheck(b2, color)) return true;
+          }
+        }
+      } else {
+        for (const [x, y] of attacks(board, f, r, p)) {
+          if (!board[y][x] || colorOf(board[y][x]) !== color) {
+            const b = board.map((row) => row.slice());
+            b[y][x] = p; b[r][f] = null;
+            if (!inCheck(b, color)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function findSliderPinsAndSkewers(board, color, enemy, excludeSq = -1) {
+  const out = [];
+  for (let fy = 0; fy < 8; fy++) {
+    for (let fx = 0; fx < 8; fx++) {
+      if (excludeSq >= 0 && sqKey(fx, fy) === excludeSq) continue;
+      const p = board[fy][fx];
+      if (!p || colorOf(p) !== color) continue;
+      const pt = p.toLowerCase();
+      if (pt !== 'b' && pt !== 'r' && pt !== 'q') continue;
+      const pv = VALUES[pt];
+      for (const [df, dr] of DIRS[pt]) {
+        let x = fx + df, y = fy + dr;
+        let first = null, firstPos = null;
+        while (x >= 0 && x < 8 && y >= 0 && y < 8) {
+          const tp = board[y][x];
+          if (tp) {
+            if (colorOf(tp) === color) break;
+            const tt = tp.toLowerCase();
+            if (!first) {
+              first = tt;
+              firstPos = [x, y];
+            } else {
+              const second = tt;
+              const [ax, ay] = firstPos;
+              const firstPiece = board[ay][ax];
+              const firstHitsSlider = attacks(board, ax, ay, firstPiece).some(([tx, ty]) => tx === fx && ty === fy);
+              const sliderDefended = countLegalRecaptures(board, fx, fy, color) > 0;
+              const fakePin = firstHitsSlider && (first === 'k' ? !sliderDefended : (!sliderDefended || VALUES[first] < pv));
+              if (!fakePin) {
+                const isSkewer = (first === 'k' || (VALUES[first] >= 5 && VALUES[first] > VALUES[second])) && second !== 'k' && VALUES[second] >= 3;
+                const isPin = first !== 'k' && first !== 'p' && (second === 'k' || VALUES[second] > VALUES[first]);
+                if (isSkewer || isPin) {
+                  out.push({ key: `${fx},${fy}->${ax},${ay}`, firstSq: sqKey(ax, ay), kind: isSkewer ? 'skewer' : 'pin' });
+                }
+              }
+              break;
+            }
+          }
+          x += df; y += dr;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministic Chaotic score: maximizes concurrent tactical threats (multi-target attacks,
+ * forks/double attacks, pins/skewers, checks/discovered checks, planted mate threats,
+ * enemy king-ring pressure, and sharp tension) while penalizing dull equal queen trades.
+ * Enforces strict legality and White/Black symmetry.
+ */
+export function chaoticScore(fen, move) {
+  const rawUci = typeof move === 'string'
+    ? move
+    : (move && typeof move === 'object' ? `${move.from || ''}${move.to || ''}${move.promotion || ''}` : '');
+  const uci = rawUci.trim().toLowerCase();
+  if (!/^([a-h][1-8])([a-h][1-8])([qrbn])?$/.test(uci)) return null;
+  const pos = parseFen(fen);
+  const f = moveFacts(fen, uci);
+  if (!pos || !f) return null;
+  const legal = legalMoves(fen);
+  if (!legal.includes(uci)) return null;
+
+  const board = pos.board;
+  const after = makeAfterBoard(board, f);
+  const color = f.color, enemy = color === 'w' ? 'b' : 'w', white = color === 'w';
+  const rel = (y) => (white ? y : 7 - y);
+  const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank, r1 = rel(y1), r2 = rel(y2);
+  const mk = findKing(after, color), ek = findKing(after, enemy);
+  if (!mk || !ek) return null;
+
+  const movedAfter = after[y2][x2];
+  const effectiveType = movedAfter.toLowerCase();
+  const moverVal = VALUES[effectiveType];
+
+  const seeInfo = (f.captured || f.promotion || f.type !== 'p')
+    ? seeAnalyze(fen, uci, f, { pos, afterBoard: after })
+    : { see: 0, hasOppRecap: false };
+  const isDullQueenTrade = Boolean(f.type === 'q' && f.captured === 'queen' && seeInfo.see <= 0 && seeInfo.hasOppRecap);
+  const isDullMinorRookTrade = Boolean(
+    f.captured && !isDullQueenTrade && f.capturedValue >= 3 && f.capturedValue === moverVal && seeInfo.see <= 0 && seeInfo.hasOppRecap,
+  );
+  const isDullTrade = isDullQueenTrade || isDullMinorRookTrade;
+  const movedDoomed = Boolean(seeInfo.hasOppRecap && (f.captured ? seeInfo.see <= 0 : seeInfo.see < 0));
+
+  let lostToLower = false;
+  for (const a of squareAttackers(after, x2, y2, enemy)) {
+    if (a.type === 'k' || VALUES[a.type] >= moverVal) continue;
+    const capB = makeMoveBoard(after, enemy, sqStr(a.f, a.r) + sqStr(x2, y2));
+    if (capB && !inCheck(capB, enemy)) { lostToLower = true; break; }
+  }
+  const atksOnMoved = squareAttackers(after, x2, y2, enemy);
+
+  const kingRingKeys = new Set();
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const rx = ek[0] + dx, ry = ek[1] + dy;
+      if (rx >= 0 && rx < 8 && ry >= 0 && ry < 8) kingRingKeys.add(sqKey(rx, ry));
+    }
+  }
+
+  const castleRookFrom = f.castle ? sqKey(x2 > x1 ? 7 : 0, y2) : -1;
+  const castleRookTo = f.castle ? sqKey(x2 > x1 ? 5 : 3, y2) : -1;
+  const movedBeforeTargets = new Set();
+  const otherBeforeTargets = new Map();
+  const beforeRingAttacked = new Set();
+  for (let fy = 0; fy < 8; fy++) {
+    for (let fx = 0; fx < 8; fx++) {
+      const p = board[fy][fx];
+      if (!p || colorOf(p) !== color) continue;
+      const fk = sqKey(fx, fy);
+      const pt = p.toLowerCase();
+      const set = new Set();
+      for (const [ax, ay] of attacks(board, fx, fy, p)) {
+        const tk = sqKey(ax, ay);
+        set.add(tk);
+        if (pt !== 'k' && kingRingKeys.has(tk)) beforeRingAttacked.add(tk);
+      }
+      if (fx === x1 && fy === y1) {
+        for (const tk of set) movedBeforeTargets.add(tk);
+      } else if (fk !== castleRookFrom) {
+        otherBeforeTargets.set(fk, set);
+      }
+    }
+  }
+
+  const beforeDefMemo = new Map();
+  const beforeOppDefended = (tx, ty) => {
+    const k = sqKey(tx, ty);
+    if (beforeDefMemo.has(k)) return beforeDefMemo.get(k);
+    const d = countLegalRecaptures(board, tx, ty, enemy) > 0;
+    beforeDefMemo.set(k, d);
+    return d;
+  };
+  const beforePinKeys = new Set(findSliderPinsAndSkewers(board, color, enemy).map((ps) => ps.key));
+
+  let score = 0;
+  const tagPts = new Map();
+  const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
+
+  const ekKey = sqKey(ek[0], ek[1]);
+  const discCheck = Boolean(
+    f.check && !f.castle && !inCheck(board, enemy)
+    && squareAttackers(after, ek[0], ek[1], color).some((c) => (c.f !== x2 || c.r !== y2) && (c.type === 'b' || c.type === 'r' || c.type === 'q')),
+  );
+  if (f.check && !isDullTrade && (discCheck || !movedDoomed)) add(discCheck ? 5 : 4, 'king-chaos');
+
+  // Detect newly planted mate-in-1 threats (when enemy is not currently in check)
+  let newPlantedMates = 0;
+  if (!inCheck(after, enemy) && !isDullTrade) {
+    const nullFen = `${boardToPlacement(after)} ${color} ${pos.castling || '-'} - 0 1`;
+    const beforeMateSet = new Set();
+    if (!inCheck(board, enemy)) {
+      const beforeNullFen = `${boardToPlacement(board)} ${color} ${pos.castling || '-'} - 0 1`;
+      for (const bu of legalMoves(beforeNullFen)) {
+        const bf1 = FILES.indexOf(bu[0]), br1 = +bu[1] - 1;
+        if (bf1 === x1 && br1 === y1) continue;
+        const bCand = makeMoveBoard(board, color, bu);
+        if (bCand && inCheck(bCand, enemy) && !hasAnyLegalReplyBoard(bCand, enemy)) {
+          beforeMateSet.add(bu.slice(0, 4));
+        }
+      }
+    }
+    const seenMatePairs = new Set();
+    for (const nu of legalMoves(nullFen)) {
+      const nPair = nu.slice(0, 4);
+      if (seenMatePairs.has(nPair)) continue;
+      const nCand = makeMoveBoard(after, color, nu);
+      if (!nCand || !inCheck(nCand, enemy) || hasAnyLegalReplyBoard(nCand, enemy)) continue;
+      seenMatePairs.add(nPair);
+      const nf1 = FILES.indexOf(nu[0]), nr1 = +nu[1] - 1;
+      const fromMoved = nf1 === x2 && nr1 === y2;
+      if (fromMoved && (lostToLower || movedDoomed)) continue;
+      if (fromMoved || !beforeMateSet.has(nPair)) newPlantedMates++;
+    }
+    if (newPlantedMates > 0) add(4, 'king-chaos');
+  }
+
+  const newThreatTargets = new Set();
+  const newKingRing = new Set();
+  let forkCount = 0;
+  let tensionPts = 0;
+  let createsTension = false;
+
+  for (let fy = 0; fy < 8; fy++) {
+    for (let fx = 0; fx < 8; fx++) {
+      const p = after[fy][fx];
+      if (!p || colorOf(p) !== color) continue;
+      if (movedDoomed && fx === x2 && fy === y2) continue;
+      const fKey = sqKey(fx, fy);
+      const isMoved = (fx === x2 && fy === y2) || fKey === castleRookTo;
+      const pt = p.toLowerCase();
+      const pv = VALUES[pt];
+      const qualifyingTargets = [];
+      let pieceHasNewTarget = false;
+
+      for (const [tx, ty] of attacks(after, fx, fy, p)) {
+        const tKey = sqKey(tx, ty);
+        if (pt !== 'k' && kingRingKeys.has(tKey) && !beforeRingAttacked.has(tKey)) {
+          newKingRing.add(tKey);
+        }
+        const target = after[ty][tx];
+        if (!target || colorOf(target) !== enemy) continue;
+        const tp = target.toLowerCase();
+        if (tp === 'k') {
+          if (pt !== 'k' && tKey === ekKey) {
+            const wasCheck = isMoved ? movedBeforeTargets.has(tKey) : Boolean(otherBeforeTargets.get(fKey)?.has(tKey));
+            qualifyingTargets.push(tKey);
+            if (isMoved || !wasCheck) pieceHasNewTarget = true;
+          }
+          continue;
+        }
+        const capB = makeMoveBoard(after, color, sqStr(fx, fy) + sqStr(tx, ty));
+        if (capB && inCheck(capB, color)) continue;
+
+        const tv = VALUES[tp];
+        const higherValue = pt !== 'k' && tv > pv;
+        const recaps = countLegalRecaptures(after, tx, ty, enemy);
+        const undefended = recaps === 0;
+        const overloaded = recaps > 0 && squareAttackers(after, tx, ty, color).length > recaps;
+        const wasAttacked = isMoved ? movedBeforeTargets.has(tKey) : Boolean(otherBeforeTargets.get(fKey)?.has(tKey));
+        const newlyThreatened = !wasAttacked || (undefended && beforeOppDefended(tx, ty));
+
+        if (higherValue || undefended || overloaded) {
+          qualifyingTargets.push(tKey);
+          if (newlyThreatened) {
+            pieceHasNewTarget = true;
+            if (!newThreatTargets.has(tKey)) {
+              newThreatTargets.add(tKey);
+              add((higherValue || (undefended && tv >= 3)) ? 3 : 2, 'multi-threat');
+            }
+          }
+        } else if (isMoved && pt === 'p' && tp === 'p') {
+          tensionPts += 2;
+          createsTension = true;
+        } else if (isMoved && pt !== 'k' && pt !== 'p' && tv >= 3 && newlyThreatened) {
+          tensionPts += 1;
+          createsTension = true;
+        }
+      }
+
+      if (qualifyingTargets.length >= 2 && (isMoved || pieceHasNewTarget) && !(isMoved && lostToLower && !f.check)) {
+        forkCount++;
+        add(qualifyingTargets.length >= 3 ? 6 : 5, 'chaotic-fork');
+      }
+    }
+  }
+
+  let pinCount = 0;
+  const newPinTargets = new Set();
+  const doomedSq = movedDoomed ? sqKey(x2, y2) : -1;
+  for (const ps of findSliderPinsAndSkewers(after, color, enemy, doomedSq)) {
+    if (!beforePinKeys.has(ps.key)) {
+      pinCount++;
+      newPinTargets.add(ps.firstSq);
+      add(4, 'chaotic-pin');
+    }
+  }
+
+  if (!isDullTrade && f.type !== 'k' && newKingRing.size > 0) {
+    add(Math.min(4, newKingRing.size * 2), 'king-chaos');
+  }
+
+  if (tensionPts > 0) add(tensionPts, 'sharp-tension');
+  if (!f.captured && !isDullTrade && !movedDoomed && !lostToLower && atksOnMoved.length > 0 && (newThreatTargets.size > 0 || createsTension || pinCount > 0)) {
+    add(1, 'sharp-tension');
+  }
+  if (f.promotion && !isDullTrade && !movedDoomed) add(3, 'king-chaos');
+
+  const concurrentThreats = newThreatTargets.size
+    + newPinTargets.size
+    + (f.check && !isDullTrade && (discCheck || !movedDoomed) ? 1 : 0)
+    + (newPlantedMates > 0 ? 1 : 0)
+    + (!isDullTrade && f.type !== 'k' && newKingRing.size > 0 ? 1 : 0);
+  if (concurrentThreats >= 2 && !isDullTrade) {
+    add(concurrentThreats >= 3 ? 5 : 4, 'multi-threat');
+  }
+
+  if (isDullQueenTrade) add(-8);
+  else if (isDullMinorRookTrade) add(-4);
+  if (f.castle && !f.check && newThreatTargets.size === 0 && pinCount === 0 && newKingRing.size === 0) add(-2);
+  if (!f.check && !f.captured && !f.promotion && lostToLower) add(-5);
+  if (!f.captured && !f.check && !f.castle && newThreatTargets.size === 0 && pinCount === 0 && forkCount === 0 && newKingRing.size === 0 && !createsTension) {
+    if (r2 < r1) add(-2);
+    if (f.type === 'k') add(-3);
+  }
+
   return finishWeightedScore(score, tagPts);
 }
 
@@ -956,12 +1263,12 @@ export function selectAggressive(res, fen, opts = {}) {
   });
 }
 
-/** Defensive: among MultiPV lines within soundness bounds, pick the strongest king-safety/prophylaxis alternative. */
+/** Defensive: among MultiPV lines within soundness bounds, pick the strongest king-safety, prophylaxis, or solid positional alternative. */
 export function selectDefensive(res, fen, opts = {}) {
   const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
     mode: 'defensive',
-    cfg: { ...DEFENSIVE, ...opts },
+    cfg: { ...DEFENSIVE, ...(opts && typeof opts === 'object' ? opts : {}) },
     scoreFn: defensiveScore,
     checkLegal: true,
     singleLineNote: t('mode.fb.singleReasonable', {}, l),
@@ -970,16 +1277,16 @@ export function selectDefensive(res, fen, opts = {}) {
   });
 }
 
-/** Solid: among MultiPV lines within tighter soundness bounds, pick the calmest low-risk positional alternative. */
-export function selectSolid(res, fen, opts = {}) {
+/** Chaotic: among MultiPV lines within 65cp soundness bounds, pick the move maximizing concurrent tactical threats and sharp tension. */
+export function selectChaotic(res, fen, opts = {}) {
   const l = normalizeLang(opts?.lang);
   return selectByVibe(res, fen, {
-    mode: 'solid',
-    cfg: { ...SOLID, ...opts },
-    scoreFn: solidScore,
+    mode: 'chaotic',
+    cfg: { ...CHAOTIC, ...(opts && typeof opts === 'object' ? opts : {}) },
+    scoreFn: chaoticScore,
     checkLegal: true,
     singleLineNote: t('mode.fb.singleReasonable', {}, l),
-    noAltNote: t('mode.fb.solid', {}, l),
+    noAltNote: t('mode.fb.chaotic', {}, l),
     lang: l,
   });
 }
@@ -1342,25 +1649,25 @@ export const MODES = {
     title: 'Classical: the engine’s top move',
     select: (res) => (res && res.best ? orthodoxFrom(res) : null),
   },
-  gimmicky: {
-    id: 'gimmicky', label: 'Gimmicky', multipv: 5,
-    title: 'Unusual but still sound: an offbeat move close to the best',
-    select: (res, fen, opts) => selectGimmicky(res, fen, opts),
+  defensive: {
+    id: 'defensive', label: 'Defensive', multipv: 5,
+    title: 'Solid king safety and prophylaxis: castling, saving pieces, safe development, centre control, and sound simplification',
+    select: (res, fen, opts) => selectDefensive(res, fen, opts),
   },
   aggressive: {
     id: 'aggressive', label: 'Aggressive', multipv: 5,
     title: 'Attacking and forcing: checks, captures, threats, and forward pressure',
     select: (res, fen, opts) => selectAggressive(res, fen, opts),
   },
-  defensive: {
-    id: 'defensive', label: 'Defensive', multipv: 5,
-    title: 'King safety and prophylaxis: castling, saving pieces, and defending threats',
-    select: (res, fen, opts) => selectDefensive(res, fen, opts),
+  chaotic: {
+    id: 'chaotic', label: 'Chaotic', multipv: 5,
+    title: 'Maximum tactical chaos: concurrent threats, forks, pins, checks, and sharp tension while staying sound',
+    select: (res, fen, opts) => selectChaotic(res, fen, opts),
   },
-  solid: {
-    id: 'solid', label: 'Solid', multipv: 5,
-    title: 'Calm positional play: safe development, centre control, and sound simplification',
-    select: (res, fen, opts) => selectSolid(res, fen, opts),
+  gimmicky: {
+    id: 'gimmicky', label: 'Gimmicky', multipv: 5,
+    title: 'Unusual but still sound: an offbeat move close to the best',
+    select: (res, fen, opts) => selectGimmicky(res, fen, opts),
   },
   dominate: {
     id: 'dominate', label: 'Dominate', multipv: 5,
@@ -1381,7 +1688,10 @@ export const modeList = (lang = 'en') => {
     title: l === 'en' ? title : t(`mode.${id}.title`, {}, l),
   }));
 };
-export const normalizeMode = (id) => (typeof id === 'string' && Object.hasOwn(MODES, id) ? id : DEFAULT_MODE);
+export const normalizeMode = (id) => {
+  if (id === 'solid') return 'defensive';
+  return typeof id === 'string' && Object.hasOwn(MODES, id) ? id : DEFAULT_MODE;
+};
 
 /** Selection for `modeId` (unknown ids -> default). Never throws; falls back to the plain best move. */
 export function applyMode(modeId, res, fen, opts = {}) {

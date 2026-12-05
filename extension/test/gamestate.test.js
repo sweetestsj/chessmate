@@ -865,7 +865,7 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
     // Pre-game lobby: 6 Vibe pills visible (3x2), default Orthodox checked, zero Stockfish/LLM/arrows
     assertBarOnly(dom, 'Ready');
     const radios = [...vibesOf(dom).children];
-    assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+    assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Defensive', 'Aggressive', 'Chaotic', 'Gimmicky', 'Dominate']);
     assert.equal(radios[0].getAttribute('aria-checked'), 'true');
     assert.equal(workersCreated, 0);
     assert.equal(llmCalls, 0);
@@ -905,19 +905,21 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
     assert.match(moveOf(dom).textContent, /Ng5/, 'pre-selected Aggressive vibe recommends Ng5');
 
     // Switching to Defensive during user turn re-renders immediately (0 ms) AND triggers MultiPV=10 upgrade search
-    radios[3].click();
+    radios[1].click();
     assert.equal(store['chessmate.mode'], 'defensive');
-    assert.equal(radios[3].getAttribute('aria-checked'), 'true');
+    assert.equal(radios[1].getAttribute('aria-checked'), 'true');
     assert.match(moveOf(dom).textContent, /O-O/, 'Defensive vibe re-renders O-O immediately from cache');
     await settle(clock, 100);
     assert.equal(goCalls, 2, 'non-Orthodox switch on same turn upgrades search to MultiPV=10 once');
     assert.deepEqual(multipvOpts, [5, 10]);
 
-    // Switching back to Orthodox or another non-Orthodox Vibe on the same turn triggers ZERO extra searches
+    // Switching back to Orthodox or Chaotic on the same turn triggers ZERO extra searches
     radios[0].click();
     await settle(clock, 100);
-    radios[4].click();
+    radios[3].click();
     await settle(clock, 100);
+    assert.equal(store['chessmate.mode'], 'chaotic');
+    assert.equal(radios[3].getAttribute('aria-checked'), 'true');
     assert.equal(goCalls, 2, 'subsequent same-turn switches reuse cached MultiPV=10 with 0 extra engine calls');
 
     watcher.stop();
@@ -980,16 +982,16 @@ test('opponent turn keeps control bar + Vibe selector + active user blunder bann
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), null, 'best-move arrow hidden on opponent turn');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks'), 'user', 'user blunder mark kept on opponent turn');
 
-    // Switch Vibe to Solid while waiting for opponent -> persists without running engine or LLM
+    // Switch Vibe to Chaotic while waiting for opponent -> persists without running engine or LLM
     const goBeforeSwitch = goCalls;
     const llmBeforeSwitch = llmCalls;
-    const solidBtn = [...vibesOf(dom).children].find((r) => r.getAttribute('data-chessmate-vibe') === 'solid');
-    solidBtn.click();
+    const chaoticBtn = [...vibesOf(dom).children].find((r) => r.getAttribute('data-chessmate-vibe') === 'chaotic');
+    chaoticBtn.click();
     await tick();
     await settle(clock, 300);
 
-    assert.equal(solidBtn.getAttribute('aria-checked'), 'true');
-    assert.equal(store['chessmate.mode'], 'solid');
+    assert.equal(chaoticBtn.getAttribute('aria-checked'), 'true');
+    assert.equal(store['chessmate.mode'], 'chaotic');
     assert.equal(goCalls, goBeforeSwitch, 'switching Vibe on opponent turn does not run Stockfish');
     assert.equal(llmCalls, llmBeforeSwitch, 'switching Vibe on opponent turn does not call LLM');
     assertBarOnly(dom, 'Waiting for opponent…', { allowWarning: true });

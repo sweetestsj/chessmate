@@ -99,24 +99,24 @@ const VIBE_PROMPTS = {
     ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the concrete threat or attacking pressure created by ${label}.`,
   },
   defensive: {
-    intro: 'Stockfish confirmed this DEFENSIVE move protects your king or pieces cleanly while staying sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating what threat it neutralizes or how it fortifies your position. ',
+    intro: 'Stockfish confirmed this DEFENSIVE move protects your king, develops safely, or simplifies cleanly while staying sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the king safety, defensive, or low-risk positional benefit. ',
     examples: [
       'Castle early to tuck your king safely behind pawns away from enemy attacking lines.',
       'Pull your attacked piece back to safety while defending weak squares around your king.',
-      'Push a calm pawn shield to block enemy pins before an attack can form.',
-    ],
-    styleLine: (idea) => `Style: defensive king-safety move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
-    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state how ${label} improves king safety or neutralizes enemy threats.`,
-  },
-  solid: {
-    intro: 'Stockfish confirmed this SOLID positional move keeps risks minimal while maintaining a healthy position. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the low-risk positional benefit or simplification achieved. ',
-    examples: [
       'Develop your minor piece to a safe central square without creating structural pawn weaknesses.',
-      'Trade pieces cleanly to simplify the board and keep your positional risk minimal.',
-      'Centralize your rook onto a safe file to coordinate your pieces without overextending.',
     ],
-    styleLine: (idea) => `Style: solid low-risk positional move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
-    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the calm positional or simplifying benefit behind ${label}.`,
+    styleLine: (idea) => `Style: defensive and solid positional move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state how ${label} improves king safety, defends threats, or keeps your position solid.`,
+  },
+  chaotic: {
+    intro: 'Stockfish confirmed this CHAOTIC move maximizes tactical complications and concurrent threats while staying sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the simultaneous threats, pins, forks, or sharp tension created. ',
+    examples: [
+      'Plant multiple concurrent threats at once so your opponent cannot defend every target cleanly.',
+      'Unleash a sharp double attack to hit two targets simultaneously and complicate the defense.',
+      'Inject sharp tactical tension into the position so every reply carries immediate danger.',
+    ],
+    styleLine: (idea) => `Style: chaotic multi-threat tactical move${idea ? `; its idea: ${idea.aim}` : ''}\n`,
+    ask: (label) => `In ONE crisp sentence (10-20 words, <= ${MAX_WORDS} words, no generic intro), state the concurrent threats or sharp tactical chaos created by ${label}.`,
   },
   dominate: {
     intro: 'Stockfish confirmed this DOMINATE move maximizes material advantage or pushes toward a new queen while staying decisively sound. Write ONE crisp, scannable sentence (10-20 words, strictly <= ' + MAX_WORDS + ' words) stating the promotion, passed-pawn race, or material gain. ',
@@ -140,7 +140,8 @@ export function buildPrompt(input) {
   const f = moveFacts(fen, best);
   const label = f?.san || bestMove;
   const line = (pv || []).slice(1, 4).join(' ');
-  const vibe = typeof input?.mode === 'string' && Object.hasOwn(VIBE_PROMPTS, input.mode) ? input.mode : 'orthodox';
+  const rawMode = input?.mode === 'solid' ? 'defensive' : input?.mode;
+  const vibe = typeof rawMode === 'string' && Object.hasOwn(VIBE_PROMPTS, rawMode) ? rawMode : 'orthodox';
   const vp = VIBE_PROMPTS[vibe];
   const idea = getIdea(input?.idea);
   const guardrails =
