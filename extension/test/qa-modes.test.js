@@ -499,7 +499,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
             assert.equal(s.fallback, false);
             assert.equal(s.suppressMate, true);
             assert.notEqual(chosen, bestUci);
-            assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateWinFloorCp));
+            assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateCandFloorCp));
           } else if (name === 'mate_in_2' || name === 'mate_cleared') {
             assert.equal(s.fallback, true);
             assert.equal(s.fallbackReason, 'forced-mate');
@@ -509,7 +509,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
             assert.equal(s.fallbackReason, 'single-move');
           } else if (!s.fallback) {
             if (mode === 'dominate' && ((top.mate != null && top.mate > 0) || (typeof top.evalCp === 'number' && top.evalCp >= DOMINATE.dominateWinFloorCp))) {
-              assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateWinFloorCp));
+              assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateCandFloorCp));
             } else {
               assert.equal(typeof top.evalCp, 'number');
               assert.equal(s.mate, null);
