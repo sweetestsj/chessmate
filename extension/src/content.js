@@ -851,8 +851,10 @@ export function start(doc = document, opts = {}) {
     if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
     if (ch?.[MODE_KEY]) safe(() => {
       modeTouched = true;
+      const next = normalizeMode(ch[MODE_KEY].newValue);
+      if (next === suggestions.getMode()) return;
       modeReevalGen++;
-      suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue));
+      suggestions.setMode(next);
       if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
         renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
       }

@@ -777,7 +777,8 @@ test('real Stockfish WASM E2E (#72): same-turn Orthodox -> Aggressive upgrades I
     content.__resetEngine(Promise.resolve({
       analyze: async (fen, opts) => {
         engineCalls.push({ fen, multipv: opts.multipv, movetime: opts.movetime });
-        const r = await real.analyze(fen, opts);
+        // Use deterministic fixed depth in the WASM test wrapper so parallel npm test CPU load never truncates movetime mid-iteration.
+        const r = await real.analyze(fen, { multipv: opts.multipv, depth: 10 });
         results.push({ multipv: opts.multipv, best: `${r.best.from}${r.best.to}`, lines: r.lines.length });
         return r;
       },
@@ -841,3 +842,154 @@ test('real Stockfish WASM E2E (#72): same-turn Orthodox -> Aggressive upgrades I
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('Issue #72 MV3 storage.onChanged self-echo preserves in-flight MultiPV=10 upgrade in Full overlay and Point coaching (while cross-tab switch still cancels)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  function makeEchoingStorage(seed = {}) {
+    const store = { ...seed };
+    const listeners = [];
+    const storage = {
+      get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }),
+      set: async (obj) => {
+        const changes = {};
+        for (const [k, v] of Object.entries(obj)) {
+          if (store[k] !== v) {
+            changes[k] = { oldValue: store[k], newValue: v };
+            store[k] = v;
+          }
+        }
+        if (Object.keys(changes).length) {
+          Promise.resolve().then(() => {
+            for (const fn of listeners) fn(changes, 'local');
+          });
+        }
+      },
+    };
+    const api = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage, onChanged: { addListener: (fn) => listeners.push(fn) } },
+    };
+    return { store, storage, api, listeners };
+  }
+
+  let pending = [];
+  try {
+    const calls = [];
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        calls.push({ fen, multipv: opts.multipv });
+        if (opts.multipv <= MAX_MULTIPV) return Promise.resolve(mkRes(SCHOLAR_LINES_10.slice(0, 5)));
+        return new Promise((resolve) => { pending.push(() => resolve(mkRes(SCHOLAR_LINES_10))); });
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    // 1. Full overlay mode with MV3 storage self-echo on saveMode()
+    const domFull = createDom();
+    const clockFull = createClock();
+    globalThis.MutationObserver = domFull.MutationObserver;
+    const mv3Full = makeEchoingStorage({
+      [SETTINGS_KEY]: { useAi: false },
+      [MODE_KEY]: 'orthodox',
+      [BLUNDER_KEY]: false,
+      [THREAT_PLANNER_KEY]: true,
+      [LIVE_WARNING_KEY]: false,
+    });
+    globalThis.chrome = mv3Full.api;
+
+    const { page: pageFull } = setupLiveGame(domFull, SCHOLAR_UCIS);
+    const wFull = content.start(domFull.doc, {
+      setTimer: clockFull.setTimer, clearTimer: clockFull.clearTimer, now: clockFull.now,
+      loc: { pathname: '/game/live/7212' }, chromeApi: mv3Full.api, storage: mv3Full.storage,
+    });
+    await settle(clockFull, 600);
+    assert.equal(arrowMoveOf(pageFull.board), 'c2c3');
+
+    domFull.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
+    await tick(); await tick(); // allows storage.set -> async storage.onChanged self-echo to run BEFORE MultiPV=10 finishes
+    assert.equal(calls.length, 2);
+    pending.shift()();
+    await tick(); await tick();
+    assert.equal(arrowMoveOf(pageFull.board), 'd1h5', 'Full overlay upgrade must survive storage.onChanged self-echo');
+    assert.match(domFull.doc.querySelector('[data-chessmate-move]').textContent, /^Qh5\b/);
+    wFull.stop();
+
+    // 2. Point coaching revealed hint with MV3 storage self-echo on saveMode()
+    calls.length = 0;
+    pending = [];
+    const domPt = createDom();
+    const clockPt = createClock();
+    globalThis.MutationObserver = domPt.MutationObserver;
+    const mv3Pt = makeEchoingStorage({
+      [COACHING_MODE_KEY]: 'point',
+      [SETTINGS_KEY]: { useAi: false },
+      [MODE_KEY]: 'orthodox',
+      [BLUNDER_KEY]: false,
+      [THREAT_PLANNER_KEY]: true,
+      [LIVE_WARNING_KEY]: false,
+    });
+    globalThis.chrome = mv3Pt.api;
+
+    const { page: pagePt } = setupLiveGame(domPt, SCHOLAR_UCIS);
+    const wPt = content.start(domPt.doc, {
+      setTimer: clockPt.setTimer, clearTimer: clockPt.clearTimer, now: clockPt.now,
+      loc: { pathname: '/game/live/7213' }, chromeApi: mv3Pt.api, storage: mv3Pt.storage,
+    });
+    await settle(clockPt, 400);
+    findPanel(domPt.doc).querySelector('[data-chessmate-point-hint]').click();
+    await tick(); await tick();
+    assert.equal(arrowMoveOf(pagePt.board), 'c2c3');
+
+    domPt.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
+    await tick(); await tick(); // self-echo fires while MultiPV=10 is still pending
+    assert.equal(calls.length, 2);
+    pending.shift()();
+    await tick(); await tick();
+    assert.equal(arrowMoveOf(pagePt.board), 'd1h5', 'Point coaching upgrade must survive storage.onChanged self-echo');
+    assert.match(domPt.doc.querySelector('[data-chessmate-move]').textContent, /^Qh5\b/);
+    wPt.stop();
+
+    // 3. Real cross-tab storage.onChanged to a DIFFERENT Play mode still cancels in-flight MultiPV=10 upgrade
+    calls.length = 0;
+    pending = [];
+    const domCross = createDom();
+    const clockCross = createClock();
+    globalThis.MutationObserver = domCross.MutationObserver;
+    const mv3Cross = makeEchoingStorage({
+      [SETTINGS_KEY]: { useAi: false },
+      [MODE_KEY]: 'orthodox',
+      [BLUNDER_KEY]: false,
+      [LIVE_WARNING_KEY]: false,
+    });
+    globalThis.chrome = mv3Cross.api;
+
+    const { page: pageCross } = setupLiveGame(domCross, SCHOLAR_UCIS);
+    const wCross = content.start(domCross.doc, {
+      setTimer: clockCross.setTimer, clearTimer: clockCross.clearTimer, now: clockCross.now,
+      loc: { pathname: '/game/live/7214' }, chromeApi: mv3Cross.api, storage: mv3Cross.storage,
+    });
+    await settle(clockCross, 600);
+    domCross.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
+    await tick(); await tick(); // self-echo keeps upgrade alive
+    assert.equal(calls.length, 2);
+    // Simulate a second tab switching to orthodox while Aggressive MultiPV=10 is still pending
+    for (const fn of mv3Cross.listeners) fn({ [MODE_KEY]: { oldValue: 'aggressive', newValue: 'orthodox' } }, 'local');
+    await tick();
+    assert.equal(arrowMoveOf(pageCross.board), 'c2c3');
+    pending.shift()();
+    await tick(); await tick();
+    assert.equal(arrowMoveOf(pageCross.board), 'c2c3', 'cross-tab change to different mode cancels stale in-flight upgrade');
+    assert.match(domCross.doc.querySelector('[data-chessmate-move]').textContent, /^c3\b/);
+    wCross.stop();
+  } finally {
+    while (pending.length) pending.shift()();
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+

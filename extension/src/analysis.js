@@ -7,7 +7,14 @@ function hasExhaustedLegalMoves(fen, res) {
   if (!fen || !Array.isArray(res?.lines) || !res.lines.length) return false;
   if (!parseFen(fen)) return false;
   const legal = legalMoves(fen);
-  return legal.length > 0 && res.lines.length >= legal.length;
+  if (!legal.length) return false;
+  const unique = new Set();
+  for (const l of res.lines) {
+    const b = l?.best;
+    if (!b || !b.from || !b.to) continue;
+    unique.add(`${b.from}${b.to}${b.promotion || ''}`);
+  }
+  return unique.size >= legal.length;
 }
 
 const requestedMultipvOf = (entry) => entry?.requestedMultipv ?? entry?.multipv ?? 1;
@@ -40,7 +47,8 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
     const k = positionKey(fen) || fen;
     const prev = cache.get(k);
     const reqM = Math.max(1, o.multipv | 0);
-    if (prev && satisfies(prev, { multipv: reqM, movetime: o.movetime }, fen)) {
+    const prevM = prev ? requestedMultipvOf(prev) : 0;
+    if (prev && (prevM > reqM || satisfies(prev, { multipv: reqM, movetime: o.movetime }, fen))) {
       cache.delete(k);
       cache.set(k, prev);
       return;
@@ -116,13 +124,16 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
     return new Promise((resolve, reject) => {
       if (same) {
         same.waiters.push({ resolve, reject });
-        if (priority === 'high' && same.priority !== 'high') { same.priority = 'high'; if (same !== running) preemptIfNeeded(); }
+        if (priority === 'high') {
+          same.preserve = true;
+          if (same.priority !== 'high') { same.priority = 'high'; if (same !== running) preemptIfNeeded(); }
+        }
         return;
       }
-      const job = { fen, opts, priority, waiters: [{ resolve, reject }] };
+      const job = { fen, opts, priority, preserve: priority === 'high', waiters: [{ resolve, reject }] };
       queue.push(job);
       if (priority === 'low') { // bound the back-fill backlog: drop the oldest low jobs
-        const lows = queue.filter((j) => j.priority === 'low');
+        const lows = queue.filter((j) => j.priority === 'low' && !j.preserve);
         while (lows.length > maxLow) {
           const drop = lows.shift();
           queue.splice(queue.indexOf(drop), 1);

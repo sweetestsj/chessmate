@@ -238,3 +238,105 @@ test('high priority same-FEN multipv=10 cleanly preempts running multipv=5 and u
   assert.equal(rq10.lines.length, 10);
 });
 
+test('remember() never downgrades wider multipv=10 cache when narrower multipv=1 with longer movetime resolves', async () => {
+  const calls = [];
+  const s = createAnalysisScheduler({
+    analyze: async (fen, opts) => {
+      calls.push({ fen, multipv: opts.multipv, movetime: opts.movetime });
+      const lines = Array.from({ length: opts.multipv }, (_, i) => ({
+        best: { from: 'e2', to: 'e4', promotion: null }, evalCp: 25 - i, mate: null, pv: ['e2e4'], multipv: i + 1,
+      }));
+      return { best: lines[0].best, evalCp: 25, mate: null, pv: ['e2e4'], lines };
+    },
+  });
+
+  await s.get(FEN_A, { movetime: 1000, multipv: 10, priority: 'high' });
+  assert.equal(s.lookup(FEN_A, 10).res.lines.length, 10);
+
+  const slow1 = await s.get(FEN_A, { movetime: 1500, multipv: 1, priority: 'low' });
+  assert.equal(slow1.lines.length, 1);
+  assert.equal(calls.length, 2);
+
+  // Cache MUST preserve the 10-line entry so lookup(10) and lookup(5) still hit with 0 downgrades
+  const cached10 = s.lookup(FEN_A, 10);
+  assert.ok(cached10, 'lookup(fen, 10) must stay cached after multipv: 1 movetime: 1500');
+  assert.equal(cached10.res.lines.length, 10);
+  assert.equal(cached10.requestedMultipv, 10);
+  assert.equal(s.lookup(FEN_A, 5).res.lines.length, 10);
+});
+
+test('hasExhaustedLegalMoves counts unique UCI moves rather than raw lines.length (handles mid-iteration duplicates)', async () => {
+  // 3 legal moves: h6g6, h6g5, h6h5
+  const FEN_3_LEGAL = '6k1/8/7K/8/8/8/8/8 w - - 0 1';
+  const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: null });
+  let step = 0;
+  const s = createAnalysisScheduler({
+    analyze: async () => {
+      step++;
+      if (step === 1) {
+        // Simulates 3 lines containing only 2 unique UCIs (duplicate slot from mid-iteration cutoff)
+        return {
+          best: mv('h6g6'), evalCp: 0, mate: null, pv: ['h6g6'],
+          lines: [
+            { best: mv('h6g6'), evalCp: 0, mate: null, pv: ['h6g6'], multipv: 1 },
+            { best: mv('h6g5'), evalCp: 0, mate: null, pv: ['h6g5'], multipv: 2 },
+            { best: mv('h6g6'), evalCp: 0, mate: null, pv: ['h6g6'], multipv: 3 },
+          ],
+        };
+      }
+      return {
+        best: mv('h6g6'), evalCp: 0, mate: null, pv: ['h6g6'],
+        lines: [
+          { best: mv('h6g6'), evalCp: 0, mate: null, pv: ['h6g6'], multipv: 1 },
+          { best: mv('h6g5'), evalCp: 0, mate: null, pv: ['h6g5'], multipv: 2 },
+          { best: mv('h6h5'), evalCp: 0, mate: null, pv: ['h6h5'], multipv: 3 },
+        ],
+      };
+    },
+  });
+
+  await s.get(FEN_3_LEGAL, { movetime: 1000, multipv: 5, priority: 'high' });
+  assert.equal(s.lookup(FEN_3_LEGAL, 10), null, 'duplicate UCIs must NOT mark position as legally exhausted');
+
+  await s.get(FEN_3_LEGAL, { movetime: 1000, multipv: 10, priority: 'high' });
+  assert.ok(s.lookup(FEN_3_LEGAL, 10));
+});
+
+test('preempted originally-high jobs are never evicted by low-priority maxLow backlog cap', async () => {
+  const FEN_D = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2';
+  const active = [];
+  const analyze = (fen, o) => new Promise((resolve, reject) => {
+    const prev = active.at(-1);
+    if (prev && !prev.done) { prev.done = true; prev.reject(Object.assign(new Error('c'), { name: 'AbortError' })); }
+    const c = { fen, o, done: false, resolve: () => { c.done = true; resolve({ evalCp: 15, best: { from: 'e2', to: 'e4' }, lines: [] }); }, reject };
+    active.push(c);
+  });
+  const s = createAnalysisScheduler({ analyze, maxLow: 2 });
+
+  const p5 = s.get(FEN_A, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick();
+  const p10 = s.get(FEN_A, { priority: 'high', multipv: 10, movetime: 1000 });
+  await tick();
+  const pB = s.get(FEN_B, { priority: 'high', multipv: 5, movetime: 1000 });
+  await tick();
+
+  // Flood with > maxLow low-priority jobs while p5 and p10 are re-queued
+  const lowC = s.get(FEN_C, { priority: 'low', multipv: 1, movetime: 700 });
+  const lowD = s.get(FEN_D, { priority: 'low', multipv: 1, movetime: 700 });
+  const lowA = s.get('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', { priority: 'low', multipv: 1, movetime: 700 });
+  lowC.catch(() => {});
+
+  // Resolve active jobs in sequence until queue drains
+  for (let guard = 0; guard < 12 && active.some((c) => !c.done); guard++) {
+    const cur = active.find((c) => !c.done);
+    cur.resolve();
+    await tick(); await tick();
+  }
+
+  assert.equal((await p5).evalCp, 15, 'preempted high multipv=5 must not be dropped by low backlog');
+  assert.equal((await p10).evalCp, 15, 'preempted high multipv=10 must not be dropped by low backlog');
+  assert.equal((await pB).evalCp, 15);
+  await Promise.allSettled([lowC, lowD, lowA]);
+});
+
+
