@@ -948,3 +948,200 @@ test('content.js E2E: ENEMY PLAN enforces startup piece/principle spoiler safety
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('content.js regression: stale in-flight syncVision promise cannot wipe out cached SUPERHUMAN VISION or cached ENEMY PLAN (PR #93 QA)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  try {
+    // Race 1: Alt move into cached opponent position while ENEMY PLAN is in flight
+    {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: 'full',
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async () => {} };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      let deferBc4Plan = false;
+      let resolveStalePlan = null;
+      content.__resetEngine(Promise.resolve({
+        analyze: async (fen, opts) => {
+          if (opts?.multipv === 3) {
+            if (deferBc4Plan && fen.includes('2B1P3')) {
+              return new Promise((r) => { resolveStalePlan = r; });
+            }
+            return {
+              best: 'a7a6',
+              evalCp: -80,
+              pv: ['a7a6'],
+              lines: [
+                { best: 'a7a6', evalCp: -80, pv: ['a7a6'], multipv: 1 },
+                { best: 'g8f6', evalCp: -120, pv: ['g8f6'], multipv: 2 },
+              ],
+            };
+          }
+          // On user turn 5 (with Bf1 on f1 -> rank 1 RNBQKB1R), recommend 5. Bc4 while alternative 5. Bb5 repeats cached P0!
+          if (fen.includes('RNBQKB1R')) {
+            return {
+              best: { from: 'f1', to: 'c4', promotion: null },
+              evalCp: 45,
+              pv: ['f1c4', 'g8f6'],
+              lines: [{ best: { from: 'f1', to: 'c4', promotion: null }, evalCp: 45, pv: ['f1c4', 'g8f6'], multipv: 1 }],
+            };
+          }
+          return {
+            best: { from: 'f1', to: 'b5', promotion: null },
+            evalCp: 40,
+            pv: ['f1b5'],
+            lines: [{ best: { from: 'f1', to: 'b5', promotion: null }, evalCp: 40, pv: ['f1b5'], multipv: 1 }],
+          };
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      // 1. e4 e5 2. Nf3 Nc6 3. Bb5 (opponent turn P0) -> caches SUPERHUMAN VISION for P0
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5'] });
+      dom.movePiece('e2', 'e4');
+      dom.movePiece('e7', 'e5');
+      dom.movePiece('g1', 'f3');
+      dom.movePiece('b8', 'c6');
+      dom.movePiece('f1', 'b5');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: '/game/live/9301' }, chromeApi: api, storage,
+      });
+      await settle(clock, 600);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'SUPERHUMAN VISION');
+
+      // 3... Rb8 -> 4. Bf1 -> 4... Ra8 -> now user turn U_user with 5. Bc4 recommended
+      dom.movePiece('a8', 'b8');
+      page.addMove('Rb8');
+      await settle(clock, 600);
+      dom.movePiece('b5', 'f1');
+      page.addMove('Bf1');
+      await settle(clock, 600);
+
+      deferBc4Plan = true;
+      dom.movePiece('b8', 'a8');
+      page.addMove('Ra8');
+      await settle(clock, 700);
+      assert.ok(resolveStalePlan, 'ENEMY PLAN search for 5. Bc4 started in flight');
+
+      // Play alternative 5. Bb5 (into cached P0!) BEFORE 5. Bc4 ENEMY PLAN resolves
+      dom.movePiece('f1', 'b5');
+      page.addMove('Bb5');
+      await settle(clock, 500);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'SUPERHUMAN VISION', 'cached SUPERHUMAN VISION renders immediately');
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-phase'), 'vision');
+
+      // Late resolution of stale 5. Bc4 ENEMY PLAN MUST NOT wipe out cached SUPERHUMAN VISION!
+      resolveStalePlan({ best: 'g8f6', evalCp: -40, lines: [{ best: 'g8f6', evalCp: -40, pv: ['g8f6'], multipv: 1 }] });
+      await tick();
+      await settle(clock, 200);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'late ENEMY PLAN resolution did not hide cached SUPERHUMAN VISION panel');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'SUPERHUMAN VISION');
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-phase'), 'vision', 'late ENEMY PLAN resolution did not clear cached SUPERHUMAN VISION SVG');
+      w.stop();
+    }
+
+    // Race 2: Vibe A -> B (B ENEMY PLAN in flight) -> A (cached) -> B late resolution MUST NOT wipe A
+    {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: 'full',
+        [MODE_KEY]: 'orthodox',
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async (o) => { Object.assign(store, o); } };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      const orthoRes = {
+        best: { from: 'g1', to: 'f3', promotion: null },
+        evalCp: 40,
+        pv: ['g1f3', 'b8c6'],
+        lines: [{ best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 40, pv: ['g1f3', 'b8c6'], multipv: 1 }],
+      };
+      const wideRes = {
+        best: { from: 'g1', to: 'f3', promotion: null },
+        evalCp: 40,
+        pv: ['g1f3', 'b8c6'],
+        lines: [
+          { best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 40, pv: ['g1f3', 'b8c6'], multipv: 1 },
+          { best: { from: 'd1', to: 'h5', promotion: null }, evalCp: 20, pv: ['d1h5', 'b8c6'], multipv: 2 },
+        ],
+      };
+
+      let resolveStaleVibeBPlan = null;
+      content.__resetEngine(Promise.resolve({
+        analyze: async (fen, opts) => {
+          if (opts?.multipv === 3) {
+            if (fen.includes('4p2Q')) { // Vibe B (Qh5) ENEMY PLAN held in flight
+              return new Promise((r) => { resolveStaleVibeBPlan = r; });
+            }
+            return {
+              best: 'b8c6',
+              evalCp: -40,
+              pv: ['b8c6'],
+              lines: [{ best: 'b8c6', evalCp: -40, pv: ['b8c6'], multipv: 1 }],
+            };
+          }
+          if ((opts?.multipv ?? 1) >= 10) return wideRes;
+          return orthoRes;
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+      dom.movePiece('e2', 'e4');
+      dom.movePiece('e7', 'e5');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: '/game/live/9302' }, chromeApi: api, storage,
+      });
+      await settle(clock, 700);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …Nc6 (+0.4)', 'Vibe A (orthodox) ENEMY PLAN cached & shown');
+
+      // Switch Vibe A (orthodox) -> B (aggressive): starts in-flight ENEMY PLAN for Qh5
+      dom.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
+      await settle(clock, 300);
+      assert.ok(resolveStaleVibeBPlan, 'Vibe B (aggressive) ENEMY PLAN search started in flight');
+
+      // Switch immediately back Vibe B -> A (cached in scheduler!)
+      dom.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
+      await tick();
+      await settle(clock, 200);
+      assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.children[0]?.textContent, 'Nf3');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …Nc6 (+0.4)', 'Vibe A ENEMY PLAN restored from cache');
+
+      // Now Vibe B's stale ENEMY PLAN promise resolves late -> MUST NOT wipe out Vibe A's cached ENEMY PLAN!
+      resolveStaleVibeBPlan({ best: 'g7g6', evalCp: -25, lines: [{ best: 'g7g6', evalCp: -25, pv: ['g7g6'], multipv: 1 }] });
+      await tick();
+      await settle(clock, 200);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'late Vibe B resolution did not wipe Vibe A ENEMY PLAN panel');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …Nc6 (+0.4)');
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-phase'), 'plan', 'late Vibe B resolution did not clear Vibe A SVG');
+      w.stop();
+    }
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});

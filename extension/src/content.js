@@ -704,9 +704,12 @@ export function start(doc = document, opts = {}) {
     if (!state.userTurn) {
       const key = positionKey(state.fen) || state.fen;
       if (visionResult && visionResult.key === key && visionResult.phase === 'vision') {
+        visionGen++;
         visionPosKey = key;
         visionSourceKey = key;
         visionPhase = 'vision';
+        visionInFlightKey = null;
+        visionInFlightPhase = null;
         const sig = `vision|${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
         if (!visionActive || sig !== lastVisionRenderSig) {
           renderVision(visionResult.res, visionResult.fen, state, 'vision', key);
@@ -715,6 +718,7 @@ export function start(doc = document, opts = {}) {
       }
       const cached = scheduler.lookup(state.fen, 3);
       if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+        visionGen++;
         visionPosKey = key;
         visionSourceKey = key;
         visionPhase = 'vision';
@@ -813,9 +817,12 @@ export function start(doc = document, opts = {}) {
 
     const planKey = positionKey(fenAfterBest) || fenAfterBest;
     if (visionResult && visionResult.key === planKey && visionResult.phase === 'plan') {
+      visionGen++;
       visionPosKey = planKey;
       visionSourceKey = curKey;
       visionPhase = 'plan';
+      visionInFlightKey = null;
+      visionInFlightPhase = null;
       const sig = `plan|${planKey}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
       if (!visionActive || sig !== lastVisionRenderSig) {
         renderVision(visionResult.res, visionResult.fen, state, 'plan', curKey);
@@ -825,6 +832,7 @@ export function start(doc = document, opts = {}) {
 
     const cached = scheduler.lookup(fenAfterBest, 3);
     if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+      visionGen++;
       visionPosKey = planKey;
       visionSourceKey = curKey;
       visionPhase = 'plan';
