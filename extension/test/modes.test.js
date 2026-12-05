@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid, selectDominate,
-  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, modeList,
+  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, WIDE_MULTIPV, modeList,
   loadMode, saveMode, createSuggestionController, hasDominationTargets } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
@@ -1001,5 +1001,91 @@ test('Real Stockfish WASM: Dominate mode promotes pawns / captures enemy pieces 
     e.dispose();
   }
 });
+
+test('WIDE_MULTIPV === 10 (with MAX_MULTIPV === 5); non-orthodox selectors inspect lines 6-10 without slicing at 5', () => {
+  assert.equal(MAX_MULTIPV, 5);
+  assert.equal(WIDE_MULTIPV, 10);
+
+  // 1. Gimmicky finds flank-pawn a2a3 at rank 8 when lines 1-5 are central/standard moves
+  const gimRes = res([
+    line('e2e4', 30, 1), line('d2d4', 28, 2), line('e2e3', 25, 3), line('d2d3', 24, 4), line('g1f3', 20, 5),
+    line('b1c3', 15, 6), line('d1e2', 14, 7), line('a2a3', 10, 8), line('c2c3', 5, 9), line('f2f4', -80, 10),
+  ], START);
+  assert.equal(applyMode('gimmicky', res(gimRes.lines.slice(0, 5)), START).fallback, true);
+  const gim10 = applyMode('gimmicky', gimRes, START);
+  assert.equal(gim10.fallback, false);
+  assert.equal(uci(gim10), 'a2a3');
+
+  // 2. Aggressive finds rank-8 Bc1-g5 pin/threat when lines 1-5 lack sound aggressive options
+  const italianFen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+  const aggRes = res([
+    line('c2c3', 28, 1), line('b1c3', 24, 2), line('b1d2', 20, 3), line('c1d2', 18, 4), line('d1e2', 15, 5),
+    line('h2h3', 14, 6), line('e1g1', 12, 7), line('c1g5', 10, 8), line('a2a3', 5, 9), line('b2b4', -90, 10),
+  ], italianFen);
+  assert.equal(applyMode('aggressive', res(aggRes.lines.slice(0, 5), italianFen), italianFen).fallback, true);
+  const agg10 = applyMode('aggressive', aggRes, italianFen);
+  assert.equal(agg10.fallback, false);
+  assert.equal(uci(agg10), 'c1g5');
+
+  // 3. Defensive finds rank-9 O-O castling safety when lines 1-5 are non-castling/non-defensive moves
+  const defRes = res([
+    line('c2c3', 30, 1), line('a2a4', 26, 2), line('h2h4', 22, 3), line('b1a3', 18, 4), line('d3d4', 16, 5),
+    line('d1d2', 15, 6), line('f1b5', 12, 7), line('c1e3', 11, 8), line('e1g1', 10, 9), line('f3g5', -70, 10),
+  ], italianFen);
+  assert.equal(applyMode('defensive', res(defRes.lines.slice(0, 5), italianFen), italianFen).fallback, true);
+  const def10 = applyMode('defensive', defRes, italianFen);
+  assert.equal(def10.fallback, false);
+  assert.equal(uci(def10), 'e1g1');
+
+  // 4. Solid finds rank-8 O-O solid castling when lines 1-5 are loose/flank moves
+  const solRes = res([
+    line('a2a4', 30, 1), line('h2h3', 26, 2), line('a2a3', 22, 3), line('h2h4', 18, 4), line('b2b3', 16, 5),
+    line('g2g3', 14, 6), line('c2c3', 10, 7), line('e1g1', 12, 8), line('f3h4', 5, 9), line('g2g4', -90, 10),
+  ], italianFen);
+  assert.equal(applyMode('solid', res(solRes.lines.slice(0, 5), italianFen), italianFen).fallback, true);
+  const sol10 = applyMode('solid', solRes, italianFen);
+  assert.equal(sol10.fallback, false);
+  assert.equal(uci(sol10), 'e1g1');
+
+  // 5. Dominate finds rank-8 queen promotion when lines 1-5 are non-promoting moves
+  const promoFen = '2b3k1/Ppp2ppp/3P4/8/8/8/4Q3/6K1 w - - 0 1';
+  const domRes = res([
+    line('g1f2', 900, 1), line('g1h2', 895, 2), line('g1f1', 890, 3), line('e2e3', 885, 4), line('e2d3', 880, 5),
+    line('e2c4', 875, 6), line('e2b5', 870, 7), line('a7a8q', 880, 8), line('g1h1', 865, 9), line('e2a6', 860, 10),
+  ], promoFen);
+  assert.equal(applyMode('dominate', res(domRes.lines.slice(0, 5), promoFen), promoFen).fallback, true);
+  const dom10 = applyMode('dominate', domRes, promoFen);
+  assert.equal(dom10.fallback, false);
+  assert.equal(uci(dom10), 'a7a8q');
+});
+
+test('real Stockfish WASM (#72): MultiPV=10 surfaces sound non-orthodox move in ranks 6-10 where MultiPV=5 falls back', async () => {
+  const e = await realEngine();
+  try {
+    const italian5 = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
+    const r5 = await e.analyze(italian5, { depth: 10, multipv: MAX_MULTIPV });
+    assert.equal(r5.lines.length, 5);
+    const s5 = applyMode('aggressive', r5, italian5);
+    assert.equal(s5.fallback, true, 'Italian move 5 MultiPV=5 has no sound Aggressive line in top 5');
+
+    const r10 = await e.analyze(italian5, { depth: 10, multipv: WIDE_MULTIPV });
+    assert.equal(r10.lines.length, 10, 'Stockfish returns all 10 MultiPV lines when requested');
+    const s10 = applyMode('aggressive', r10, italian5);
+    assert.equal(s10.fallback, false, 'MultiPV=10 discovers a sound Aggressive move beyond rank 5');
+    const top5Moves = new Set(r10.lines.slice(0, 5).map((l) => l.best.from + l.best.to + (l.best.promotion || '')));
+    assert.equal(top5Moves.has(uci(s10)), false, `selected ${uci(s10)} must come from ranks 6-10`);
+    assert.ok(s10.lossCp <= AGGRESSIVE.maxLossCp, `loss ${s10.lossCp}cp stays within soundness cap`);
+
+    // Also verify movetime: 1000 wide search on START explores 10 lines cleanly
+    const rStart10 = await e.analyze(START, { depth: 10, multipv: WIDE_MULTIPV });
+    assert.equal(rStart10.lines.length, 10);
+    const sGim10 = applyMode('gimmicky', rStart10, START);
+    assert.ok(sGim10 && sGim10.move);
+    if (!sGim10.fallback) assert.ok(sGim10.lossCp <= GIMMICKY.maxLossCp);
+  } finally {
+    e.dispose();
+  }
+});
+
 
 

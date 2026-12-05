@@ -6,7 +6,7 @@ import {
   maybeShowBanner, findBanner, updateBannerLang,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning,
 } from './fairplay.js';
-import { MODE_KEY, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV } from './modes.js';
+import { MODE_KEY, DEFAULT_MODE, modeList, loadMode, saveMode, normalizeMode, applyMode, createSuggestionController, MAX_MULTIPV, WIDE_MULTIPV } from './modes.js';
 import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, normalizeOpening, lookupOpeningMove, isOpeningPhase } from './openings.js';
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
@@ -27,7 +27,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey } from './san.js';
+import { parseFen, positionKey, legalMoves } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -179,6 +179,8 @@ export function start(doc = document, opts = {}) {
   let pointHintLoading = false;
   let pointHintGen = 0;
   let pointHintResult = null;
+  let modeReevalGen = 0;
+  let bookOverrideKey = null;
 
   const isSuggestionAllowed = () => !disabled && active && coachingModeReady && coachingMode === 'full';
   const isBlunderAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point');
@@ -265,9 +267,14 @@ export function start(doc = document, opts = {}) {
     panel.setBarVisible(visible, status);
   };
 
-  const setOpening = (id) => {
+  const setOpening = (id, { resetOverride = true } = {}) => {
     const o = normalizeOpening(id);
-    if (o === currentOpening) return o;
+    const hadOverride = resetOverride && bookOverrideKey !== null;
+    if (resetOverride) bookOverrideKey = null;
+    if (o === currentOpening) {
+      if (hadOverride && isSuggestionAllowed()) suggestions?.redraw();
+      return o;
+    }
     currentOpening = o;
     panel.setOpening(o);
     if (isSuggestionAllowed()) suggestions?.redraw();
@@ -364,6 +371,17 @@ export function start(doc = document, opts = {}) {
     return l;
   }
 
+  function beginModeSwitch(id) {
+    const prevMode = suggestions.getMode();
+    const targetMode = normalizeMode(id);
+    modeReevalGen++;
+    if (!board || !active || !coachingModeReady) return { prevMode, targetMode, wasBook: false };
+    const curKey = curPosKey(lastState) || displayedSuggestion?.key || null;
+    const wasBook = Boolean(curKey && displayedSuggestion?.isBook && displayedSuggestion.key === curKey);
+    if (wasBook) bookOverrideKey = curKey;
+    return { prevMode, targetMode, wasBook };
+  }
+
   const recorder = createGameRecorder();
   const panel = createPanel({
     doc,
@@ -382,7 +400,7 @@ export function start(doc = document, opts = {}) {
     modes: modeList(currentLang),
     getModes: (l) => modeList(l),
     getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; modeTouched = true; suggestions.setMode(id); saveMode(id, storage); if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) renderPointHint(pointHintResult.res, pointHintResult.fen, lastState); },
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; const switchCtx = beginModeSwitch(id); suggestions.setMode(id); saveMode(id, storage); reevalForModeSwitch(id, switchCtx); },
     openings: openingList(currentLang),
     getOpenings: (l) => openingList(l),
     getOpening: () => currentOpening,
@@ -452,7 +470,7 @@ export function start(doc = document, opts = {}) {
   let blunderTouched = false;
   const isPointCoaching = () => !disabled && active && coachingModeReady && coachingMode === 'point';
   const canRunEngine = () => !disabled && coachingModeReady && (
-    (active && (coachingMode === 'full' || (coachingMode === 'point' && ((blunderReady && blunderOn) || pointHintLoading))))
+    (active && (coachingMode === 'full' || (coachingMode === 'point' && ((blunderReady && blunderOn) || pointHintLoading || isPointHintRevealed()))))
     || (postGameActive && coachingMode === 'post_game')
   );
   engineGuard = canRunEngine;
@@ -628,10 +646,11 @@ export function start(doc = document, opts = {}) {
       if (!board || !isSuggestionAllowed() || !hintLevelReady) return;
       // Opponent just hard-blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
       // Soft opponent blunders show the teal ?! board mark + teal banner without forcing the giant pulsing gold arrow override.
-      const take = blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen)
+      const curKey = positionKey(fen) || fen;
+      const take = blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && (positionKey(blunder.fen) || blunder.fen) === curKey
         ? applyMode('orthodox', res, fen, { lang: currentLang }) : null;
       const cachedAnalysis = suggestions.getCached()?.res || res;
-      const book = !take ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
+      const book = (!take && bookOverrideKey !== curKey) ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
       const isBook = !!(book && !book.outOfBook);
       if (take) sel = take;
       const move = isBook ? book.move : sel.move;
@@ -642,7 +661,9 @@ export function start(doc = document, opts = {}) {
 
       displayedSuggestion = {
         fen,
+        key: curKey,
         move,
+        isBook,
         pv: isBook ? null : (suppressMate ? [] : matePv),
         mate: suppressMate ? null : mateVal,
         suppressMate,
@@ -747,6 +768,8 @@ export function start(doc = document, opts = {}) {
       syncPlannedThreats();
     },
     onClear: () => {
+      modeReevalGen++;
+      bookOverrideKey = null;
       displayedSuggestion = null;
       clearPieceHintUi();
       clearMateUi();
@@ -799,7 +822,7 @@ export function start(doc = document, opts = {}) {
       }
     }).catch(() => {});
   } catch { /* storage unavailable */ } // persisted mode (default Orthodox)
-  try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
+  try { loadOpening(storage).then((o) => { if (o && !disabled && !openingTouched) setOpening(o, { resetOverride: false }); }).catch(() => {}); } catch { /* storage unavailable */ } // persisted opening (default Any)
   try { loadLang(storage).then((l) => { if (l && !disabled && !langTouched) setLang(l, { redraw: true }); }).catch(() => {}); } catch { /* storage unavailable */ }
   Promise.resolve(safe(() => loadHintLevel(storage))).then((lvl) => {
     const wasReady = hintLevelReady;
@@ -828,6 +851,7 @@ export function start(doc = document, opts = {}) {
     if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
     if (ch?.[MODE_KEY]) safe(() => {
       modeTouched = true;
+      modeReevalGen++;
       suggestions.setMode(normalizeMode(ch[MODE_KEY].newValue));
       if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
         renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
@@ -1019,6 +1043,8 @@ export function start(doc = document, opts = {}) {
   });
 
   function clearPreMoveAssist() {
+    modeReevalGen++;
+    bookOverrideKey = null;
     displayedSuggestion = null;
     clearThreatUi();
     clearPieceHintUi();
@@ -1043,6 +1069,8 @@ export function start(doc = document, opts = {}) {
 
   function clearPointHint({ clearDisplay = true, state = lastState, isActive = active } = {}) {
     pointHintGen++;
+    modeReevalGen++;
+    bookOverrideKey = null;
     const hadState = pointHintKey !== null || pointHintLoading || pointHintResult !== null;
     pointHintKey = null;
     pointHintLoading = false;
@@ -1070,7 +1098,9 @@ export function start(doc = document, opts = {}) {
 
     displayedSuggestion = {
       fen,
+      key: positionKey(fen) || fen,
       move,
+      isBook: false,
       pv: suppressMate ? [] : matePv,
       mate: suppressMate ? null : mateVal,
       suppressMate,
@@ -1105,6 +1135,108 @@ export function start(doc = document, opts = {}) {
     syncMateSequence(state);
     syncPlannedThreats(state);
     refreshBlunderBanner();
+  }
+
+  function reevalForModeSwitch(id, switchCtx = {}) {
+    if (disabled || !active || !board || !coachingModeReady) return;
+    const preActive = !!safe(() => evaluateGameState(doc, loc, { board, win, now }).active);
+    const curState = safe(() => readState(board, doc)) || lastState;
+    if (!preActive || !curState || !curState.userTurn || !curState.fen) return;
+
+    const inFull = isSuggestionAllowed() && suggestions.hasResult;
+    const inPoint = isPointHintRevealed(curState) && pointHintResult && pointHintResult.res?.best;
+    if (!inFull && !inPoint) return;
+
+    const fullCached = inFull ? suggestions.getCached() : null;
+    const cachedFen = inFull ? fullCached?.fen : pointHintResult?.fen;
+    let cachedRes = inFull ? fullCached?.res : pointHintResult?.res;
+    if (!cachedFen || !cachedRes?.best) return;
+
+    const curKey = curPosKey(curState) || positionKey(cachedFen) || cachedFen;
+    if ((positionKey(cachedFen) || cachedFen) !== curKey) return;
+    if (inPoint && pointHintResult.key !== curKey) return;
+
+    const targetMode = normalizeMode(id);
+    if (inFull && switchCtx.wasBook && switchCtx.prevMode === targetMode) {
+      suggestions.redraw();
+    }
+
+    const wideHit = scheduler.lookup(cachedFen, WIDE_MULTIPV);
+    if (wideHit?.res?.best && wideHit.res !== cachedRes) {
+      cachedRes = wideHit.res;
+      if (inFull) {
+        suggestions.setResult(wideHit.res, cachedFen);
+      } else {
+        pointHintResult = { key: curKey, fen: cachedFen, res: wideHit.res };
+        lastState = curState;
+        renderPointHint(wideHit.res, cachedFen, curState);
+      }
+    } else if (inPoint) {
+      lastState = curState;
+      renderPointHint(cachedRes, cachedFen, curState);
+    }
+
+    if (targetMode === DEFAULT_MODE) return;
+
+    const hardOppBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
+      && (positionKey(blunder.fen) || blunder.fen) === curKey);
+    if (hardOppBlunder) return;
+
+    if (wideHit) return;
+
+    const cachedLinesLen = Array.isArray(cachedRes.lines) && cachedRes.lines.length ? cachedRes.lines.length : 1;
+    let totalLegal = 0;
+    try { totalLegal = legalMoves(cachedFen).length; } catch { totalLegal = cachedLinesLen; }
+    if (totalLegal <= cachedLinesLen) return;
+
+    const myGen = ++modeReevalGen;
+    const expectedCoaching = coachingMode;
+    scheduler.get(cachedFen, { movetime: 1000, multipv: WIDE_MULTIPV, priority: 'high' })
+      .then((wideRes) => {
+        const freshState = board ? safe(() => readState(board, doc)) : null;
+        const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+        if (
+          myGen !== modeReevalGen
+          || disabled
+          || !active
+          || !freshActive
+          || !coachingModeReady
+          || coachingMode !== expectedCoaching
+          || !board
+          || !freshState?.userTurn
+          || curPosKey(freshState) !== curKey
+          || suggestions.getMode() !== targetMode
+        ) {
+          return;
+        }
+        if (expectedCoaching === 'full') {
+          if (!suggestions.hasResult) return;
+          const latestCached = suggestions.getCached();
+          if (!latestCached || (positionKey(latestCached.fen) || latestCached.fen) !== curKey) return;
+        } else if (expectedCoaching === 'point') {
+          if (!isPointHintRevealed(freshState) || pointHintResult?.key !== curKey) return;
+        } else {
+          return;
+        }
+        if (!wideRes || !wideRes.best) return;
+        const asyncHardBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
+          && (positionKey(blunder.fen) || blunder.fen) === curKey);
+        if (asyncHardBlunder) return;
+
+        lastState = freshState;
+        if (expectedCoaching === 'full') {
+          suggestions.setResult(wideRes, cachedFen);
+        } else {
+          pointHintResult = { key: curKey, fen: cachedFen, res: wideRes };
+          renderPointHint(wideRes, cachedFen, freshState);
+          try { syncPointHintButton(freshState, freshActive); } catch { /* ignore */ }
+        }
+        try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
+      })
+      .catch((e) => {
+        if (myGen !== modeReevalGen) return;
+        if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e);
+      });
   }
 
   async function requestPointHint() {
@@ -1171,6 +1303,8 @@ export function start(doc = document, opts = {}) {
 
   function clearAllAssist({ stopEngine = true, clearRecap = false, resetRecorded = false } = {}) {
     pointHintGen++;
+    modeReevalGen++;
+    bookOverrideKey = null;
     pointHintKey = null;
     pointHintLoading = false;
     pointHintResult = null;
@@ -1209,6 +1343,10 @@ export function start(doc = document, opts = {}) {
     const prev = coachingMode;
     const changed = mode !== prev;
     coachingMode = mode;
+    if (changed) {
+      modeReevalGen++;
+      bookOverrideKey = null;
+    }
     try { panel.setCoachingMode(mode); } catch { /* ignore */ }
     if (disabled) return;
     if (mode === 'disabled') {
@@ -1423,6 +1561,8 @@ export function start(doc = document, opts = {}) {
     lastState = null;
     displayedSuggestion = null;
     pointHintGen++;
+    modeReevalGen++;
+    bookOverrideKey = null;
     pointHintKey = null;
     pointHintLoading = false;
     pointHintResult = null;
@@ -1517,6 +1657,8 @@ export function start(doc = document, opts = {}) {
       board = b;
       controlsFoldManual = false;
       pointHintGen++;
+      modeReevalGen++;
+      bookOverrideKey = null;
       pointHintKey = null;
       pointHintLoading = false;
       pointHintResult = null;
