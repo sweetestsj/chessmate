@@ -12,6 +12,9 @@ import {
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
 } from './fairplay.js';
 import {
+  EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, saveEvalBar,
+} from './evalbar.js';
+import {
   LANG_KEY, DEFAULT_LANG, normalizeLang, t,
 } from './i18n.js';
 
@@ -21,6 +24,7 @@ export {
   FEEDBACK_MODE_KEY, DEFAULT_FEEDBACK_MODE, normalizeFeedbackMode,
   COACHING_MODE_KEY, DEFAULT_COACHING_MODE, COACHING_MODES, normalizeCoachingMode, coachingModeList, loadCoachingMode, saveCoachingMode,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
+  EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, saveEvalBar,
   LANG_KEY, DEFAULT_LANG, normalizeLang,
 };
 

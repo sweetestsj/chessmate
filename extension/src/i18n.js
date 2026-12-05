@@ -106,6 +106,7 @@ const DICT = Object.freeze({
     'panel.langAria': 'Toggle language (EN / 한국어)',
     'panel.langTitle': 'Switch language: English / 한국어',
     'panel.liveWarning': 'Live game vs a person: engine help violates chess.com fair-play policy',
+    'evalbar.aria': 'Position evaluation bar',
 
     // Source line
     'source.book': 'Source: Opening Book',
@@ -276,6 +277,7 @@ const DICT = Object.freeze({
     'options.blunderAlerts': "Blunder alerts: flag your blunders (red ?? / amber ?) and your opponent's blunders (green ! / teal ?!) on the board and in the panel. Uses a little extra engine time. Applies immediately.",
     'options.threatAlerts': 'Opponent threat alerts: highlight mate-in-1 threats, forks, and hanging or attacked pieces with dashed red arrows and a panel callout. Instant (zero engine time). Applies immediately.',
     'options.threatPlanner': 'Threat planner (show planted future threats): visualize follow-up mate threats, forks, and attacked pieces of the suggested move with dashed violet arrows and a panel note. Instant (zero engine time). Applies immediately.',
+    'options.evalBar': "Show eval bar: display a thin vertical evaluation bar beside the board using Stockfish's cached evaluation (zero extra engine time). Applies immediately.",
     'options.feedbackMode': '"I\'ll play myself" (Feedback Mode): zero live suggestions, arrows, threats, blunder marks, or live warnings during play; analyzes the completed game after game over with perceived rating & takeaway. Applies immediately.',
     'options.coachingModeLabel': 'Coaching mode',
     'options.coachingModeDesc': 'Full overlay (live guidance per move), Point coaching (play independently with per-move feedback), Post-game feedback (zero live help, post-game analysis & rating), or Disabled (completely off). Applies immediately.',
@@ -292,6 +294,8 @@ const DICT = Object.freeze({
     'options.threatOff': 'Opponent threat alerts off.',
     'options.plannerOn': 'Threat planner on.',
     'options.plannerOff': 'Threat planner off.',
+    'options.evalBarOn': 'Eval bar on.',
+    'options.evalBarOff': 'Eval bar off.',
     'options.feedbackOn': 'Self-play feedback mode on.',
     'options.feedbackOff': 'Self-play feedback mode off.',
     'options.coachingChanged': 'Coaching mode: {name}.',
@@ -330,6 +334,7 @@ const DICT = Object.freeze({
     'panel.langAria': '언어 전환 (EN / 한국어)',
     'panel.langTitle': '언어 전환: English / 한국어',
     'panel.liveWarning': '사람과의 실시간 대국: 엔진 도움은 chess.com 페어플레이 규정에 위배됩니다',
+    'evalbar.aria': '형세 평가 막대',
 
     // Source line
     'source.book': '출처: 오프닝 북',
@@ -500,6 +505,7 @@ const DICT = Object.freeze({
     'options.blunderAlerts': '블런더 알림: 내 블런더(빨간 ?? / 주황 ?)와 상대 블런더(초록 ! / 청록 ?!)를 보드와 패널에 표시합니다. 약간의 엔진 시간이 추가되며 즉시 적용됩니다.',
     'options.threatAlerts': '상대 위협 알림: 1수 메이트 위협, 포크, 방어 없는 기물 공격을 빨간 점선 화살표와 패널로 즉시 표시합니다(엔진 부하 0). 즉시 적용됩니다.',
     'options.threatPlanner': '노림수 플래너 (미래 위협 표시): 추천 수가 만드는 후속 메이트, 포크, 기물 공격을 보라색 점선 화살표와 패널로 표시합니다(엔진 부하 0). 즉시 적용됩니다.',
+    'options.evalBar': '평가 막대 표시: 이미 캐시된 Stockfish 평가값으로 보드 옆에 얇은 세로 평가 막대를 표시합니다(추가 엔진 부하 0). 즉시 적용됩니다.',
     'options.feedbackMode': '"혼자 두기" (피드백 모드): 대국 중 추천, 화살표, 위협, 블런더 표시 및 경고를 모두 끄고, 경기 종료 후 전체 분석과 예상 레이팅·피드백을 제공합니다. 즉시 적용됩니다.',
     'options.coachingModeLabel': '코칭 모드',
     'options.coachingModeDesc': '전체 오버레이(매 수 실시간 안내), 포인트 코칭(혼자 두며 매 수 피드백), 경기 후 피드백(실시간 도움 없이 경기 후 분석), 또는 끄기(완전 중지) 중 선택합니다. 즉시 적용됩니다.',
@@ -516,6 +522,8 @@ const DICT = Object.freeze({
     'options.threatOff': '상대 위협 알림 꺼짐.',
     'options.plannerOn': '노림수 플래너 켜짐.',
     'options.plannerOff': '노림수 플래너 꺼짐.',
+    'options.evalBarOn': '평가 막대 켜짐.',
+    'options.evalBarOff': '평가 막대 꺼짐.',
     'options.feedbackOn': '혼자 두기 피드백 모드 켜짐.',
     'options.feedbackOff': '혼자 두기 피드백 모드 꺼짐.',
     'options.coachingChanged': '코칭 모드: {name}.',

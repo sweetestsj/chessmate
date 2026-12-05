@@ -5,7 +5,7 @@
 //  - createBackoff: capped exponential retry delays
 //  - isLiveGameVsPerson: URL classification for the fair-play warning
 
-export const OWN_ATTRS = ['data-chessmate-overlay', 'data-chessmate-panel', 'data-chessmate-fairplay', 'data-chessmate-notice'];
+export const OWN_ATTRS = ['data-chessmate-overlay', 'data-chessmate-panel', 'data-chessmate-evalbar', 'data-chessmate-fairplay', 'data-chessmate-notice'];
 const WALK_LIMIT = 40; // never walk more ancestors than this (deep/hostile DOM)
 
 const attrOf = (n, a) => { try { return n.getAttribute ? n.getAttribute(a) : n.attrs?.[a]; } catch { return null; } };
