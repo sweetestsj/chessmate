@@ -8,8 +8,8 @@ import { normalizeLang, pieceName, josa } from './i18n.js';
 export const MAX_CHARS = 180;
 export const MAX_WORDS = 25; // hard cap: the 'why' is <= 25 words
 
-const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
-const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+export const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+export const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const FILES = 'abcdefgh';
 const DIRS = {
   n: [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]],
@@ -547,7 +547,7 @@ export function sanitize(text) {
 }
 
 // ---- Board geometry & tactical analysis helpers ----
-function attacks(board, f, r, p) {
+export function attacks(board, f, r, p) {
   const t = p.toLowerCase(), out = [];
   if (t === 'p') {
     const dr = colorOf(p) === 'w' ? 1 : -1;
@@ -566,13 +566,13 @@ function attacks(board, f, r, p) {
   return out;
 }
 
-function findKing(board, color) {
+export function findKing(board, color) {
   const want = color === 'w' ? 'K' : 'k';
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) if (board[r][f] === want) return [f, r];
   return null;
 }
 
-function squareAttackers(board, tx, ty, byColor) {
+export function squareAttackers(board, tx, ty, byColor) {
   const out = [];
   for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
     const p = board[r][f];
@@ -582,13 +582,13 @@ function squareAttackers(board, tx, ty, byColor) {
   return out;
 }
 
-function inCheck(board, color) {
+export function inCheck(board, color) {
   const k = findKing(board, color);
   if (!k) return false;
   return squareAttackers(board, k[0], k[1], color === 'w' ? 'b' : 'w').length > 0;
 }
 
-function canLegallyDefend(board, tx, ty, defenderColor, attackerSq = null) {
+export function canLegallyDefend(board, tx, ty, defenderColor, attackerSq = null) {
   for (const d of squareAttackers(board, tx, ty, defenderColor)) {
     const b = board.map((row) => row.slice());
     if (attackerSq) b[attackerSq[1]][attackerSq[0]] = null;
@@ -599,7 +599,7 @@ function canLegallyDefend(board, tx, ty, defenderColor, attackerSq = null) {
   return false;
 }
 
-function makeAfterBoard(board, f) {
+export function makeAfterBoard(board, f) {
   const b = board.map((row) => row.slice());
   const promoName = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] : null;
   const piece = b[f.fromRank][f.fromFile];
@@ -614,7 +614,7 @@ function makeAfterBoard(board, f) {
   return b;
 }
 
-function pvMaterialGain(fen, pv, moverColor) {
+export function pvMaterialGain(fen, pv, moverColor) {
   if (!fen || !Array.isArray(pv) || pv.length < 2) return 0;
   let cur = fen, net = 0;
   for (const u of pv.slice(0, 6)) {
@@ -631,7 +631,7 @@ function pvMaterialGain(fen, pv, moverColor) {
   return net;
 }
 
-function detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy) {
+export function detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy) {
   if (f.castle || !f.check || inCheck(beforeBoard, enemy)) return null;
   const k = findKing(afterBoard, enemy);
   if (!k) return null;
@@ -642,7 +642,7 @@ function detectDiscoveredCheck(beforeBoard, afterBoard, f, color, enemy) {
   return { doubleCheck };
 }
 
-function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal = VALUES[f.type]) {
+export function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverVal = VALUES[f.type]) {
   const effectiveType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || f.type : f.type;
   if (f.castle || (effectiveType !== 'b' && effectiveType !== 'r' && effectiveType !== 'q')) return null;
   const attackerSq = [f.toFile, f.toRank];
@@ -678,6 +678,86 @@ function detectPinOrSkewer(afterBoard, f, color, enemy, toSq, recaptures, moverV
     }
   }
   return bestSkewer || bestPin;
+}
+
+export function detectFork(afterBoard, f, color, enemy, recaptures = [], afterMoves = null) {
+  if (!afterBoard || !f || f.castle) return null;
+  const promoType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || null : null;
+  const effectiveType = promoType || f.type;
+  const moverVal = VALUES[effectiveType] ?? 0;
+  const pieceAt = (b, sq) => b[+sq[1] - 1]?.[FILES.indexOf(sq[0])] || null;
+  const kingCanTakeMover = recaptures.some((u) => pieceAt(afterBoard, u.slice(0, 2))?.toLowerCase() === 'k') ||
+    (!afterMoves && squareAttackers(afterBoard, f.toFile, f.toRank, enemy).some((a) => a.type === 'k') && !squareAttackers(afterBoard, f.toFile, f.toRank, color).length);
+  const attackerSq = [f.toFile, f.toRank];
+  const targets = [];
+  const seenSq = new Set();
+  const atkPiece = afterBoard[f.toRank]?.[f.toFile];
+  if (!atkPiece) return null;
+  for (const [tx, ty] of attacks(afterBoard, f.toFile, f.toRank, atkPiece)) {
+    const key = tx + ty * 8;
+    if (seenSq.has(key)) continue;
+    seenSq.add(key);
+    const p = afterBoard[ty][tx];
+    if (!p || colorOf(p) !== enemy) continue;
+    const tt = p.toLowerCase();
+    if (tt === 'k') {
+      if (!kingCanTakeMover) targets.push({ tt, sq: sqName(tx, ty), rank: 100 });
+    } else if (effectiveType !== 'k' && VALUES[tt] > moverVal) {
+      targets.push({ tt, sq: sqName(tx, ty), rank: VALUES[tt] });
+    } else if (VALUES[tt] >= 3 && !canLegallyDefend(afterBoard, tx, ty, enemy, attackerSq)) {
+      targets.push({ tt, sq: sqName(tx, ty), rank: VALUES[tt] });
+    }
+  }
+  if (targets.length < 2) return null;
+  targets.sort((a, b) => b.rank - a.rank);
+  return { targets, attacker: effectiveType };
+}
+
+export function seeMoveGain(board, f) {
+  if (!board || !f || !f.captured || f.castle) return 0;
+  const tx = f.toFile, ty = f.toRank;
+  const b = board.map((row) => row.slice());
+  const color = f.color;
+  const enemy = color === 'w' ? 'b' : 'w';
+  const piece = b[f.fromRank]?.[f.fromFile];
+  if (!piece) return 0;
+  const promoType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || null : null;
+  const firstVal = f.capturedValue || 0;
+  let occupantVal = (promoType || f.type) === 'k' ? 100 : (VALUES[promoType || f.type] || 1);
+  const promoBonus = promoType ? (VALUES[promoType] - 1) : 0;
+
+  if (f.enPassant) b[f.fromRank][tx] = null;
+  b[ty][tx] = promoType ? (color === 'w' ? promoType.toUpperCase() : promoType) : piece;
+  b[f.fromRank][f.fromFile] = null;
+
+  const valOf = (t) => (t === 'k' ? 100 : (VALUES[t] || 0));
+  const gains = [firstVal + promoBonus];
+  let side = enemy;
+  for (let ply = 0; ply < 16; ply++) {
+    const attackers = squareAttackers(b, tx, ty, side).sort((a, c) => valOf(a.type) - valOf(c.type));
+    let picked = null;
+    for (const a of attackers) {
+      const next = b.map((row) => row.slice());
+      const ap = next[a.r][a.f];
+      const promo = a.type === 'p' && (ty === 7 || ty === 0) ? (side === 'w' ? 'Q' : 'q') : null;
+      next[ty][tx] = promo || ap;
+      next[a.r][a.f] = null;
+      if (!inCheck(next, side)) {
+        picked = { a, next, nextType: promo ? 'q' : a.type };
+        break;
+      }
+    }
+    if (!picked) break;
+    const capGain = occupantVal + (picked.a.type === 'p' && picked.nextType === 'q' ? 8 : 0);
+    gains.push(capGain - gains[gains.length - 1]);
+    occupantVal = picked.nextType === 'k' ? 100 : VALUES[picked.nextType];
+    for (let r = 0; r < 8; r++) b[r] = picked.next[r];
+    side = side === 'w' ? 'b' : 'w';
+  }
+  for (let d = gains.length - 1; d > 0; d--) {
+    gains[d - 1] = -Math.max(-gains[d - 1], gains[d]);
+  }
+  return gains[0];
 }
 
 function isPassedPawnPush(afterBoard, f, enemy) {
@@ -841,28 +921,9 @@ export function explainMove(input, opts = {}) {
 
     // f. Fork (>=2 qualifying enemy targets; avoid false-positive hangs)
     if (!t && !f.castle && moverNoEqualLoss) {
-      const kingCanTakeMover = recaptures.some((u) => pieceAt(afterBoard, u.slice(0, 2))?.toLowerCase() === 'k') ||
-        (!afterMoves && squareAttackers(afterBoard, f.toFile, f.toRank, enemy).some((a) => a.type === 'k') && !squareAttackers(afterBoard, f.toFile, f.toRank, color).length);
-      const targets = [];
-      const seenSq = new Set();
-      for (const [tx, ty] of attacks(afterBoard, f.toFile, f.toRank, afterBoard[f.toRank][f.toFile])) {
-        const key = tx + ty * 8;
-        if (seenSq.has(key)) continue;
-        seenSq.add(key);
-        const p = afterBoard[ty][tx];
-        if (!p || colorOf(p) !== enemy) continue;
-        const tt = p.toLowerCase();
-        if (tt === 'k') {
-          if (!kingCanTakeMover) targets.push({ tt, rank: 100 });
-        } else if (effectiveType !== 'k' && VALUES[tt] > moverVal) {
-          targets.push({ tt, rank: VALUES[tt] });
-        } else if (VALUES[tt] >= 3 && !canLegallyDefend(afterBoard, tx, ty, enemy, attackerSq)) {
-          targets.push({ tt, rank: VALUES[tt] });
-        }
-      }
-      if (targets.length >= 2) {
-        targets.sort((a, b) => b.rank - a.rank);
-        const p1 = NAMES[targets[0].tt], p2 = NAMES[targets[1].tt];
+      const fork = detectFork(afterBoard, f, color, enemy, recaptures, afterMoves);
+      if (fork) {
+        const p1 = NAMES[fork.targets[0].tt], p2 = NAMES[fork.targets[1].tt];
         if (ko) {
           const kp1 = kp(p1), kp2 = kp(p2);
           t = kp1 === kp2

@@ -695,8 +695,8 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     await settle(clock, 900);
 
     assert.equal(bannerEl(dom)?.style.display, 'block');
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
-    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/, 'piece mode must not leak : Bxg5 in banner');
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/, 'piece mode must not leak : Bxg5 or target square in banner');
     assert.equal(moveEl(dom)?.textContent, 'Move your bishop');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-piece-hint]')?.getAttribute('data-chessmate-piece-square'), 'c1');
     assert.equal(Boolean(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]')), false);
@@ -706,22 +706,22 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     hintPill(dom, 'principle').click();
     await tick();
     assert.equal(goCalls, baseGoCalls);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
-    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/, 'principle mode must not leak : Bxg5 in banner');
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/, 'principle mode must not leak : Bxg5 or target square in banner');
     assert.equal(moveEl(dom)?.textContent, 'Hint · Idea');
 
     // Live click Idea -> Arrow ('full'): banner immediately reveals ": Bxg5" (0 extra engine calls)
     hintPill(dom, 'full').click();
     await tick();
     assert.equal(goCalls, baseGoCalls);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Take the gain: Bxg5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Take the gain: Bxg5 — left their queen undefended/);
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'));
 
     // Live click Arrow -> Piece: banner immediately strips ": Bxg5"
     hintPill(dom, 'piece').click();
     await tick();
-    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
 
     // Cross-tab storage.onChanged Arrow -> Idea sync strips ": Bxg5"
     for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'full' } }, 'local');
@@ -729,8 +729,8 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     assert.match(bannerEl(dom)?.textContent || '', /Take the gain: Bxg5/);
     for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'principle' } }, 'local');
     await tick();
-    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5/);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
     w.stop();
 
     // Part B: Deferred loadHintLevel resolving AFTER opponent blunder arrives never flashes ": Bxg5" while pending
@@ -765,8 +765,8 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     await settle(clockDef, 900);
 
     // While hintLevelReady is false: banner does NOT leak : Bxg5 even though hintLevel defaults to 'full'
-    assert.doesNotMatch(bannerEl(domDef)?.textContent || '', /Bxg5/, 'deferred pending: zero : Bxg5 banner flash');
-    assert.match(bannerEl(domDef)?.textContent || '', /Opponent blundered! Find the winning move\./);
+    assert.doesNotMatch(bannerEl(domDef)?.textContent || '', /Bxg5|g5/, 'deferred pending: zero : Bxg5 banner flash');
+    assert.match(bannerEl(domDef)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
 
     // Once deferred storage resolves to 'full', banner immediately updates to include ": Bxg5"
     resolveHintGet({ [HINT_LEVEL_KEY]: 'full' });

@@ -565,12 +565,12 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     await settle(clockB, 400);
     domB.movePiece('d8', 'g5'); pageB.addMove('Qg5');
     await settle(clockB, 400);
-    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 Opponent blundered! Find the winning move.');
-    assert.doesNotMatch(bannerElOf(domB.doc)?.textContent || '', /Bxg5/);
+    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.doesNotMatch(bannerElOf(domB.doc)?.textContent || '', /Bxg5|g5/);
 
     btnOf(domB.doc).click();
     await settle(clockB, 300);
-    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 Opponent blundered! Take the gain: Bxg5');
+    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
     assert.ok(findOverlay(pageB.board)?.querySelector('[data-chessmate-arrow]'));
     assert.equal(moveElOf(domB.doc)?.textContent.includes('Bxg5'), true);
     // Live KO translation on revealed opp blunder keeps ': Bxg5' with 0 extra Stockfish calls
@@ -578,7 +578,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     findPanel(domB.doc).querySelector('[data-chessmate-lang-toggle]').click();
     await settle(clockB, 100);
     assert.equal(goCalls, callsB);
-    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 상대 블런더! 이득을 취하세요: Bxg5');
+    assert.equal(bannerElOf(domB.doc)?.textContent, '🎯 상대 블런더! 이득을 취하세요: Bxg5 — 퀸을 무방비로 노출');
     wB.stop();
 
     // E2: Opp soft slip -> banner withholds ': Nxe5' before click, reveals ': Nxe5' on click!
@@ -599,11 +599,11 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     domS.movePiece('f7', 'f6'); pageS.addMove('f6');
     await settle(clockS, 400);
     assert.equal(bannerElOf(domS.doc)?.getAttribute('data-chessmate-banner'), 'opp_soft');
-    assert.equal(bannerElOf(domS.doc)?.textContent, '⚡ Opponent slipped! Look for the best reply.');
+    assert.equal(bannerElOf(domS.doc)?.textContent, '⚡ Opponent slipped! Look for the best reply — drops ~1.5 pawns');
 
     btnOf(domS.doc).click();
     await settle(clockS, 300);
-    assert.equal(bannerElOf(domS.doc)?.textContent, '⚡ Opponent slipped! Press the edge: Nxe5');
+    assert.equal(bannerElOf(domS.doc)?.textContent, '⚡ Opponent slipped! Press the edge: Nxe5 — drops ~1.5 pawns');
     wS.stop();
 
     // E3: Mate-in-2 position -> before click 0 mate-seq, after click renders MATE IN 2 + SAN line + SVG mate-seq!
@@ -1101,7 +1101,7 @@ test('real Stockfish WASM in content.js point mode: Hint next move renders full 
     const btn = panel.querySelector('[data-chessmate-point-hint]');
     assert.equal(btn.style.display, 'block');
     assert.equal(btn.textContent, 'Hint next move');
-    assert.equal(panel.querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered! Find the winning move.');
+    assert.equal(panel.querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), null, 'no arrow before click');
 
     // Click 'Hint next move' -> real Stockfish solves Bxg5, draws arrow + WHY + reveals ': Bxg5', hides button
@@ -1113,7 +1113,7 @@ test('real Stockfish WASM in content.js point mode: Hint next move renders full 
     assert.equal(btn.style.display, 'none');
     assert.ok(panel.querySelector('[data-chessmate-move]').textContent.includes('Bxg5'));
     assert.equal(panel.querySelector('[data-chessmate-body]').style.display, 'block');
-    assert.equal(panel.querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered! Take the gain: Bxg5');
+    assert.equal(panel.querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
 
     // Play 3. Bxg5 -> arrow & WHY clear cleanly, ok banner appears, button stays hidden on opp turn
     dom.pieces.g5?.remove?.();

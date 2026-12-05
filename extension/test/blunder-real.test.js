@@ -57,7 +57,7 @@ test('real Stockfish: opponent hangs the queen -> opponent blunder, Bxg5 is the 
   const { seen } = await run(AFTER_D4_E5_DXE5, [], ['d8g5'], 'w'); // user is white; black's Qg5 is the opponent's move
   const v = seen.at(-1);
   console.log('hanging queen (opponent):', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, text: v.text }));
-  assert.equal(v?.kind, 'opp'); assert.equal(v.best.san, 'Bxg5'); assert.equal(v.text, 'Opponent blundered! Take the gain: Bxg5');
+  assert.equal(v?.kind, 'opp'); assert.equal(v.best.san, 'Bxg5'); assert.equal(v.text, 'Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
 });
 
 test('real Stockfish: missed mate that throws the queen away -> blunder "a forced mate"', async () => {
@@ -65,7 +65,7 @@ test('real Stockfish: missed mate that throws the queen away -> blunder "a force
   const { seen } = await run(fen, [], ['g2g3'], 'w');
   const v = seen.at(-1);
   console.log('missed mate:', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, text: v.text }));
-  assert.equal(v?.kind, 'user'); assert.equal(v.best.san, 'Qxd8#'); assert.match(v.text, /^Blunder: you lost a forced mate, better was Qxd8#$/);
+  assert.equal(v?.kind, 'user'); assert.equal(v.best.san, 'Qxd8#'); assert.match(v.text, /^Blunder: missed forced mate, better was Qxd8#$/);
 });
 
 test('real Stockfish: sound moves are not flagged (opening moves, slower-but-still-winning mate)', async () => {
@@ -207,8 +207,9 @@ test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder
   assert.equal(v?.move?.san, 'Bd6');
   assert.ok(v?.best?.san);
   assert.match(v.text, /^Opponent slipped! Press the edge: /);
-  assert.equal(bannerText(v, { revealMove: false, lang: 'en' }), 'Opponent slipped! Look for the best reply.');
+  assert.match(bannerText(v, { revealMove: false, lang: 'en' }), /^Opponent slipped! Look for the best reply — /);
+  assert.doesNotMatch(bannerText(v, { revealMove: false, lang: 'en' }), new RegExp(v.best.san.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(bannerText(v, { revealMove: true, lang: 'ko' }), /^상대 실수! 이점을 잡으세요: /);
-  assert.equal(bannerText(v, { revealMove: false, lang: 'ko' }), '상대 실수! 최선수를 찾아보세요.');
+  assert.match(bannerText(v, { revealMove: false, lang: 'ko' }), /^상대 실수! 최선수를 찾아보세요 — /);
 });
 
