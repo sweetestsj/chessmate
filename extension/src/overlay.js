@@ -75,6 +75,7 @@ const MARKS_ATTR = 'data-chessmate-marks';
 const THREATS_ATTR = 'data-chessmate-threats';
 const PLANNED_ATTR = 'data-chessmate-planned-threats';
 const MATE_SEQ_ATTR = 'data-chessmate-mate-seq';
+const TACTIC_SEQ_ATTR = 'data-chessmate-tactic-seq';
 const PIECE_HINT_ATTR = 'data-chessmate-piece-hint';
 
 const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
@@ -86,6 +87,7 @@ const hasAnyLayer = (svg) => !!(
   findChild(svg, THREATS_ATTR) ||
   findChild(svg, PLANNED_ATTR) ||
   findChild(svg, MATE_SEQ_ATTR) ||
+  findChild(svg, TACTIC_SEQ_ATTR) ||
   findChild(svg, PIECE_HINT_ATTR)
 );
 
@@ -678,6 +680,196 @@ export function drawMateSequence(boardEl, sequence, docOrOpts = boardEl?.ownerDo
   return svg;
 }
 
+// ---- tactical gain sequence layer (issue #83) --------------------------------------------------------------
+
+/** Remove tactical gain sequence arrows/badges. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearTacticSequence(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, TACTIC_SEQ_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace a multi-turn tactical material-gain continuation on an isolated <g data-chessmate-tactic-seq> layer.
+ * Distinct visual scheme from Mate-in-X:
+ *  - Step 1 renders an amber rounded-square '1' badge (pulsing gently unless reduced motion) without duplicating
+ *    the primary move arrow.
+ *  - Follow-up steps (ply >= 2) render progressively dimmed numbered arrows with rounded-square badges:
+ *    amber/gold (#f59e0b / #d97706) solid arrows for user moves and dimmed slate dashed (#94a3b8 / #475569)
+ *    arrows for opponent replies. Flip-aware, pointer-events none, and isolated from all other layers.
+ */
+export function drawTacticSequence(boardEl, sequence, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  const rawSteps = Array.isArray(sequence) ? sequence : sequence?.steps;
+  if (!Array.isArray(rawSteps) || !rawSteps.length) {
+    clearTacticSequence(boardEl);
+    return null;
+  }
+
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+  const fallbackOpacity = (ply) => (ply <= 1 ? 1 : Math.max(0.17, Math.round(0.55 * (0.76 ** (ply - 2)) * 100) / 100));
+
+  const items = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const s = rawSteps[i];
+    if (!s || typeof s.from !== 'string' || typeof s.to !== 'string') continue;
+    const ply = Number.isFinite(s.ply) && s.ply >= 1 ? Math.floor(s.ply) : i + 1;
+    const side = s.side === 'opp' || s.side === 'user' ? s.side : (ply % 2 === 1 ? 'user' : 'opp');
+    const isOpp = side === 'opp';
+    const geo = arrowGeometry(
+      s.from,
+      s.to,
+      orient,
+      ply === 1
+        ? { width: 2.6, headLength: 5, headWidth: 6.4, startInset: 2 }
+        : (isOpp ? { width: 1.7, headLength: 4.2, headWidth: 4.8, startInset: 2 } : { width: 1.9, headLength: 4.4, headWidth: 5.2, startInset: 2 }),
+    );
+    if (!geo) continue;
+    const rawOp = Number.isFinite(s.opacity) ? s.opacity : fallbackOpacity(ply);
+    const opacity = Math.max(0.1, Math.min(1, Math.round(rawOp * 100) / 100));
+    items.push({ ply, side, isOpp, geo, opacity });
+  }
+  if (!items.length) {
+    clearTacticSequence(boardEl);
+    return null;
+  }
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, TACTIC_SEQ_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(TACTIC_SEQ_ATTR, '1');
+  g.setAttribute('pointer-events', 'none');
+
+  const placedBadges = [];
+  const pickBadgePos = (geo, defaultT) => {
+    const x1 = geo.line.x1, y1 = geo.line.y1, x2 = geo.line.x2, y2 = geo.line.y2;
+    const shaftLen = Math.hypot(x2 - x1, y2 - y1);
+    const pt = (t) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t });
+    const cands = shaftLen >= 16 ? [defaultT, 0.34, 0.66, 0.5] : [defaultT];
+    let bestPt = pt(defaultT);
+    let bestMinDist = -1;
+    for (const t of cands) {
+      const p = pt(t);
+      const minDist = placedBadges.length
+        ? Math.min(...placedBadges.map((b) => Math.hypot(b.x - p.x, b.y - p.y)))
+        : Infinity;
+      if (minDist >= 5.5) {
+        placedBadges.push(p);
+        return p;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestPt = p;
+      }
+    }
+    placedBadges.push(bestPt);
+    return bestPt;
+  };
+
+  const badgeSize = 6.0;
+  for (const it of items) {
+    const itemG = doc.createElementNS(NS, 'g');
+    itemG.setAttribute('data-chessmate-tactic-step', String(it.ply));
+    itemG.setAttribute('data-chessmate-tactic-side', it.side);
+    itemG.setAttribute('opacity', String(it.opacity));
+
+    if (it.ply === 1) {
+      const bp = pickBadgePos(it.geo, 0.35);
+      const badge = doc.createElementNS(NS, 'rect');
+      badge.setAttribute('data-chessmate-tactic-marker', '1');
+      badge.setAttribute('x', String(f(bp.x - badgeSize / 2)));
+      badge.setAttribute('y', String(f(bp.y - badgeSize / 2)));
+      badge.setAttribute('width', String(badgeSize));
+      badge.setAttribute('height', String(badgeSize));
+      badge.setAttribute('rx', '1.6');
+      badge.setAttribute('fill', '#d97706');
+      badge.setAttribute('stroke', '#fef3c7');
+      badge.setAttribute('stroke-width', '0.65');
+      if (!reduced) {
+        badge.appendChild(anim(doc, 'animate', {
+          attributeName: 'opacity', values: '1;0.65;1', dur: '1.5s', repeatCount: 'indefinite',
+        }));
+      }
+      const txt = doc.createElementNS(NS, 'text');
+      txt.setAttribute('x', String(f(bp.x)));
+      txt.setAttribute('y', String(f(bp.y + 1.35)));
+      txt.setAttribute('text-anchor', 'middle');
+      txt.setAttribute('font-size', '3.9');
+      txt.setAttribute('font-weight', '800');
+      txt.setAttribute('fill', '#ffffff');
+      txt.setAttribute('font-family', 'system-ui, sans-serif');
+      txt.textContent = '1';
+      itemG.appendChild(badge);
+      itemG.appendChild(txt);
+      g.appendChild(itemG);
+      continue;
+    }
+
+    const strokeColor = it.isOpp ? '#94a3b8' : '#f59e0b';
+    const badgeFill = it.isOpp ? '#475569' : '#d97706';
+    const badgeStroke = it.isOpp ? '#e2e8f0' : '#fef3c7';
+
+    const line = doc.createElementNS(NS, 'line');
+    for (const [k, v] of Object.entries(it.geo.line)) line.setAttribute(k, String(v));
+    line.setAttribute('stroke', strokeColor);
+    line.setAttribute('stroke-width', String(it.geo.strokeWidth));
+    line.setAttribute('stroke-linecap', 'round');
+    if (it.isOpp) line.setAttribute('stroke-dasharray', '3.2 2.4');
+
+    const head = doc.createElementNS(NS, 'polygon');
+    head.setAttribute('points', it.geo.headPoints);
+    head.setAttribute('fill', strokeColor);
+
+    const bp = pickBadgePos(it.geo, 0.5);
+    const badge = doc.createElementNS(NS, 'rect');
+    badge.setAttribute('data-chessmate-tactic-marker', String(it.ply));
+    badge.setAttribute('x', String(f(bp.x - badgeSize / 2)));
+    badge.setAttribute('y', String(f(bp.y - badgeSize / 2)));
+    badge.setAttribute('width', String(badgeSize));
+    badge.setAttribute('height', String(badgeSize));
+    badge.setAttribute('rx', '1.6');
+    badge.setAttribute('fill', badgeFill);
+    badge.setAttribute('stroke', badgeStroke);
+    badge.setAttribute('stroke-width', '0.6');
+
+    const txt = doc.createElementNS(NS, 'text');
+    txt.setAttribute('x', String(f(bp.x)));
+    txt.setAttribute('y', String(f(bp.y + 1.35)));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('font-size', '3.9');
+    txt.setAttribute('font-weight', '800');
+    txt.setAttribute('fill', '#ffffff');
+    txt.setAttribute('font-family', 'system-ui, sans-serif');
+    txt.textContent = String(it.ply);
+
+    itemG.appendChild(line);
+    itemG.appendChild(head);
+    itemG.appendChild(badge);
+    itemG.appendChild(txt);
+    g.appendChild(itemG);
+  }
+
+  svg.appendChild(g);
+  return svg;
+}
+
 // ---- piece-hint origin ring layer (issue #43) ---------------------------------------------------------------
 
 /** Remove piece-hint origin highlight. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
@@ -763,7 +955,7 @@ export function drawPieceHint(boardEl, square, docOrOpts = boardEl?.ownerDocumen
   return svg;
 }
 
-/** Stateful overlay controller wrapping all six independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, piece hint). */
+/** Stateful overlay controller wrapping all seven independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, tactic sequence, piece hint). */
 export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
   return {
     updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
@@ -802,6 +994,13 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       return drawMateSequence(boardEl, sequence, doc, o);
     },
     clearMateSequence: () => clearMateSequence(boardEl),
+    drawTacticSequence: (sequence, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawTacticSequence(boardEl, sequence, doc, o);
+    },
+    clearTacticSequence: () => clearTacticSequence(boardEl),
     drawPieceHint: (square, flipped, opts = {}) => {
       const o = typeof flipped === 'boolean'
         ? { ...opts, flipped }
@@ -815,6 +1014,7 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       clearThreats(boardEl);
       clearPlannedThreats(boardEl);
       clearMateSequence(boardEl);
+      clearTacticSequence(boardEl);
       clearPieceHint(boardEl);
     },
   };

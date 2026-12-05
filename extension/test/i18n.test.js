@@ -88,6 +88,10 @@ test('i18n core: normalizeLang (prototype-safe), langList, storage persistence, 
 
   assert.equal(t('mate.badge', { n: 3 }, 'en'), 'MATE IN 3');
   assert.equal(t('mate.badge', { n: 3 }, 'ko'), '3수 메이트');
+  assert.equal(t('tactic.badge', { n: 5 }, 'en'), 'TACTIC +5');
+  assert.equal(t('tactic.badge', { n: 5 }, 'ko'), '전술 +5');
+  assert.equal(t('tactic.summary', { n: 5 }, 'en'), 'Tactic +5');
+  assert.equal(t('tactic.summary', { n: 5 }, 'ko'), '전술 +5');
   assert.equal(t('panel.modeLabel', {}, 'en'), 'Play mode');
   assert.equal(t('panel.modeLabel', {}, 'ko'), '플레이 모드');
   assert.equal(t('panel.foldControls', {}, 'en'), 'Hide extra controls');

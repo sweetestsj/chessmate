@@ -4,6 +4,7 @@ import {
   squareCenter, arrowGeometry, createOverlay, updateArrow, removeArrow, findOverlay,
   drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats,
   drawMateSequence, clearMateSequence,
+  drawTacticSequence, clearTacticSequence,
   drawPieceHint, clearPieceHint,
   drawBlunderMark, showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
@@ -390,4 +391,103 @@ test('overlay drawBlunderMark supports severity: soft_blunder for user & opp (fl
   clearBlunderMarks(board);
   assert.equal(findOverlay(board), null);
 });
+
+test('overlay drawTacticSequence/clearTacticSequence: amber solid user arrows, slate dashed opp arrows, rounded-square badges, flip-aware, reducedMotion, and 7-layer isolation', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+  const seq = {
+    gain: 5,
+    summary: 'Tactic +5',
+    lineText: '1. Nc7+ Ke7 2. Nxa8',
+    steps: [
+      { ply: 1, side: 'user', from: 'd5', to: 'c7', promotion: null, san: 'Nc7+', uci: 'd5c7', opacity: 1 },
+      { ply: 2, side: 'opp', from: 'e8', to: 'e7', promotion: null, san: 'Ke7', uci: 'e8e7', opacity: 0.55 },
+      { ply: 3, side: 'user', from: 'c7', to: 'a8', promotion: null, san: 'Nxa8', uci: 'c7a8', opacity: 0.42 },
+    ],
+  };
+
+  // Coexistence across all 7 independent SVG layers
+  updateArrow(board, { from: 'd5', to: 'c7' }, doc);
+  showBlunderMarks(board, { kind: 'opp', square: 'e8' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  drawThreats(board, [{ kind: 'hanging', from: 'b4', to: 'c3' }], doc);
+  drawPlannedThreats(board, [{ kind: 'fork', from: 'd5', to: 'c7' }], doc);
+  drawMateSequence(board, { mateIn: 1, steps: [{ ply: 1, side: 'user', from: 'd1', to: 'h5', san: 'Qh5#', uci: 'd1h5', opacity: 1 }] }, doc);
+  drawPieceHint(board, 'd5', doc);
+  const svg = drawTacticSequence(board, seq, doc);
+
+  assert.equal(svg.children.length, 7, 'all 7 layers live in separate <g> elements');
+  const layer = svg.querySelector('[data-chessmate-tactic-seq]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.children.length, 3);
+
+  // Step 1 renders rounded square <rect> badge '1' in amber (#d97706) (distinct from green circle mate badges)
+  const step1 = layer.children[0];
+  assert.equal(step1.attrs['data-chessmate-tactic-step'], '1');
+  assert.equal(step1.attrs['data-chessmate-tactic-side'], 'user');
+  assert.equal(step1.children[0].tag, 'rect');
+  assert.equal(step1.children[0].attrs['data-chessmate-tactic-marker'], '1');
+  assert.equal(step1.children[0].attrs.fill, '#d97706');
+  assert.ok(step1.children[0].children.some((c) => c.tag === 'animate'), 'step 1 badge pulses gently when motion allowed');
+  assert.equal(step1.children[1].textContent, '1');
+
+  // Step 2 (opp): dimmed slate dashed arrow (#94a3b8) + slate rounded-square badge '2'
+  const step2 = layer.children[1];
+  assert.equal(step2.attrs['data-chessmate-tactic-step'], '2');
+  assert.equal(step2.attrs['data-chessmate-tactic-side'], 'opp');
+  assert.equal(step2.attrs.opacity, '0.55');
+  assert.equal(step2.children[0].tag, 'line');
+  assert.equal(step2.children[0].attrs.stroke, '#94a3b8');
+  assert.ok(step2.children[0].attrs['stroke-dasharray']);
+  assert.equal(step2.children[2].tag, 'rect');
+  assert.equal(step2.children[2].attrs.fill, '#475569');
+  assert.equal(step2.children[3].textContent, '2');
+
+  // Step 3 (user): dimmed amber solid arrow (#f59e0b) + amber rounded-square badge '3', dimmer than step 2
+  const step3 = layer.children[2];
+  assert.equal(step3.attrs['data-chessmate-tactic-step'], '3');
+  assert.equal(step3.attrs['data-chessmate-tactic-side'], 'user');
+  assert.equal(step3.attrs.opacity, '0.42');
+  assert.equal(step3.children[0].attrs.stroke, '#f59e0b');
+  assert.equal(step3.children[0].attrs['stroke-dasharray'], undefined);
+  assert.equal(step3.children[2].tag, 'rect');
+  assert.equal(step3.children[2].attrs.fill, '#d97706');
+  assert.equal(step3.children[3].textContent, '3');
+
+  // Removing other 6 layers leaves tactic-seq intact
+  removeArrow(board);
+  clearBlunderMarks(board);
+  clearThreats(board);
+  clearPlannedThreats(board);
+  clearMateSequence(board);
+  clearPieceHint(board);
+  assert.equal(findOverlay(board).children.length, 1);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-tactic-seq]'));
+
+  // Flipped orientation & reducedMotion via createOverlayController
+  const ctrl = createOverlayController(board, doc);
+  const unflippedBadgeY = Number(step1.children[0].attrs.y);
+  const unflippedStep2Y1 = Number(step2.children[0].attrs.y1);
+  ctrl.drawTacticSequence(seq, true, { reducedMotion: true });
+  const flippedLayer = findOverlay(board).querySelector('[data-chessmate-tactic-seq]');
+  assert.notEqual(Number(flippedLayer.children[0].children[0].attrs.y), unflippedBadgeY);
+  assert.notEqual(Number(flippedLayer.children[1].children[0].attrs.y1), unflippedStep2Y1);
+  assert.equal(flippedLayer.children[0].children[0].children.length, 0, 'reducedMotion suppresses pulse animation');
+
+  // Null/empty clears tactic-seq and removes SVG when last layer
+  ctrl.drawTacticSequence(null);
+  assert.equal(findOverlay(board), null);
+
+  // controller.clear() wipes all 7 layers at once
+  ctrl.updateArrow({ from: 'd5', to: 'c7' });
+  ctrl.showBlunderMarks({ kind: 'opp', square: 'e8' }, { setTimer: () => 1, clearTimer: () => {} });
+  ctrl.drawThreats([{ kind: 'hanging', from: 'b4', to: 'c3' }]);
+  ctrl.drawPlannedThreats([{ kind: 'fork', from: 'd5', to: 'c7' }]);
+  ctrl.drawMateSequence({ mateIn: 1, steps: [{ ply: 1, side: 'user', from: 'd1', to: 'h5', san: 'Qh5#', uci: 'd1h5', opacity: 1 }] });
+  ctrl.drawPieceHint('d5');
+  ctrl.drawTacticSequence(seq);
+  assert.equal(findOverlay(board).children.length, 7);
+  ctrl.clear();
+  assert.equal(findOverlay(board), null);
+});
+
 

@@ -22,6 +22,7 @@ const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
 const THREAT_EST_HEIGHT = 44;
 const MATE_EST_HEIGHT = 40;
+const TACTIC_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
 export const RECAP_BASE_HEIGHT = 48;
 export const RECAP_ROW_HEIGHT = 32;
@@ -309,7 +310,7 @@ export function createPanel({
   clearTimer = clearTimeout,
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
@@ -333,6 +334,8 @@ export function createPanel({
   const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'point';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
   const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
+  const isFullHintSelected = () => !isFullCoaching() || ((activeHintLevel ?? getHintLevel() ?? 'full') === 'full');
+  const isTacticShown = () => isHintAllowed() && !mateSeq && !!tacticSeq && isFullHintSelected();
   const syncTitle = (el, text, shown = true) => {
     if (!el) return;
     const v = shown && text != null ? String(text).trim() : '';
@@ -408,7 +411,7 @@ export function createPanel({
   };
   const isBannerShown = () => !isDisabledCoaching() && !!bannerSpec && isBannerVariantAllowed(bannerSpec.variant);
   const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
-  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)));
+  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown());
   const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown()) ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
@@ -849,6 +852,7 @@ export function createPanel({
     applyBanner();
     applyThreat();
     applyMate();
+    applyTactic();
     applyPlanned();
     applyRecap();
     applyPointHint();
@@ -920,6 +924,7 @@ export function createPanel({
       setStyleIfChanged(b, 'color', on ? '#1b1b1b' : '#f4f4f4');
       setStyleIfChanged(b, 'borderColor', on ? '#81b64c' : 'rgba(255,255,255,0.16)');
     }
+    if (els.tactic || isTacticShown()) applyTactic();
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
@@ -978,6 +983,7 @@ export function createPanel({
     setStyleIfChanged(els.hintRow, 'display', hintShown ? 'flex' : 'none');
     syncTitle(els.hintRowLabel, els.hintRowLabel?.textContent, hintShown);
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isHintMode && mateSeq ? 'flex' : 'none');
+    if (els.tactic) setStyleIfChanged(els.tactic, 'display', !collapsed && isTacticShown() ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isHintMode && plannedList.length > 0 ? 'flex' : 'none');
     if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && !isDisabled && recapSpec ? 'flex' : 'none');
     applyPointHint();
@@ -1049,7 +1055,7 @@ export function createPanel({
     return typeof raw === 'string' && Object.hasOwn(BANNERS, raw) ? raw : null;
   };
   // The banner element is created lazily and appended last (so the panel's child layout is unchanged when unused);
-  // while the banner, warning, threat, mate, planned, or recap callout is shown the panel is a flex column and CSS `order` orders them cleanly.
+  // while the banner, warning, threat, mate, tactic, planned, or recap callout is shown the panel is a flex column and CSS `order` orders them cleanly.
   function applyLayout() {
     if (!els) return;
     const flex = useFlex();
@@ -1061,6 +1067,7 @@ export function createPanel({
     if (els.recap) setStyleIfChanged(els.recap, 'order', flex ? '1' : '');
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
+    if (els.tactic) setStyleIfChanged(els.tactic, 'order', flex ? '2' : '');
     setStyleIfChanged(els.body, 'order', flex ? '3' : '');
     if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '4' : '');
     setStyleIfChanged(els.modeRow, 'order', flex ? '5' : '');
@@ -1374,7 +1381,7 @@ export function createPanel({
     if (!els) return;
     const has = isHintAllowed() && !!mateSeq;
     if (!els.mate) {
-      if (!has) { applyLayout(); return; }
+      if (!has) { applyLayout(); if (els.tactic || isTacticShown()) applyTactic(); return; }
       els.mate = doc.createElement('div');
       Object.assign(els.mate.style, {
         display: 'none', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap',
@@ -1409,6 +1416,7 @@ export function createPanel({
       syncTitle(els.mateText, '', false);
       setStyleIfChanged(els.mateText, 'display', 'none');
       setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
+      if (els.tactic || isTacticShown()) applyTactic();
       return;
     }
     const visible = !collapsed;
@@ -1424,6 +1432,7 @@ export function createPanel({
     setAttrIfChanged(els.mate, 'role', 'status');
     setAttrIfChanged(els.mate, 'aria-label', mateAria);
     setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
+    if (els.tactic) applyTactic();
   }
 
   function setMateSequence(seq, opts = {}) {
@@ -1441,6 +1450,120 @@ export function createPanel({
     applyMate();
     applyCollapsed();
     if ((!mateSeq || !allow) && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
+  const normalizeTacticSequence = (seq) => {
+    if (!seq || typeof seq !== 'object') return null;
+    const rawGain = Number(seq.gain);
+    if (!Number.isFinite(rawGain) || rawGain < 1) return null;
+    const gain = Math.round(rawGain);
+    const steps = Array.isArray(seq.steps)
+      ? seq.steps
+          .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
+          .map((s, idx) => ({
+            ply: Number.isFinite(s.ply) ? Math.floor(s.ply) : idx + 1,
+            side: s.side === 'opp' ? 'opp' : 'user',
+            from: s.from,
+            to: s.to,
+            promotion: s.promotion || null,
+            san: typeof s.san === 'string' ? s.san : '',
+            uci: typeof s.uci === 'string' ? s.uci : `${s.from}${s.to}${s.promotion || ''}`,
+            ...(Number.isFinite(s.opacity) ? { opacity: s.opacity } : {}),
+          }))
+      : [];
+    if (steps.length < 3) return null;
+    const summary = typeof seq.summary === 'string' && seq.summary.trim()
+      ? seq.summary.trim()
+      : t('tactic.summary', { n: gain }, activeLang);
+    const lineText = typeof seq.lineText === 'string' && seq.lineText.trim()
+      ? seq.lineText.trim()
+      : steps.map((s) => s.san).filter(Boolean).join(' ');
+    if (!lineText) return null;
+    return { gain, steps, summary, lineText };
+  };
+  const tacticSeqSig = (seq) => (
+    seq
+      ? `${seq.gain}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
+      : ''
+  );
+
+  function applyTactic() {
+    if (!els) return;
+    const has = isTacticShown();
+    if (!els.tactic) {
+      if (!has) { applyLayout(); return; }
+      els.tactic = doc.createElement('div');
+      Object.assign(els.tactic.style, {
+        display: 'none', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap',
+        margin: '4px 0 2px', padding: '4px 7px', borderRadius: '5px',
+        background: 'rgba(245,158,11,0.13)', border: '1px solid rgba(245,158,11,0.48)',
+        borderLeft: '3px solid #f59e0b', color: '#fef3c7', fontSize: '11px', lineHeight: '1.3',
+        order: '2',
+      });
+      els.tacticBadge = doc.createElement('span');
+      Object.assign(els.tacticBadge.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+        background: 'rgba(245,158,11,0.22)', color: '#fcd34d', border: '1px solid rgba(245,158,11,0.55)',
+        pointerEvents: 'auto', cursor: 'default',
+      });
+      els.tacticBadge.setAttribute('data-chessmate-tactic-badge', '');
+      els.tacticText = doc.createElement('span');
+      Object.assign(els.tacticText.style, {
+        minWidth: '0', fontWeight: '600', wordBreak: 'break-word',
+        pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
+      els.tacticText.setAttribute('data-chessmate-tactic-line', '');
+      els.tactic.append(els.tacticBadge, els.tacticText);
+      root.appendChild(els.tactic);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.tactic, 'display', 'none');
+      setTextIfChanged(els.tacticBadge, '');
+      setTextIfChanged(els.tacticText, '');
+      syncTitle(els.tacticBadge, '', false);
+      syncTitle(els.tacticText, '', false);
+      setStyleIfChanged(els.tacticText, 'display', 'none');
+      setAttrIfChanged(els.tactic, 'data-chessmate-tactic', '');
+      return;
+    }
+    const visible = !collapsed;
+    const isDefaultSummary = tacticSeq.summary === `Tactic +${tacticSeq.gain}` || tacticSeq.summary === `전술 +${tacticSeq.gain}`;
+    const tacticAria = isDefaultSummary ? t('tactic.summary', { n: tacticSeq.gain }, activeLang) : tacticSeq.summary;
+    setTextIfChanged(els.tacticBadge, t('tactic.badge', { n: tacticSeq.gain }, activeLang));
+    const showLine = !!tacticSeq.lineText;
+    setTextIfChanged(els.tacticText, showLine ? ` ${tacticSeq.lineText}` : '');
+    setStyleIfChanged(els.tacticText, 'display', showLine ? 'inline' : 'none');
+    syncTitle(els.tacticBadge, tacticAria, visible);
+    syncTitle(els.tacticText, tacticSeq.lineText, visible && showLine);
+    setStyleIfChanged(els.tactic, 'display', visible ? 'flex' : 'none');
+    setAttrIfChanged(els.tactic, 'role', 'status');
+    setAttrIfChanged(els.tactic, 'aria-label', tacticAria);
+    setAttrIfChanged(els.tactic, 'data-chessmate-tactic', `+${tacticSeq.gain}`);
+  }
+
+  function setTacticSequence(seq) {
+    const next = normalizeTacticSequence(seq);
+    const nextSig = tacticSeqSig(next);
+    const curSig = tacticSeqSig(tacticSeq);
+    const prevShow = isTacticShown();
+    const allow = isHintAllowed() && !mateSeq && isFullHintSelected();
+    const showSug = isHintAllowed() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    const expectedTacticDisp = prevShow ? (collapsed ? 'none' : 'flex') : 'none';
+    const curTacticOk = prevShow ? (!!els?.tactic && els.tactic.style.display === expectedTacticDisp) : (!els?.tactic || els.tactic.style.display === 'none');
+    if (nextSig === curSig && curTacticOk && ((!next || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    tacticSeq = next;
+    const willShow = isTacticShown();
+    if (willShow && !root) build();
+    if (!root) return;
+    if (willShow) show();
+    applyTactic();
+    applyCollapsed();
+    if (!willShow && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
     else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
@@ -1868,6 +1991,7 @@ export function createPanel({
     if (els) {
       applyCollapsed();
       applyMate();
+      applyTactic();
       applyPlanned();
       applyRecap();
       if (root.style.display !== 'none') place();
@@ -1939,6 +2063,7 @@ export function createPanel({
       threatList = [];
       plannedList = [];
       mateSeq = null;
+      tacticSeq = null;
       pointHintVisible = false;
       pointHintLoading = false;
     }
@@ -1950,6 +2075,7 @@ export function createPanel({
     applyBanner();
     applyThreat();
     applyMate();
+    applyTactic();
     applyPlanned();
     applyRecap();
     applyPointHint();
@@ -2060,6 +2186,7 @@ export function createPanel({
     applyBanner();
     applyThreat();
     applyMate();
+    applyTactic();
     applyPlanned();
     applyRecap();
     applyPointHint();
@@ -2087,7 +2214,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isPointHintShown()) {
+    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isPointHintShown()) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -2137,6 +2264,7 @@ export function createPanel({
         + bannerH
         + (isHintMode && threatList.length ? THREAT_EST_HEIGHT : 0)
         + (isHintMode && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
+        + (isTacticShown() && !collapsed ? TACTIC_EST_HEIGHT : 0)
         + (isHintMode && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
         + recapHeight);
     const showSuggestion = isHintMode && hasSuggestion;
@@ -2218,10 +2346,12 @@ export function createPanel({
       lastSource = null;
       lastReason = null;
       mateSeq = null;
+      tacticSeq = null;
       if (isHintAllowed()) show();
       else if (!root && barVisible) build();
       if (!root) return;
       applyMate();
+      applyTactic();
       applyCollapsed();
       setTextIfChanged(els.moveText, heading(best, san));
       setStyleIfChanged(els.moveText, 'fontSize', '22px');
@@ -2269,7 +2399,14 @@ export function createPanel({
     setPointHintButton,
     setPointHintVisible: (visible, loading) => setPointHintButton({ visible, loading }),
     getPointHintState: () => ({ visible: pointHintVisible, loading: pointHintLoading, shown: isPointHintShown() }),
-    setHintLevel(id) { applyHintLevel(id); },
+    setHintLevel(id) {
+      const prev = activeHintLevel ?? getHintLevel();
+      applyHintLevel(id);
+      if (root && root.style.display !== 'none' && tacticSeq && (activeHintLevel ?? getHintLevel()) !== prev) {
+        applyCollapsed();
+        place();
+      }
+    },
     getHintLevel: () => activeHintLevel ?? getHintLevel(),
     setFeedbackMode,
     getFeedbackMode: () => activeCoachingMode === 'post_game',
@@ -2281,12 +2418,14 @@ export function createPanel({
     setThreats,
     setPlannedThreats,
     setMateSequence,
+    setTacticSequence,
     setRecap,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
     getThreats: () => threatList.map((item) => ({ ...item })),
     getPlannedThreats: () => plannedList.map((item) => ({ ...item })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
+    getTacticSequence: () => (tacticSeq ? { ...tacticSeq, steps: tacticSeq.steps.map((s) => ({ ...s })) } : null),
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
@@ -2317,9 +2456,11 @@ export function createPanel({
       lastReason = null;
       plannedList = [];
       mateSeq = null;
+      tacticSeq = null;
       if (root) {
         applyPlanned();
         applyMate();
+        applyTactic();
         applyPointHint();
         applyLayout();
         setStyleIfChanged(root, 'display', idleDisplay());
