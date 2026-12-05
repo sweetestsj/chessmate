@@ -411,6 +411,27 @@ test('aggressiveScore, merged defensiveScore, and chaoticScore reward their resp
   assert.ok(sDullQ.score < 0, `dull equal queen trade penalized (${sDullQ.score})`);
   assert.ok(sFreeQ.score > 0 && sFreeQ.score > sDullQ.score);
 
+  // QA repro 1: immediately recapturable dull Q trade (d1d8) must not score forks/pins from doomed d8
+  const dullQMultiFen = 'r1bqk3/5ppp/8/8/8/8/5PPP/3QK3 w - - 0 1';
+  const sDullQMulti = chaoticScore(dullQMultiFen, 'd1d8');
+  assert.ok(sDullQMulti.score < 0 && sDullQMulti.tags.length === 0, `doomed d1d8 scored ${JSON.stringify(sDullQMulti)}`);
+  assert.equal(uci(selectChaotic(res([line('e1d2', 40, 1), line('d1d8', 20, 2)], dullQMultiFen), dullQMultiFen)), 'e1d2');
+
+  // QA repro 2: equal rook trade with check (Rd1xd8+) must not score phantom check/fork/king-ring chaos
+  const dullRookCheckFen = 'r2rk3/5ppp/8/8/8/8/5PPP/R2R2K1 w - - 0 1';
+  const sDullRCheck = chaoticScore(dullRookCheckFen, 'd1d8');
+  assert.ok(sDullRCheck.score < 0, `doomed Rd1xd8+ must be penalized, got ${JSON.stringify(sDullRCheck)}`);
+  assert.equal(uci(selectChaotic(res([line('h2h4', 79, 1), line('d1d8', 65, 2)], dullRookCheckFen), dullRookCheckFen)), 'h2h4');
+
+  // QA repro 3: defended adjacent checking slider skewering K -> Q emits chaotic-pin; undefended does not
+  const defKingSkewerFen = '2q5/8/2k5/8/1P6/8/2R5/4K3 w - - 0 1';
+  const undefKingSkewerFen = '2q5/8/2k5/8/8/8/2R5/4K3 w - - 0 1';
+  const sDefSkewer = chaoticScore(defKingSkewerFen, 'c2c5');
+  const sUndefSkewer = chaoticScore(undefKingSkewerFen, 'c2c5');
+  assert.ok(sDefSkewer.tags.includes('chaotic-pin') && sDefSkewer.tags.includes('king-chaos'),
+    `defended Rc2-c5+ skewer missed chaotic-pin: ${JSON.stringify(sDefSkewer)}`);
+  assert.ok(!sUndefSkewer.tags.includes('chaotic-pin') && sUndefSkewer.score <= 0);
+
   assert.equal(chaoticScore('badfen', 'e2e4'), null);
   assert.equal(chaoticScore(START, 'e1g1'), null); // illegal move -> null
   assert.ok(chaoticScore(italian, 'e1g1').score < 0);
@@ -1585,6 +1606,13 @@ test('real Stockfish WASM (#76): Chaotic and merged Defensive stay sound and leg
     assert.ok(sMidCha && sMidCha.move);
     assert.notEqual(uci(sMidCha), 'd1d8', 'Chaotic avoids dull equal queen trade when sharp play is within 65cp');
     if (!sMidCha.fallback) assert.ok(sMidCha.lossCp <= CHAOTIC.maxLossCp);
+
+    const rookTradeFen = 'r2rk3/5ppp/8/8/8/8/5PPP/R2R2K1 w - - 0 1';
+    const rRk = await e.analyze(rookTradeFen, { depth: 10, multipv: WIDE_MULTIPV });
+    const sRkCha = applyMode('chaotic', rRk, rookTradeFen);
+    assert.ok(sRkCha && sRkCha.move);
+    assert.notEqual(uci(sRkCha), 'd1d8', 'Chaotic skips simplifying Rd1xd8+ trade in favor of sharp counterplay');
+    if (!sRkCha.fallback) assert.ok(sRkCha.lossCp <= CHAOTIC.maxLossCp);
   } finally {
     e.dispose();
   }

@@ -446,6 +446,9 @@ test('QA (#35/#67/#76): aggressive, defensive (merged), chaotic, and dominate pr
   assert.equal(chaoticScore('__proto__', 'e2e4'), null);
   assert.equal(chaoticScore(START, 'e1g1'), null); // illegal castling when f1/g1 occupied
   assert.ok(chaoticScore(italian, 'e1g1').score < 0); // quiet castling penalized in Chaotic
+  assert.ok(chaoticScore(italian, 'f3g5').score <= 0); // undefended Ng5 hangs to Qxg5 -> no chaotic bonus
+  assert.ok(chaoticScore('r1bqk3/5ppp/8/8/8/8/5PPP/3QK3 w - - 0 1', 'd1d8').score < 0); // doomed equal Q trade
+  assert.ok(chaoticScore('r2rk3/5ppp/8/8/8/8/5PPP/R2R2K1 w - - 0 1', 'd1d8').score < 0); // doomed checking R trade
 
   const scoredMoves = [
     ['aggressive', aggressiveScore(italian, 'c4f7'), italian, 'c4f7'],
@@ -458,7 +461,9 @@ test('QA (#35/#67/#76): aggressive, defensive (merged), chaotic, and dominate pr
     ['defensive', defensiveScore(italian, 'd2d3'), italian, 'd2d3'],
     ['chaotic', chaoticScore(forkFen, 'b5c7'), forkFen, 'b5c7'],
     ['chaotic', chaoticScore(pinFen, 'd2e2'), pinFen, 'd2e2'],
-    ['chaotic', chaoticScore(italian, 'f3g5'), italian, 'f3g5'],
+    ['chaotic', chaoticScore(castlePos, 'f3g5'), castlePos, 'f3g5'],
+    ['chaotic', chaoticScore(italian, 'd2d4'), italian, 'd2d4'],
+    ['chaotic', chaoticScore('2q5/8/2k5/8/1P6/8/2R5/4K3 w - - 0 1', 'c2c5'), '2q5/8/2k5/8/1P6/8/2R5/4K3 w - - 0 1', 'c2c5'],
     ['dominate', dominateScore(promoFen, 'e7e8q'), promoFen, 'e7e8q'],
     ['dominate', dominateScore(passed7Fen, 'a6a7'), passed7Fen, 'a6a7'],
     ['dominate', dominateScore('4k3/8/8/3P4/8/8/8/4K3 w - - 0 1', 'd5d6'), '4k3/8/8/3P4/8/8/8/4K3 w - - 0 1', 'd5d6'],

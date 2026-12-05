@@ -506,10 +506,11 @@ function hasAnyLegalReplyBoard(board, color) {
   return false;
 }
 
-function findSliderPinsAndSkewers(board, color, enemy) {
+function findSliderPinsAndSkewers(board, color, enemy, excludeSq = -1) {
   const out = [];
   for (let fy = 0; fy < 8; fy++) {
     for (let fx = 0; fx < 8; fx++) {
+      if (excludeSq >= 0 && sqKey(fx, fy) === excludeSq) continue;
       const p = board[fy][fx];
       if (!p || colorOf(p) !== color) continue;
       const pt = p.toLowerCase();
@@ -532,7 +533,7 @@ function findSliderPinsAndSkewers(board, color, enemy) {
               const firstPiece = board[ay][ax];
               const firstHitsSlider = attacks(board, ax, ay, firstPiece).some(([tx, ty]) => tx === fx && ty === fy);
               const sliderDefended = countLegalRecaptures(board, fx, fy, color) > 0;
-              const fakePin = firstHitsSlider && (!sliderDefended || VALUES[first] < pv);
+              const fakePin = firstHitsSlider && (first === 'k' ? !sliderDefended : (!sliderDefended || VALUES[first] < pv));
               if (!fakePin) {
                 const isSkewer = (first === 'k' || (VALUES[first] >= 5 && VALUES[first] > VALUES[second])) && second !== 'k' && VALUES[second] >= 3;
                 const isPin = first !== 'k' && first !== 'p' && (second === 'k' || VALUES[second] > VALUES[first]);
@@ -581,11 +582,15 @@ export function chaoticScore(fen, move) {
   const effectiveType = movedAfter.toLowerCase();
   const moverVal = VALUES[effectiveType];
 
-  const seeInfo = (f.captured || f.promotion) ? seeAnalyze(fen, uci, f, { pos, afterBoard: after }) : { see: 0 };
-  const isDullQueenTrade = f.type === 'q' && f.captured === 'queen' && seeInfo.see <= 0;
+  const seeInfo = (f.captured || f.promotion || f.type !== 'p')
+    ? seeAnalyze(fen, uci, f, { pos, afterBoard: after })
+    : { see: 0, hasOppRecap: false };
+  const isDullQueenTrade = Boolean(f.type === 'q' && f.captured === 'queen' && seeInfo.see <= 0 && seeInfo.hasOppRecap);
   const isDullMinorRookTrade = Boolean(
-    f.captured && !isDullQueenTrade && f.capturedValue >= 3 && f.capturedValue === moverVal && !f.check && seeInfo.see <= 0,
+    f.captured && !isDullQueenTrade && f.capturedValue >= 3 && f.capturedValue === moverVal && seeInfo.see <= 0 && seeInfo.hasOppRecap,
   );
+  const isDullTrade = isDullQueenTrade || isDullMinorRookTrade;
+  const movedDoomed = Boolean(seeInfo.hasOppRecap && (f.captured ? seeInfo.see <= 0 : seeInfo.see < 0));
 
   let lostToLower = false;
   for (const a of squareAttackers(after, x2, y2, enemy)) {
@@ -648,11 +653,11 @@ export function chaoticScore(fen, move) {
     f.check && !f.castle && !inCheck(board, enemy)
     && squareAttackers(after, ek[0], ek[1], color).some((c) => (c.f !== x2 || c.r !== y2) && (c.type === 'b' || c.type === 'r' || c.type === 'q')),
   );
-  if (f.check && !isDullQueenTrade) add(discCheck ? 5 : 4, 'king-chaos');
+  if (f.check && !isDullTrade && (discCheck || !movedDoomed)) add(discCheck ? 5 : 4, 'king-chaos');
 
   // Detect newly planted mate-in-1 threats (when enemy is not currently in check)
   let newPlantedMates = 0;
-  if (!inCheck(after, enemy) && !isDullQueenTrade) {
+  if (!inCheck(after, enemy) && !isDullTrade) {
     const nullFen = `${boardToPlacement(after)} ${color} ${pos.castling || '-'} - 0 1`;
     const beforeMateSet = new Set();
     if (!inCheck(board, enemy)) {
@@ -675,7 +680,7 @@ export function chaoticScore(fen, move) {
       seenMatePairs.add(nPair);
       const nf1 = FILES.indexOf(nu[0]), nr1 = +nu[1] - 1;
       const fromMoved = nf1 === x2 && nr1 === y2;
-      if (fromMoved && lostToLower) continue;
+      if (fromMoved && (lostToLower || movedDoomed)) continue;
       if (fromMoved || !beforeMateSet.has(nPair)) newPlantedMates++;
     }
     if (newPlantedMates > 0) add(4, 'king-chaos');
@@ -691,6 +696,7 @@ export function chaoticScore(fen, move) {
     for (let fx = 0; fx < 8; fx++) {
       const p = after[fy][fx];
       if (!p || colorOf(p) !== color) continue;
+      if (movedDoomed && fx === x2 && fy === y2) continue;
       const fKey = sqKey(fx, fy);
       const isMoved = (fx === x2 && fy === y2) || fKey === castleRookTo;
       const pt = p.toLowerCase();
@@ -752,7 +758,8 @@ export function chaoticScore(fen, move) {
 
   let pinCount = 0;
   const newPinTargets = new Set();
-  for (const ps of findSliderPinsAndSkewers(after, color, enemy)) {
+  const doomedSq = movedDoomed ? sqKey(x2, y2) : -1;
+  for (const ps of findSliderPinsAndSkewers(after, color, enemy, doomedSq)) {
     if (!beforePinKeys.has(ps.key)) {
       pinCount++;
       newPinTargets.add(ps.firstSq);
@@ -760,27 +767,27 @@ export function chaoticScore(fen, move) {
     }
   }
 
-  if (!isDullQueenTrade && f.type !== 'k' && newKingRing.size > 0) {
+  if (!isDullTrade && f.type !== 'k' && newKingRing.size > 0) {
     add(Math.min(4, newKingRing.size * 2), 'king-chaos');
   }
 
   if (tensionPts > 0) add(tensionPts, 'sharp-tension');
-  if (!f.captured && !isDullQueenTrade && !lostToLower && atksOnMoved.length > 0 && (newThreatTargets.size > 0 || createsTension || pinCount > 0)) {
+  if (!f.captured && !isDullTrade && !movedDoomed && !lostToLower && atksOnMoved.length > 0 && (newThreatTargets.size > 0 || createsTension || pinCount > 0)) {
     add(1, 'sharp-tension');
   }
-  if (f.promotion && !isDullQueenTrade) add(3, 'king-chaos');
+  if (f.promotion && !isDullTrade && !movedDoomed) add(3, 'king-chaos');
 
   const concurrentThreats = newThreatTargets.size
     + newPinTargets.size
-    + (f.check && !isDullQueenTrade ? 1 : 0)
+    + (f.check && !isDullTrade && (discCheck || !movedDoomed) ? 1 : 0)
     + (newPlantedMates > 0 ? 1 : 0)
-    + (f.type !== 'k' && newKingRing.size > 0 ? 1 : 0);
-  if (concurrentThreats >= 2 && !isDullQueenTrade) {
+    + (!isDullTrade && f.type !== 'k' && newKingRing.size > 0 ? 1 : 0);
+  if (concurrentThreats >= 2 && !isDullTrade) {
     add(concurrentThreats >= 3 ? 5 : 4, 'multi-threat');
   }
 
   if (isDullQueenTrade) add(-8);
-  else if (isDullMinorRookTrade && newThreatTargets.size === 0 && pinCount === 0 && forkCount === 0) add(-3);
+  else if (isDullMinorRookTrade) add(-4);
   if (f.castle && !f.check && newThreatTargets.size === 0 && pinCount === 0 && newKingRing.size === 0) add(-2);
   if (!f.check && !f.captured && !f.promotion && lostToLower) add(-5);
   if (!f.captured && !f.check && !f.castle && newThreatTargets.size === 0 && pinCount === 0 && forkCount === 0 && newKingRing.size === 0 && !createsTension) {
