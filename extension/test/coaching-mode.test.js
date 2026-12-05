@@ -59,7 +59,7 @@ function playLine(ucis, start = START_FEN) {
 test('coachingMode persistence, prototype-safe normalizer, EN/KO list, legacy feedbackMode migration, and settings-ui re-exports', async () => {
   assert.equal(COACHING_MODE_KEY, 'chessmate.coachingMode');
   assert.equal(DEFAULT_COACHING_MODE, 'full');
-  assert.deepEqual(Object.keys(COACHING_MODES), ['full', 'point', 'post_game', 'disabled']);
+  assert.deepEqual(Object.keys(COACHING_MODES), ['mastermind', 'full', 'point', 'post_game', 'disabled']);
   assert.equal(UI_KEY, COACHING_MODE_KEY);
   assert.equal(UI_DEF, DEFAULT_COACHING_MODE);
   assert.equal(UI_MODES, COACHING_MODES);
@@ -75,13 +75,14 @@ test('coachingMode persistence, prototype-safe normalizer, EN/KO list, legacy fe
   ]) {
     assert.equal(normalizeCoachingMode(bad), 'full', `invalid ${String(bad)} -> full`);
   }
-  for (const valid of ['full', 'point', 'post_game', 'disabled']) {
+  for (const valid of ['mastermind', 'full', 'point', 'post_game', 'disabled']) {
     assert.equal(normalizeCoachingMode(valid), valid);
   }
 
   // Localized mode lists (EN & KO)
   const enList = coachingModeList('en');
   assert.deepEqual(enList.map((m) => [m.id, m.label]), [
+    ['mastermind', 'Mastermind'],
     ['full', 'Full overlay'],
     ['point', 'Point coaching'],
     ['post_game', 'Post-game feedback'],
@@ -91,6 +92,7 @@ test('coachingMode persistence, prototype-safe normalizer, EN/KO list, legacy fe
 
   const koList = coachingModeList('ko');
   assert.deepEqual(koList.map((m) => [m.id, m.label]), [
+    ['mastermind', '마스터마인드'],
     ['full', '전체 오버레이'],
     ['point', '포인트 코칭'],
     ['post_game', '경기 후 피드백'],
@@ -163,10 +165,11 @@ test('coachingMode persistence, prototype-safe normalizer, EN/KO list, legacy fe
   assert.equal(await saveCoachingMode('point', null), 'point');
 });
 
-// ---- 2. options.html & options.js 4-mode select + EN/KO + live storage.onChanged ----
-test('options.html & options.js #coachingMode select persists all 4 modes, migrates legacy, localizes EN/KO, and resists feedbackMode clobber', async () => {
+// ---- 2. options.html & options.js 5-mode select + EN/KO + live storage.onChanged ----
+test('options.html & options.js #coachingMode select persists all 5 modes, migrates legacy, localizes EN/KO, and resists feedbackMode clobber', async () => {
   const html = readFileSync(new URL('../src/options.html', import.meta.url), 'utf8');
   assert.match(html, /<select id="coachingMode">/);
+  assert.match(html, /value="mastermind".*Mastermind/);
   assert.match(html, /value="full".*Full overlay/);
   assert.match(html, /value="point".*Point coaching/);
   assert.match(html, /value="post_game".*Post-game feedback/);
@@ -190,6 +193,7 @@ test('options.html & options.js #coachingMode select persists all 4 modes, migra
     };
     if (id === 'coachingMode') {
       node.options = [
+        makeOpt('mastermind', 'Mastermind'),
         makeOpt('full', 'Full overlay'),
         makeOpt('point', 'Point coaching'),
         makeOpt('post_game', 'Post-game feedback'),
@@ -226,6 +230,7 @@ test('options.html & options.js #coachingMode select persists all 4 modes, migra
 
     // Change through each mode in EN
     for (const [val, statusRe] of [
+      ['mastermind', /Coaching mode: Mastermind\./],
       ['point', /Coaching mode: Point coaching\./],
       ['disabled', /Coaching mode: Disabled\./],
       ['full', /Coaching mode: Full overlay\./],
@@ -243,7 +248,7 @@ test('options.html & options.js #coachingMode select persists all 4 modes, migra
     for (const fn of elems.get('lang').listeners.change) await fn();
     await tick();
     assert.equal(elems.get('coachingModeLabel').textContent, '코칭 모드');
-    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
+    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['마스터마인드', '전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
     elems.get('coachingMode').value = 'disabled';
     for (const fn of elems.get('coachingMode').listeners.change) await fn();
     await tick();
@@ -308,7 +313,7 @@ test('panel: top-level Coaching Mode selector visibility per mode, disabled hide
 
   assert.equal(coachingRow.getAttribute('data-chessmate-coaching-row'), '', 'selector placed directly under header (index 1)');
   assert.equal(coachingRow.style.display, 'flex');
-  assert.deepEqual(coachingSelect.children.map((o) => o.value), ['full', 'point', 'post_game', 'disabled']);
+  assert.deepEqual(coachingSelect.children.map((o) => o.value), ['mastermind', 'full', 'point', 'post_game', 'disabled']);
   assert.equal(modeRow.style.display, 'flex');
   assert.equal(openingRow.style.display, 'flex');
   assert.equal(hintRow.style.display, 'flex');
@@ -397,7 +402,7 @@ test('panel: top-level Coaching Mode selector visibility per mode, disabled hide
   // Live EN -> KO -> EN localization in disabled, point, and full modes
   panel.setLang('ko');
   assert.equal(root.querySelector('[data-chessmate-coaching-label]').textContent, '코칭 모드');
-  assert.deepEqual(coachingSelect.children.map((o) => o.textContent), ['전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
+  assert.deepEqual(coachingSelect.children.map((o) => o.textContent), ['마스터마인드', '전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
   assert.equal(statusEl.textContent, '꺼짐');
 
   panel.setCoachingMode('point');

@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint, drawVisionBranches, clearVisionBranches } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching, PANEL_POS_KEY, normalizePanelPos, loadPanelPos, savePanelPos, clearPanelPos } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -24,6 +24,7 @@ import {
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
 } from './threats.js';
 import { buildMateSequence, buildTacticSequence } from './mate.js';
+import { buildVisionBranches } from './vision.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
@@ -189,10 +190,11 @@ export function start(doc = document, opts = {}) {
   let evalBarTouched = false;
   let lastEvalSnapshot = null;
 
-  const isSuggestionAllowed = () => !disabled && active && coachingModeReady && coachingMode === 'full';
-  const isBlunderAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point');
+  const isMastermind = () => !disabled && active && coachingModeReady && coachingMode === 'mastermind';
+  const isSuggestionAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'mastermind');
+  const isBlunderAllowed = () => !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'mastermind' || coachingMode === 'point');
   const isEvalBarAllowed = () => (
-    !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point')
+    !disabled && active && coachingModeReady && (coachingMode === 'full' || coachingMode === 'mastermind' || coachingMode === 'point')
     && evalBarReady && evalBarOn && !!board
   );
   const curPosKey = (state = lastState) => (state?.fen ? (positionKey(state.fen) || state.fen) : null);
@@ -243,7 +245,7 @@ export function start(doc = document, opts = {}) {
   };
 
   const syncBanner = (isActive) => {
-    if (!isActive || disabled || !coachingModeReady || (coachingMode !== 'full' && coachingMode !== 'point')) {
+    if (!isActive || disabled || !coachingModeReady || (coachingMode !== 'full' && coachingMode !== 'mastermind' && coachingMode !== 'point')) {
       bannerGen++;
       const b = findBanner(doc);
       if (b) { try { b.remove(); } catch { /* ignore */ } }
@@ -395,6 +397,7 @@ export function start(doc = document, opts = {}) {
         lastThreatSig = null;
         syncThreats(lastState);
         if (!lastState || lastState.userTurn) suggestions?.redraw();
+        else if (isMastermind() && visionResult) syncVision(lastState);
       } else if (board && isPointHintRevealed() && pointHintResult && pointHintResult.key === curPosKey(lastState)) {
         lastThreatSig = null;
         renderPointHint(pointHintResult.res, pointHintResult.fen, lastState);
@@ -472,6 +475,14 @@ export function start(doc = document, opts = {}) {
       panel.setControlsFolded(folded);
     },
     onPointHintRequest: () => { requestPointHint(); },
+    onVisionBranchHover: (branchNum) => {
+      if (disabled || !board || !isMastermind() || !visionActive || !visionBranches.length) return;
+      const next = Number.isFinite(branchNum) && branchNum >= 1 ? Math.floor(branchNum) : null;
+      if (next === visionHighlight) return;
+      visionHighlight = next;
+      const flipped = orientation(lastState?.className || board.className || '') === 'b';
+      try { drawVisionBranches(board, visionBranches, doc, { flipped, highlightBranch: visionHighlight }); } catch { /* ignore */ }
+    },
     lang: currentLang,
     getLang: () => currentLang,
     onLangChange: (l) => {
@@ -487,7 +498,7 @@ export function start(doc = document, opts = {}) {
     panel,
     getLang: () => currentLang,
     instantExplain: explainMove,
-    shouldUseAi: () => useAi && coachingModeReady && (coachingMode === 'full' || isPointHintRevealed()),
+    shouldUseAi: () => useAi && coachingModeReady && (coachingMode === 'full' || coachingMode === 'mastermind' || isPointHintRevealed()),
     explain: (input) => requestRationale(input, { sendMessage: send, fallback: fallbackText }),
   });
 
@@ -498,7 +509,7 @@ export function start(doc = document, opts = {}) {
   let liveShown = null;
   const syncLive = (isActive = active) => {
     let live = false;
-    if (isActive && !disabled && coachingModeReady && (coachingMode === 'full' || coachingMode === 'point') && liveWarningReady && liveWarningOn) {
+    if (isActive && !disabled && coachingModeReady && (coachingMode === 'full' || coachingMode === 'mastermind' || coachingMode === 'point') && liveWarningReady && liveWarningOn) {
       try { live = isLiveGameVsPerson(loc); } catch { /* unknown location: no warning */ }
     }
     if (live === liveShown) return;
@@ -510,7 +521,7 @@ export function start(doc = document, opts = {}) {
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let pointOk = null; // latest okay-move feedback in 'point' mode: { mover, san, ply }
   let lastPointPly = 0;
-  let altAppraisal = null; // latest alternative-move appraisal in 'full' mode
+  let altAppraisal = null; // latest alternative-move appraisal in 'full' / 'mastermind' mode
   let lastFullFeedbackPly = 0;
   const recommendedByKey = new Map();
   const rememberRecommended = (rec) => {
@@ -536,7 +547,7 @@ export function start(doc = document, opts = {}) {
   let blunderTouched = false;
   const isPointCoaching = () => !disabled && active && coachingModeReady && coachingMode === 'point';
   const canRunEngine = () => !disabled && coachingModeReady && (
-    (active && (coachingMode === 'full' || (coachingMode === 'point' && ((blunderReady && blunderOn) || pointHintLoading || isPointHintRevealed()))))
+    (active && (coachingMode === 'full' || coachingMode === 'mastermind' || (coachingMode === 'point' && ((blunderReady && blunderOn) || pointHintLoading || isPointHintRevealed()))))
     || (postGameActive && coachingMode === 'post_game')
   );
   engineGuard = canRunEngine;
@@ -545,7 +556,7 @@ export function start(doc = document, opts = {}) {
     if (!v) return null;
     const soft = isSoftVerdict(v);
     const variant = soft ? `${v.kind}_soft` : v.kind;
-    const revealMove = (coachingMode === 'full' && hintLevelReady && hintLevel === 'full') || isPointHintRevealed();
+    const revealMove = ((coachingMode === 'full' || coachingMode === 'mastermind') && hintLevelReady && hintLevel === 'full') || isPointHintRevealed();
     if (v.kind === 'opp') {
       return { kind: v.kind, variant, severity: soft ? 'soft_blunder' : 'blunder', text: bannerText(v, { revealMove, lang: currentLang }) };
     }
@@ -584,7 +595,7 @@ export function start(doc = document, opts = {}) {
       panel.setBanner(formatPointOkBanner(pointOk));
       return;
     }
-    if (coachingMode === 'full' && altAppraisal && blunderReady && blunderOn && isSuggestionAllowed()) {
+    if ((coachingMode === 'full' || coachingMode === 'mastermind') && altAppraisal && blunderReady && blunderOn && isSuggestionAllowed()) {
       panel.setBanner(formatAltAppraisalBanner(altAppraisal));
       return;
     }
@@ -622,7 +633,125 @@ export function start(doc = document, opts = {}) {
   let lastPieceHintSig = null;
   let pieceHintActive = false;
 
+  let visionGen = 0;
+  let visionActive = false;
+  let visionPosKey = null;
+  let visionInFlightKey = null;
+  let visionResult = null;
+  let visionBranches = [];
+  let visionHighlight = null;
+  let lastVisionRenderSig = null;
+
   let lastState = null;
+
+  const clearVisionUi = () => {
+    visionGen++;
+    visionPosKey = null;
+    visionInFlightKey = null;
+    visionResult = null;
+    visionBranches = [];
+    visionHighlight = null;
+    lastVisionRenderSig = null;
+    if (!visionActive) return;
+    visionActive = false;
+    try { panel.setVisionBranches([]); } catch { /* ignore */ }
+    if (board) { try { clearVisionBranches(board); } catch { /* ignore */ } }
+  };
+
+  const renderVision = (res, fen, state = lastState) => {
+    if (!isMastermind() || !board || (state && state.userTurn)) {
+      clearVisionUi();
+      return;
+    }
+    const flipped = orientation(state?.className || board.className || '') === 'b';
+    const key = positionKey(fen) || fen;
+    const branches = buildVisionBranches(fen, res, { maxBranches: 3, maxPlies: 3, lang: currentLang });
+    if (!branches.length) {
+      clearVisionUi();
+      return;
+    }
+    visionBranches = branches;
+    visionActive = true;
+    lastVisionRenderSig = `${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+    try { panel.setVisionBranches(branches); } catch { /* ignore */ }
+    try { drawVisionBranches(board, branches, doc, { flipped, highlightBranch: visionHighlight }); } catch { /* ignore */ }
+  };
+
+  const syncVision = (state = lastState) => {
+    if (!isMastermind() || !board || !state || state.userTurn || !state.fen) {
+      clearVisionUi();
+      return;
+    }
+    const key = positionKey(state.fen) || state.fen;
+    const flipped = orientation(state.className || board.className || '') === 'b';
+    if (visionResult && visionResult.key === key) {
+      const sig = `${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+      if (!visionActive || sig !== lastVisionRenderSig) {
+        renderVision(visionResult.res, visionResult.fen, state);
+      }
+      return;
+    }
+    const cached = scheduler.lookup(state.fen, 3);
+    if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+      visionPosKey = key;
+      visionInFlightKey = null;
+      visionResult = { fen: state.fen, key, res: cached.res };
+      visionHighlight = null;
+      if (scoreOf(cached.res)) {
+        lastEvalSnapshot = { fen: state.fen, key, res: cached.res };
+        syncEvalBar(state);
+      }
+      renderVision(cached.res, state.fen, state);
+      return;
+    }
+    if (visionInFlightKey === key) return;
+    if (visionPosKey && visionPosKey !== key) {
+      clearVisionUi();
+    }
+    visionPosKey = key;
+    visionInFlightKey = key;
+    const myGen = ++visionGen;
+    const fen = state.fen;
+    scheduler.get(fen, { movetime: 700, multipv: 3, priority: 'high' })
+      .then((res) => {
+        if (myGen !== visionGen) return;
+        const freshState = board ? safe(() => readState(board, doc)) : null;
+        const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+        if (
+          disabled
+          || !active
+          || !freshActive
+          || !coachingModeReady
+          || coachingMode !== 'mastermind'
+          || !board
+          || !freshState
+          || freshState.userTurn
+          || curPosKey(freshState) !== key
+        ) {
+          if (myGen === visionGen) clearVisionUi();
+          return;
+        }
+        visionInFlightKey = null;
+        if (!res || (!res.best && !res.lines?.length)) {
+          clearVisionUi();
+          return;
+        }
+        lastState = freshState;
+        visionResult = { fen, key, res };
+        visionHighlight = null;
+        if (scoreOf(res)) {
+          lastEvalSnapshot = { fen, key, res };
+          syncEvalBar(freshState);
+        }
+        renderVision(res, fen, freshState);
+        try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
+      })
+      .catch((e) => {
+        if (myGen !== visionGen) return;
+        visionInFlightKey = null;
+        if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate] vision', e);
+      });
+  };
 
   const clearPieceHintUi = () => {
     lastPieceHintSig = null;
@@ -1058,14 +1187,14 @@ export function start(doc = document, opts = {}) {
   const showVerdict = (v) => {
     if (disabled) return;
     if (v && coachingMode === 'point' && Number.isFinite(v.gamePly) && v.gamePly < lastPointPly) return;
-    if (v && coachingMode === 'full' && Number.isFinite(v.ply) && v.ply < lastFullFeedbackPly) return;
+    if (v && (coachingMode === 'full' || coachingMode === 'mastermind') && Number.isFinite(v.ply) && v.ply < lastFullFeedbackPly) return;
     const prev = blunder;
     blunder = v && blunderReady && blunderOn && isBlunderAllowed() ? v : null;
     if (blunder) {
       if (coachingMode === 'point') {
         pointOk = null;
         if (Number.isFinite(blunder.gamePly)) lastPointPly = Math.max(lastPointPly, blunder.gamePly);
-      } else if (coachingMode === 'full') {
+      } else if (coachingMode === 'full' || coachingMode === 'mastermind') {
         altAppraisal = null;
         if (Number.isFinite(blunder.ply)) lastFullFeedbackPly = Math.max(lastFullFeedbackPly, blunder.ply);
       }
@@ -1142,7 +1271,7 @@ export function start(doc = document, opts = {}) {
         }
         return;
       }
-      if (coachingMode === 'full' && blunderReady && blunderOn && entry?.mover === 'user') {
+      if ((coachingMode === 'full' || coachingMode === 'mastermind') && blunderReady && blunderOn && entry?.mover === 'user') {
         const entryPly = Number.isFinite(entry.trackerPly) ? entry.trackerPly : entry.ply;
         if (Number.isFinite(entryPly) && tracker.ply - entryPly < 2 && entryPly >= lastFullFeedbackPly) {
           if (entry.classification === 'blunder' || entry.classification === 'soft_blunder') {
@@ -1430,7 +1559,7 @@ export function start(doc = document, opts = {}) {
         ) {
           return;
         }
-        if (expectedCoaching === 'full') {
+        if (expectedCoaching === 'full' || expectedCoaching === 'mastermind') {
           if (!suggestions.hasResult) return;
           const latestCached = suggestions.getCached();
           if (!latestCached || (positionKey(latestCached.fen) || latestCached.fen) !== curKey) return;
@@ -1448,7 +1577,7 @@ export function start(doc = document, opts = {}) {
         if (scoreOf(wideRes)) {
           lastEvalSnapshot = { fen: cachedFen, key: curKey, res: wideRes };
         }
-        if (expectedCoaching === 'full') {
+        if (expectedCoaching === 'full' || expectedCoaching === 'mastermind') {
           suggestions.setResult(wideRes, cachedFen);
         } else {
           pointHintResult = { key: curKey, fen: cachedFen, res: wideRes };
@@ -1541,6 +1670,7 @@ export function start(doc = document, opts = {}) {
     try { evalBar.hide(); } catch { /* ignore */ }
     try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
     clearPreMoveAssist();
+    clearVisionUi();
     pointOk = null;
     lastPointPly = 0;
     altAppraisal = null;
@@ -1621,6 +1751,7 @@ export function start(doc = document, opts = {}) {
     if (mode === 'point') {
       altAppraisal = null;
       lastFullFeedbackPly = 0;
+      clearVisionUi();
       if (changed) {
         clearPointHint({ clearDisplay: true });
         clearPreMoveAssist();
@@ -1650,6 +1781,7 @@ export function start(doc = document, opts = {}) {
     }
     clearPointHint({ clearDisplay: true });
     pointOk = null;
+    if (mode !== 'mastermind') clearVisionUi();
     if (active && board) {
       const cur = lastState || safe(() => readState(board, doc));
       if (cur) lastState = cur;
@@ -1658,6 +1790,13 @@ export function start(doc = document, opts = {}) {
       syncLive(true);
       controller.notify();
       if (lastState) {
+        if (changed && lastState.userTurn && suggestions?.hasResult) {
+          const cached = suggestions.getCached();
+          if (cached && (positionKey(cached.fen) || cached.fen) === curPosKey(lastState)) {
+            suggestions.redraw();
+          }
+        }
+        syncVision(lastState);
         tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
           altAppraisal = null;
@@ -1666,6 +1805,8 @@ export function start(doc = document, opts = {}) {
         const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
         panel.setOpeningVisible(openingPhase);
         if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
+      } else {
+        clearVisionUi();
       }
       syncThreats(lastState);
       syncPieceHint(lastState);
@@ -1675,6 +1816,7 @@ export function start(doc = document, opts = {}) {
       syncEvalBar(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (board && (active || barActive)) {
+      clearVisionUi();
       try {
         refreshBlunderBanner();
         syncEvalBar(null);
@@ -1686,6 +1828,7 @@ export function start(doc = document, opts = {}) {
         panel.reposition();
       } catch { /* ignore */ }
     } else {
+      clearVisionUi();
       syncEvalBar(null);
     }
   }
@@ -1831,6 +1974,7 @@ export function start(doc = document, opts = {}) {
     clearMateUi();
     clearTacticUi();
     clearPlannedUi();
+    clearVisionUi();
     if (!keepRecap) {
       lastFeedbackData = null;
       recorder.reset();
@@ -1868,6 +2012,7 @@ export function start(doc = document, opts = {}) {
       try { clearMateSequence(board); } catch { /* ignore */ }
       try { clearTacticSequence(board); } catch { /* ignore */ }
       try { clearPieceHint(board); } catch { /* ignore */ }
+      try { clearVisionBranches(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && !postGameActive && activeEpoch === myEpoch));
   }
@@ -1938,6 +2083,14 @@ export function start(doc = document, opts = {}) {
       tacticActive = false;
       lastPieceHintSig = null;
       pieceHintActive = false;
+      visionGen++;
+      visionActive = false;
+      visionPosKey = null;
+      visionInFlightKey = null;
+      visionResult = null;
+      visionBranches = [];
+      visionHighlight = null;
+      lastVisionRenderSig = null;
       lastFeedbackData = null;
       aiCache.clear();
       recorder.reset();
@@ -1951,7 +2104,7 @@ export function start(doc = document, opts = {}) {
       cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
       try { evalBar.destroy(); } catch { /* ignore */ }
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearTacticSequence(b); clearPieceHint(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearTacticSequence(b); clearPieceHint(b); clearVisionBranches(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -2065,6 +2218,7 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         controller.notify();
         if (lastState) {
+          syncVision(lastState);
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
           if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
             altAppraisal = null;
@@ -2073,6 +2227,8 @@ export function start(doc = document, opts = {}) {
           const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
           panel.setOpeningVisible(openingPhase);
           if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
+        } else {
+          clearVisionUi();
         }
         syncThreats(lastState);
         syncPieceHint(lastState);

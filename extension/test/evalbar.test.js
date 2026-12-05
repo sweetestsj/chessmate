@@ -276,7 +276,7 @@ test('evalBar settings persistence, settings-ui re-exports, manifest WAR, option
       addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
     };
     if (id === 'provider') node.options = [makeOpt('openai', 'OpenAI'), makeOpt('anthropic', 'Anthropic'), makeOpt('gemini', 'Gemini')];
-    if (id === 'coachingMode') node.options = [makeOpt('full', 'Full overlay'), makeOpt('point', 'Point coaching'), makeOpt('post_game', 'Post-game feedback'), makeOpt('disabled', 'Disabled')];
+    if (id === 'coachingMode') node.options = [makeOpt('mastermind', 'Mastermind'), makeOpt('full', 'Full overlay'), makeOpt('point', 'Point coaching'), makeOpt('post_game', 'Post-game feedback'), makeOpt('disabled', 'Disabled')];
     if (id === 'lang') node.options = [makeOpt('en', 'English (EN)'), makeOpt('ko', '한국어 (Korean)')];
     elems.set(id, node);
   }

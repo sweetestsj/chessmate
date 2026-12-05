@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
   PANEL_POS_KEY, PANEL_WIDTH, normalizePanelPos, clampPanelPos, loadPanelPos, savePanelPos, clearPanelPos, chessComAnalysisUrl,
-  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, COACHING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT, RECAP_ACTION_HEIGHT,
+  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, COACHING_ROW_HEIGHT, BAR_HEIGHT, VISION_EST_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT, RECAP_ACTION_HEIGHT,
 } from '../src/panel.js';
 import { createDom, createClock, tick } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
@@ -2018,4 +2018,156 @@ test('panel: setTacticSequence/getTacticSequence amber TACTIC +X / 전술 +X bad
   assert.equal(dom.runaway, false);
   panel.destroy();
 });
+
+test('panel: setVisionBranches/getVisionBranches SUPERHUMAN VISION / 슈퍼휴먼 비전 chips, hover spotlight, #80 tooltips, VISION_EST_HEIGHT, MO idempotency, and coaching-mode gating (issue #84)', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 760;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  dom.body.appendChild(board);
+
+  let mode = 'mastermind';
+  const hovered = [];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    coachingModes: [
+      { id: 'mastermind', label: 'Mastermind' },
+      { id: 'full', label: 'Full overlay' },
+      { id: 'point', label: 'Point coaching' },
+      { id: 'disabled', label: 'Disabled' },
+    ],
+    getCoachingMode: () => mode,
+    onVisionBranchHover: (b) => hovered.push(b),
+  });
+
+  const branches = [
+    {
+      branch: 1,
+      tier: 1,
+      oppColor: 'b',
+      oppSan: 'Nc6',
+      evalLabel: '+0.8',
+      outcomeTier: 'steady',
+      chipLabel: '1. …Nc6 (+0.8)',
+      lineText: '1... Nc6 2. Bb5 a6',
+      chipBg: 'rgba(6,182,212,0.16)',
+      chipBorder: 'rgba(56,189,248,0.55)',
+      chipText: '#bae6fd',
+      steps: [{ ply: 1, side: 'opp', from: 'b8', to: 'c6', san: 'Nc6', uci: 'b8c6' }],
+    },
+    {
+      branch: 2,
+      tier: 2,
+      oppColor: 'b',
+      oppSan: 'd5',
+      evalLabel: '+1.9',
+      outcomeTier: 'winning',
+      chipLabel: '2. …d5 (+1.9)',
+      lineText: '1... d5 2. exd5 Qxd5',
+      chipBg: 'rgba(16,185,129,0.16)',
+      chipBorder: 'rgba(251,191,36,0.60)',
+      chipText: '#fde68a',
+      steps: [{ ply: 1, side: 'opp', from: 'd7', to: 'd5', san: 'd5', uci: 'd7d5' }],
+    },
+    {
+      branch: 3,
+      tier: 3,
+      oppColor: 'b',
+      oppSan: 'Bc5',
+      evalLabel: '+0.4',
+      outcomeTier: 'steady',
+      chipLabel: '3. …Bc5 (+0.4)',
+      lineText: '1... Bc5 2. c3 Nf6',
+      chipBg: 'rgba(6,182,212,0.16)',
+      chipBorder: 'rgba(56,189,248,0.55)',
+      chipText: '#bae6fd',
+      steps: [{ ply: 1, side: 'opp', from: 'f8', to: 'c5', san: 'Bc5', uci: 'f8c5' }],
+    },
+  ];
+
+  panel.setBarVisible(true, 'Waiting for opponent…');
+  const root = findPanel(dom.doc);
+  const topIdle = parseFloat(root.style.top);
+
+  panel.setVisionBranches(branches);
+  const topWithVision = parseFloat(root.style.top);
+  assert.equal(topIdle - topWithVision, VISION_EST_HEIGHT, 'place() accounts for VISION_EST_HEIGHT (58px)');
+  assert.equal(panel.getVisionBranches().length, 3);
+
+  const visionEl = root.querySelector('[data-chessmate-vision-panel]');
+  const badgeEl = root.querySelector('[data-chessmate-vision-badge]');
+  const chip1 = root.querySelector('[data-chessmate-vision-chip="1"]');
+  const chip2 = root.querySelector('[data-chessmate-vision-chip="2"]');
+  const chip3 = root.querySelector('[data-chessmate-vision-chip="3"]');
+  assert.equal(visionEl.style.display, 'flex');
+  assert.equal(badgeEl.textContent, 'SUPERHUMAN VISION');
+  assert.equal(badgeEl.getAttribute('title'), 'Superhuman Vision future paths');
+  assert.equal(chip1.textContent, '1. …Nc6 (+0.8)');
+  assert.equal(chip2.textContent, '2. …d5 (+1.9)');
+  assert.equal(chip3.textContent, '3. …Bc5 (+0.4)');
+  assert.equal(chip2.getAttribute('data-chessmate-vision-outcome'), 'winning');
+  assert.match(chip2.getAttribute('title'), /Winning edge/);
+  assert.match(chip2.getAttribute('title'), /1\.\.\. d5 2\. exd5 Qxd5/);
+
+  // Hovering chip 2 spotlights branch 2 and dims siblings; leaving restores all 3
+  chip2.dispatchEvent({ type: 'mouseenter' });
+  assert.deepEqual(hovered, [2]);
+  assert.equal(chip2.getAttribute('data-chessmate-vision-active'), 'true');
+  assert.equal(chip1.style.opacity, '0.52');
+  assert.equal(chip2.style.opacity, '1');
+  chip2.dispatchEvent({ type: 'mouseleave' });
+  assert.deepEqual(hovered, [2, null]);
+  assert.equal(chip2.getAttribute('data-chessmate-vision-active'), null);
+  assert.equal(chip1.style.opacity, '1');
+
+  // Live EN <-> KO localization updates badge and outcome tooltips without losing branches
+  panel.setLang('ko');
+  assert.equal(badgeEl.textContent, '슈퍼휴먼 비전');
+  assert.equal(badgeEl.getAttribute('title'), '슈퍼휴먼 비전 예상 변화 수순');
+  assert.match(chip2.getAttribute('title'), /우세 국면/);
+  panel.setLang('en');
+  assert.equal(badgeEl.textContent, 'SUPERHUMAN VISION');
+
+  // MO idempotency: repeated setVisionBranches / setLang calls queue 0 mutations
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 30; i++) {
+    panel.setVisionBranches(branches);
+    panel.setLang('en');
+  }
+  assert.equal(spy.queue.length, 0, 'repeated setVisionBranches/setLang calls queue 0 DOM mutations');
+
+  // Collapsed panel hides vision & clears tooltips; expanding restores
+  panel.setCollapsed(true);
+  assert.equal(visionEl.style.display, 'none');
+  assert.equal(badgeEl.getAttribute('title'), null);
+  assert.equal(chip1.getAttribute('title'), null);
+  panel.setCollapsed(false);
+  assert.equal(visionEl.style.display, 'flex');
+  assert.ok(chip1.getAttribute('title'));
+
+  // panel.clear() preserves visionBranches (turn.js calls clear() on transition to opponent turn!)
+  panel.clear();
+  assert.equal(panel.getVisionBranches().length, 3);
+  assert.equal(visionEl.style.display, 'flex');
+
+  // Switching coachingMode away from mastermind clears vision completely
+  mode = 'full';
+  panel.setCoachingMode('full');
+  assert.equal(panel.getVisionBranches().length, 0);
+  assert.equal(visionEl.style.display, 'none');
+  assert.equal(badgeEl.getAttribute('title'), null);
+  assert.equal(chip1.getAttribute('title'), null);
+
+  // Calling setVisionBranches while in 'full' ignores and stays hidden
+  panel.setVisionBranches(branches);
+  assert.equal(panel.getVisionBranches().length, 0);
+  assert.equal(visionEl.style.display, 'none');
+
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});
+
 

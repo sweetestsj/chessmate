@@ -77,6 +77,7 @@ const PLANNED_ATTR = 'data-chessmate-planned-threats';
 const MATE_SEQ_ATTR = 'data-chessmate-mate-seq';
 const TACTIC_SEQ_ATTR = 'data-chessmate-tactic-seq';
 const PIECE_HINT_ATTR = 'data-chessmate-piece-hint';
+const VISION_ATTR = 'data-chessmate-vision';
 
 const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs && attr in c.attrs);
 const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
@@ -88,7 +89,8 @@ const hasAnyLayer = (svg) => !!(
   findChild(svg, PLANNED_ATTR) ||
   findChild(svg, MATE_SEQ_ATTR) ||
   findChild(svg, TACTIC_SEQ_ATTR) ||
-  findChild(svg, PIECE_HINT_ATTR)
+  findChild(svg, PIECE_HINT_ATTR) ||
+  findChild(svg, VISION_ATTR)
 );
 
 function anim(doc, tag, attrs) {
@@ -955,7 +957,236 @@ export function drawPieceHint(boardEl, square, docOrOpts = boardEl?.ownerDocumen
   return svg;
 }
 
-/** Stateful overlay controller wrapping all seven independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, tactic sequence, piece hint). */
+// ---- Superhuman Vision branching future paths layer (issue #84) ---------------------------------------------
+
+/** Remove Superhuman Vision branching overlay. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearVisionBranches(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, VISION_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace up to 3 Superhuman Vision branching future paths on an isolated <g data-chessmate-vision> layer.
+ *  - Opponent moves (`side === 'opp'`): dashed arrow; user follow-ups (`side === 'user'`): solid arrow.
+ *  - Likelihood tier (1/2/3): thickness & progressive opacity (#1 0.80->0.55, #2 0.50->0.32, #3 0.30->0.20).
+ *  - Outcome tier (user POV): gold/emerald (`winning`), cyan/blue (`steady`), rose/amber (`counterplay`).
+ *  - Optional `highlightBranch` (1-based branch number 1..3) spotlights one branch and dims others.
+ * Flip-aware, pointer-events none, respects prefers-reduced-motion, and isolated from all other layers.
+ */
+export function drawVisionBranches(boardEl, branches, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  const rawList = Array.isArray(branches) ? branches : branches?.branches;
+  if (!Array.isArray(rawList) || !rawList.length) {
+    clearVisionBranches(boardEl);
+    return null;
+  }
+
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+  const rawHighlight = opts.highlightBranch;
+  const highlightBranch = Number.isFinite(rawHighlight) && rawHighlight >= 1 ? Math.floor(rawHighlight) : null;
+
+  const tierDefaults = {
+    1: { oppWidth: 2.8, userWidth: 2.4, opacityStart: 0.80, opacityEnd: 0.55, badgeRadius: 3.3 },
+    2: { oppWidth: 2.0, userWidth: 1.7, opacityStart: 0.50, opacityEnd: 0.32, badgeRadius: 3.0 },
+    3: { oppWidth: 1.35, userWidth: 1.2, opacityStart: 0.30, opacityEnd: 0.20, badgeRadius: 2.7 },
+  };
+  const outcomeDefaults = {
+    winning: { stroke: '#10b981', badgeFill: '#059669', badgeStroke: '#fbbf24' },
+    steady: { stroke: '#06b6d4', badgeFill: '#0284c7', badgeStroke: '#bae6fd' },
+    counterplay: { stroke: '#f43f5e', badgeFill: '#e11d48', badgeStroke: '#fb923c' },
+  };
+  const headDimsFor = (tier, isOpp) => {
+    if (tier === 1) return isOpp ? { headLength: 5.0, headWidth: 6.4 } : { headLength: 4.6, headWidth: 5.8 };
+    if (tier === 2) return isOpp ? { headLength: 4.3, headWidth: 5.2 } : { headLength: 4.0, headWidth: 4.8 };
+    return isOpp ? { headLength: 3.7, headWidth: 4.4 } : { headLength: 3.5, headWidth: 4.2 };
+  };
+
+  const prepared = [];
+  for (let i = 0; i < rawList.length && prepared.length < 3; i++) {
+    const b = rawList[i];
+    if (!b || !Array.isArray(b.steps) || !b.steps.length) continue;
+    const branchNum = Number.isFinite(b.branch) && b.branch >= 1 ? Math.floor(b.branch) : prepared.length + 1;
+    const tier = Number.isFinite(b.tier) ? Math.min(3, Math.max(1, Math.floor(b.tier))) : Math.min(3, branchNum);
+    const tierSpec = tierDefaults[tier];
+    const outcomeTier = b.outcomeTier === 'winning' || b.outcomeTier === 'steady' ? b.outcomeTier : 'counterplay';
+    const outSpec = outcomeDefaults[outcomeTier];
+    const color = typeof b.color === 'string' && b.color ? b.color : outSpec.stroke;
+    const badgeFill = typeof b.badgeFill === 'string' && b.badgeFill ? b.badgeFill : outSpec.badgeFill;
+    const badgeStroke = typeof b.badgeStroke === 'string' && b.badgeStroke ? b.badgeStroke : outSpec.badgeStroke;
+    const badgeRadius = Number.isFinite(b.badgeRadius) ? b.badgeRadius : tierSpec.badgeRadius;
+
+    const isHighlighted = highlightBranch !== null && branchNum === highlightBranch;
+    const isDimmed = highlightBranch !== null && branchNum !== highlightBranch;
+
+    const steps = [];
+    for (let j = 0; j < b.steps.length; j++) {
+      const s = b.steps[j];
+      if (!s || typeof s.from !== 'string' || typeof s.to !== 'string') continue;
+      const ply = Number.isFinite(s.ply) && s.ply >= 1 ? Math.floor(s.ply) : j + 1;
+      const side = s.side === 'user' || s.side === 'opp' ? s.side : (ply % 2 === 1 ? 'opp' : 'user');
+      const isOpp = side === 'opp';
+      const baseWidth = Number.isFinite(s.strokeWidth) ? s.strokeWidth : (isOpp ? tierSpec.oppWidth : tierSpec.userWidth);
+      const width = isHighlighted ? f(baseWidth + 0.35) : baseWidth;
+      const hd = headDimsFor(tier, isOpp);
+      const geo = arrowGeometry(s.from, s.to, orient, { width, ...hd, startInset: 2 });
+      if (!geo) continue;
+      const tFrac = b.steps.length <= 1 ? 0 : j / (b.steps.length - 1);
+      const baseOp = Number.isFinite(s.opacity)
+        ? s.opacity
+        : f(tierSpec.opacityStart + (tierSpec.opacityEnd - tierSpec.opacityStart) * tFrac);
+      let opacity = Math.max(0.1, Math.min(1, f(baseOp)));
+      if (isHighlighted) opacity = Math.min(1, f(Math.max(baseOp, 0.94 - j * 0.08)));
+      else if (isDimmed) opacity = Math.max(0.1, f(baseOp * 0.28));
+      steps.push({ ply, side, isOpp, geo, opacity });
+    }
+    if (!steps.length) continue;
+    prepared.push({
+      branchNum,
+      tier,
+      outcomeTier,
+      color,
+      badgeFill,
+      badgeStroke,
+      badgeRadius,
+      isHighlighted,
+      isDimmed,
+      steps,
+    });
+  }
+
+  if (!prepared.length) {
+    clearVisionBranches(boardEl);
+    return null;
+  }
+
+  // Paint lower-priority/dimmed branches first so branch #1 (or spotlighted branch) renders cleanly on top.
+  const ordered = prepared.slice().sort((a, b) => {
+    if (a.isHighlighted !== b.isHighlighted) return a.isHighlighted ? 1 : -1;
+    return b.branchNum - a.branchNum;
+  });
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, VISION_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(VISION_ATTR, '1');
+  g.setAttribute('pointer-events', 'none');
+  if (highlightBranch != null) g.setAttribute('data-chessmate-vision-highlight', String(highlightBranch));
+
+  const placedBadges = [];
+  const pickBadgePos = (geo, defaultT) => {
+    const x1 = geo.line.x1, y1 = geo.line.y1, x2 = geo.line.x2, y2 = geo.line.y2;
+    const shaftLen = Math.hypot(x2 - x1, y2 - y1);
+    const pt = (t) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t });
+    const cands = shaftLen >= 14 ? [defaultT, 0.28, 0.56, 0.72, 0.42] : [defaultT, 0.25, 0.65];
+    let bestPt = pt(defaultT);
+    let bestMinDist = -1;
+    for (const t of cands) {
+      const p = pt(t);
+      const minDist = placedBadges.length
+        ? Math.min(...placedBadges.map((b) => Math.hypot(b.x - p.x, b.y - p.y)))
+        : Infinity;
+      if (minDist >= 5.5) {
+        placedBadges.push(p);
+        return p;
+      }
+      if (minDist > bestMinDist) {
+        bestMinDist = minDist;
+        bestPt = p;
+      }
+    }
+    placedBadges.push(bestPt);
+    return bestPt;
+  };
+
+  for (const br of ordered) {
+    const branchG = doc.createElementNS(NS, 'g');
+    branchG.setAttribute('data-chessmate-vision-branch', String(br.branchNum));
+    branchG.setAttribute('data-chessmate-vision-tier', String(br.tier));
+    branchG.setAttribute('data-chessmate-vision-outcome', br.outcomeTier);
+    if (br.isHighlighted) branchG.setAttribute('data-chessmate-vision-highlighted', 'true');
+    else if (br.isDimmed) branchG.setAttribute('data-chessmate-vision-dimmed', 'true');
+
+    for (let si = 0; si < br.steps.length; si++) {
+      const st = br.steps[si];
+      const stepG = doc.createElementNS(NS, 'g');
+      stepG.setAttribute('data-chessmate-vision-step', String(st.ply));
+      stepG.setAttribute('data-chessmate-vision-side', st.side);
+      stepG.setAttribute('opacity', String(st.opacity));
+
+      const line = doc.createElementNS(NS, 'line');
+      for (const [k, v] of Object.entries(st.geo.line)) line.setAttribute(k, String(v));
+      line.setAttribute('stroke', br.color);
+      line.setAttribute('stroke-width', String(st.geo.strokeWidth));
+      line.setAttribute('stroke-linecap', 'round');
+      if (st.isOpp) line.setAttribute('stroke-dasharray', '3.6 2.6');
+
+      const head = doc.createElementNS(NS, 'polygon');
+      head.setAttribute('points', st.geo.headPoints);
+      head.setAttribute('fill', br.color);
+
+      stepG.appendChild(line);
+      stepG.appendChild(head);
+
+      if (si === 0) {
+        const bp = pickBadgePos(st.geo, 0.36);
+        const badge = doc.createElementNS(NS, 'circle');
+        badge.setAttribute('data-chessmate-vision-marker', String(br.branchNum));
+        badge.setAttribute('cx', String(f(bp.x)));
+        badge.setAttribute('cy', String(f(bp.y)));
+        badge.setAttribute('r', String(br.badgeRadius));
+        badge.setAttribute('fill', br.badgeFill);
+        badge.setAttribute('stroke', br.badgeStroke);
+        badge.setAttribute('stroke-width', '0.65');
+        if (!reduced && (br.isHighlighted || (highlightBranch === null && br.branchNum === 1))) {
+          badge.appendChild(anim(doc, 'animate', {
+            attributeName: 'r',
+            values: `${br.badgeRadius};${f(br.badgeRadius + 0.55)};${br.badgeRadius}`,
+            dur: '1.4s',
+            repeatCount: 'indefinite',
+          }));
+        }
+        const txt = doc.createElementNS(NS, 'text');
+        txt.setAttribute('x', String(f(bp.x)));
+        txt.setAttribute('y', String(f(bp.y + 1.3)));
+        txt.setAttribute('text-anchor', 'middle');
+        txt.setAttribute('font-size', '3.8');
+        txt.setAttribute('font-weight', '800');
+        txt.setAttribute('fill', '#ffffff');
+        txt.setAttribute('font-family', 'system-ui, sans-serif');
+        txt.textContent = String(br.branchNum);
+        stepG.appendChild(badge);
+        stepG.appendChild(txt);
+      }
+
+      branchG.appendChild(stepG);
+    }
+
+    g.appendChild(branchG);
+  }
+
+  svg.appendChild(g);
+  return svg;
+}
+
+/** Stateful overlay controller wrapping all eight independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, tactic sequence, piece hint, vision branches). */
 export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
   return {
     updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
@@ -1008,6 +1239,13 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       return drawPieceHint(boardEl, square, doc, o);
     },
     clearPieceHint: () => clearPieceHint(boardEl),
+    drawVisionBranches: (branches, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawVisionBranches(boardEl, branches, doc, o);
+    },
+    clearVisionBranches: () => clearVisionBranches(boardEl),
     clear: () => {
       removeArrow(boardEl);
       clearBlunderMarks(boardEl);
@@ -1016,6 +1254,7 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
       clearMateSequence(boardEl);
       clearTacticSequence(boardEl);
       clearPieceHint(boardEl);
+      clearVisionBranches(boardEl);
     },
   };
 }

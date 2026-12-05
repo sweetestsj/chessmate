@@ -265,3 +265,12 @@ If the tab still freezes, capture one of:
 3. Run `window.__chessmateDiag()` (and enable *Verbose* logs to see `[ChessMate] game-active: <bool> reasons=[...]`).
 4. Paste the JSON output into bug reports (contains `pathname`, `active`, `reasons`, `signals`, `board`, and short sanitized `candidates` — never API keys, storage, or full page text).
 
+### Mastermind Coaching Mode & Superhuman Vision (M7.10 / issue #84)
+- [ ] **Defaults preserved:** Fresh install keeps Coaching Mode = `Full overlay` (`full`) and Play Mode = `Orthodox` (`orthodox`).
+- [ ] **Coaching mode selector:** Both the floating panel (`Coaching mode` / `코칭 모드`) and Options page (`options.html`) list `Mastermind` (`마스터마인드`) alongside `Full overlay`, `Point coaching`, `Post-game feedback`, and `Disabled`.
+- [ ] **Your turn (`Mastermind`):** Behaves like `Full overlay` — renders best-move arrow, WHY explanation, Threat Alerts, Piece/Hint Ladder, Blunder verdicts + Alternative Move Appraisal, `MATE IN X`, `TACTIC +X`, and `ThreatPlanner` planted threats, with zero Vision overlays shown.
+- [ ] **Opponent's turn (`Mastermind`):** Runs a single `MultiPV = 3` search (`movetime: 700`) and draws up to 3 branching future paths (`oppReply -> yourReply -> oppFollowup`) with dashed opponent arrows, solid user follow-ups, likelihood-tier thickness/opacity (`#1` > `#2` > `#3`), user-POV outcome colors (emerald/gold winning edge, cyan/blue steady advantage, rose/amber sharp counterplay), and numbered `1`/`2`/`3` markers.
+- [ ] **Panel chips & hover spotlight:** `SUPERHUMAN VISION` (`슈퍼휴먼 비전`) shows up to 3 compact branch chips (`1. …Nc6 (+0.8)`, etc.). Hovering or focusing a chip spotlights that branch on the board and dims siblings; leaving restores all 3 with 0 extra Stockfish calls.
+- [ ] **EN <-> 한국어 & cleanup gating:** Live language switching updates `슈퍼휴먼 비전` / outcome tooltips with 0 extra Stockfish calls; Vision clears cleanly as soon as it becomes your turn, on game end / `#22` inactive lobby states, or when switching away from `Mastermind`.
+
+
