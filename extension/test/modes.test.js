@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid, selectDominate,
   applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, WIDE_MULTIPV, modeList,
-  loadMode, saveMode, createSuggestionController, hasDominationTargets } from '../src/modes.js';
+  loadMode, saveMode, createSuggestionController, hasDominationTargets, seeOnSquare } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
 import { buildPrompt, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 import { realEngine } from './sf-helper.js';
+import { applyMove } from '../src/san.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -336,7 +337,8 @@ test('mode registry lists all 6 vibes and normalizes cleanly', () => {
   assert.equal(DEFENSIVE.maxLossCp, 50);
   assert.equal(SOLID.maxLossCp, 40);
   assert.equal(DOMINATE.maxLossCp, 50);
-  assert.equal(DOMINATE.dominateWinFloorCp, 500);
+  assert.equal(DOMINATE.dominateWinFloorCp, 350);
+  assert.equal(DOMINATE.dominateCandFloorCp, 300);
 });
 
 test('aggressiveScore, defensiveScore, and solidScore reward their respective themes and penalize antitheses', () => {
@@ -596,12 +598,20 @@ test('selectDominate: close-position soundness, winning queen-promo/passed-pawn 
   assert.equal(pickPassed.idea, 'pawn-queening');
   assert.equal(pickPassed.suppressMate, true);
 
-  // Drops below 500 cp (< dominateWinFloorCp) -> REJECTED!
-  const rDropBelow500 = res([
+  // 450 cp candidate (>= 300 cp floor) accepted, while dropping below 300 cp (< dominateCandFloorCp) -> REJECTED!
+  const rAccept450 = res([
     line('b2b7', 950, 1),
     line('a6a7', 450, 2),
   ], passed7Fen);
-  assert.equal(selectDominate(rDropBelow500, passed7Fen).fallback, true);
+  const pick450 = selectDominate(rAccept450, passed7Fen);
+  assert.equal(pick450.fallback, false);
+  assert.equal(uci(pick450), 'a6a7');
+
+  const rDropBelow300 = res([
+    line('b2b7', 950, 1),
+    line('a6a7', 250, 2),
+  ], passed7Fen);
+  assert.equal(selectDominate(rDropBelow300, passed7Fen).fallback, true);
 
   // 3. Stalemate & counter-mate rejections (both evalCp === 0, mate <= 0, AND actual board stalemate!)
   const stalemateTrapFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
@@ -722,10 +732,20 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.equal(uci(pickPrefPawn), 'f2f4');
   assert.equal(pickPrefPawn.suppressMate, true);
 
-  const pickPrefQuiet = selectDominate(res([
+  const pickPrefStrictPromo = selectDominate(res([
     line('e2e8', null, 1, { mate: 1 }),
     line('g1f1', 950, 2),
   ], prefFen), prefFen);
+  assert.equal(uci(pickPrefStrictPromo), 'a7a8q');
+  assert.equal(pickPrefStrictPromo.fallback, false);
+  assert.equal(pickPrefStrictPromo.suppressMate, true);
+
+  // When no promotion, safe capture, or pawn push exists, Dominate still prefers quiet non-mate over mate-in-1
+  const quietPrefFen = '2b3k1/8/8/8/8/8/3RQ3/6K1 w - - 0 1';
+  const pickPrefQuiet = selectDominate(res([
+    line('e2e8', null, 1, { mate: 1 }),
+    line('g1f1', 950, 2),
+  ], quietPrefFen), quietPrefFen);
   assert.equal(uci(pickPrefQuiet), 'g1f1');
   assert.equal(pickPrefQuiet.suppressMate, true);
 
@@ -777,11 +797,14 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.equal(uci(pickFallbackOverStale), 'e6g6');
 
   const stalemateWithPawnFen = '8/P4K1k/4Q3/8/8/8/1P6/8 w - - 0 1';
-  const pickNoStale = selectDominate(res([line('e6g6', null, 1, { mate: 1 })], stalemateWithPawnFen), stalemateWithPawnFen);
+  const pickNoStale = selectDominate(res([
+    line('e6g6', null, 1, { mate: 1 }),
+    line('e6f5', null, 2, { mate: 2 }),
+  ], stalemateWithPawnFen), stalemateWithPawnFen);
   assert.equal(pickNoStale.fallback, false);
   assert.equal(pickNoStale.suppressMate, true);
   assert.notEqual(uci(pickNoStale), 'a7a8q');
-  assert.equal(uci(pickNoStale), 'b2b3');
+  assert.equal(uci(pickNoStale), 'b2b4');
 
   // (b) Never hangs Q to capture guarded pawn (Rb8 guards b7), picks safe pawn push instead
   const hangingCapFen = '1r4k1/1p3ppp/4Q3/8/8/8/PQQQ2K1/8 w - - 0 1';
@@ -796,9 +819,10 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.notEqual(uci(pickSafeOverHang), 'b2b7');
 
   // (c) Never plays passed pawn push (e2) that opens Qa6-f1# opponent mate-in-1; picks non-passed safe pawn (b2b4) instead
-  const oppMateTrapFen = '6k1/1p4pp/q1p5/8/8/8/1P1nP1NR/7K w - - 0 1';
+  const oppMateTrapFen = '6k1/1p4pp/q1p5/8/8/6RQ/1P1nP1NR/2B4K w - - 0 1';
   const pickAvoidOppMate = selectDominate(res([
-    line('h2h7', null, 1, { mate: 1 }),
+    line('h3h7', null, 1, { mate: 1 }),
+    line('h3c8', null, 2, { mate: 1 }),
   ], oppMateTrapFen), oppMateTrapFen);
   assert.equal(pickAvoidOppMate.fallback, false);
   assert.equal(pickAvoidOppMate.suppressMate, true);
@@ -864,9 +888,10 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.equal(uci(pickPromoOverEqual), 'a7a8q');
 
   // (c) allLinesMateIn1 rejects moves that abandon defender / hang stationary valuable piece (Q/R/B/N)
-  const abandonDefenderFen = '6rk/p4ppp/1b6/8/3N4/Q3P3/7P/6K1 w - - 0 1';
+  const abandonDefenderFen = '6rk/p4ppp/1b6/8/3N4/Q3P3/7P/R5K1 w - - 0 1';
   const pickKeepDefender = selectDominate(res([
     line('a3a4', null, 1, { mate: 1 }),
+    line('a3a5', null, 2, { mate: 1 }),
   ], abandonDefenderFen), abandonDefenderFen);
   assert.equal(pickKeepDefender.fallback, false);
   assert.equal(pickKeepDefender.suppressMate, true);
@@ -897,6 +922,165 @@ test('selectDominate avoids mate-in-1 when targets remain, falls back across leg
   assert.equal(pickMate3Fb.fallbackReason, 'forced-mate');
   assert.equal(pickMate3Fb.suppressMate, true);
   assert.equal(pickMate3Fb.note, '');
+});
+
+test('Issue #74: Dominate strictly prioritizes Queen promotions, safe captures, and pawn pushes over mate-in-X and activates at >= 350 cp', () => {
+  // 1. Mate-in-2/3 where all 5 MultiPV lines are mating checks/king-hunts -> finds Queen promotion via legalMoves
+  const m2PromoFen = '2b3k1/P4ppp/8/8/8/8/1P2Q3/6K1 w - - 0 1';
+  const m2PromoPick = selectDominate(res([
+    line('e2e7', null, 1, { mate: 2 }),
+    line('e2e6', null, 2, { mate: 2 }),
+    line('e2e5', null, 3, { mate: 2 }),
+    line('e2e4', null, 4, { mate: 3 }),
+    line('e2d3', null, 5, { mate: 3 }),
+  ], m2PromoFen), m2PromoFen);
+  assert.equal(uci(m2PromoPick), 'a7a8q');
+  assert.equal(m2PromoPick.fallback, false);
+  assert.equal(m2PromoPick.suppressMate, true);
+
+  // 2. Top line is a mating capture (mate: 3) while MultiPV omits safe Queen promotion (and a7a8q hangs to Qb8) -> picks safe a7b8q
+  const m3PromoCapFen = '1q1r2k1/P4ppp/8/8/8/8/4RPPP/3QR1K1 w - - 0 1';
+  const m3PromoCapPick = selectDominate(res([
+    line('d1d8', null, 1, { mate: 3 }),
+    line('e2e8', null, 2, { mate: 2 }),
+    line('d1d7', null, 3, { mate: 3 }),
+    line('d1a4', null, 4, { mate: 3 }),
+    line('d1c1', null, 5, { mate: 3 }),
+  ], m3PromoCapFen), m3PromoCapFen);
+  assert.equal(uci(m3PromoCapPick), 'a7b8q');
+  assert.equal(m3PromoCapPick.fallback, false);
+  assert.equal(m3PromoCapPick.suppressMate, true);
+  assert.equal(m3PromoCapPick.idea, 'queen-promotion');
+
+  // 3. Mate-in-2/3 where all 5 MultiPV lines are mate >= 2 (no promotion) -> picks safe enemy capture b2b7 via legalMoves
+  const m2CapFen = '6k1/1p3pp1/6p1/8/8/4Q3/1R2Q1K1/8 w - - 0 1';
+  const m2CapPick = selectDominate(res([
+    line('e3h3', null, 1, { mate: 2 }),
+    line('e3g5', null, 2, { mate: 2 }),
+    line('e3g3', null, 3, { mate: 2 }),
+    line('b2b4', null, 4, { mate: 3 }),
+    line('b2c2', null, 5, { mate: 3 }),
+  ], m2CapFen), m2CapFen);
+  assert.equal(uci(m2CapPick), 'b2b7');
+  assert.equal(m2CapPick.fallback, false);
+  assert.equal(m2CapPick.suppressMate, true);
+  assert.equal(m2CapPick.idea, 'material-crush');
+
+  // 4. Mate-in-2/3 where all 5 MultiPV lines are mate >= 2 (no promo/safe capture) -> picks safe friendly pawn push a2a4
+  const m2PawnFen = '6k1/5pp1/6p1/8/8/3Q4/P3Q1K1/8 w - - 0 1';
+  const m2PawnPick = selectDominate(res([
+    line('e2e8', null, 1, { mate: 2 }),
+    line('d3h3', null, 2, { mate: 2 }),
+    line('d3f3', null, 3, { mate: 2 }),
+    line('d3b1', null, 4, { mate: 3 }),
+    line('d3a3', null, 5, { mate: 3 }),
+  ], m2PawnFen), m2PawnFen);
+  assert.equal(uci(m2PawnPick), 'a2a4');
+  assert.equal(m2PawnPick.fallback, false);
+  assert.equal(m2PawnPick.suppressMate, true);
+
+  // 5. Equal-exchange SEE=0 capture (e4c5 defended by Rd5) and en-passant double-push trap (a2a4 into b4xa3) are rejected in legalMoves scan
+  const seeTrapFen = '4k3/8/8/2nr4/1p2N3/6Q1/P6P/5R1K w - - 0 1';
+  const seeTrapPick = selectDominate(res([
+    line('f1f8', null, 1, { mate: 2 }),
+    line('g3g8', null, 2, { mate: 2 }),
+    line('f1f7', null, 3, { mate: 3 }),
+  ], seeTrapFen), seeTrapFen);
+  // e4c5 is even trade (see=0); a2a3/a2a4 lose to b4xa3 (incl. ep); only safe pawn push is h2h4
+  assert.equal(uci(seeTrapPick), 'h2h4');
+  assert.equal(seeTrapPick.fallback, false);
+  assert.equal(seeTrapPick.suppressMate, true);
+
+  // En passant double-push trap alone: when a2a4 allows b4a3 ep (and a2a3 is attacked by b4), neither is chosen
+  const epOnlyFen = '4k3/8/8/8/1p6/8/P4Q2/5RK1 w - - 0 1';
+  const epOnlyPick = selectDominate(res([
+    line('f2f7', null, 1, { mate: 2 }),
+    line('f2f8', null, 2, { mate: 2 }),
+  ], epOnlyFen), epOnlyFen);
+  assert.notEqual(uci(epOnlyPick), 'a2a4');
+  assert.notEqual(uci(epOnlyPick), 'a2a3');
+  assert.equal(epOnlyPick.fallback, true);
+  assert.equal(epOnlyPick.suppressMate, true);
+
+  // 6. +400 cp threshold (>= 350 win floor, >= 300 candidate floor): minor piece up activates domination even outside maxLossCp=50
+  const plus400Fen = '4k3/1p3ppp/8/8/8/4N3/P3P1PP/4K3 w - - 0 1';
+  const pickAt400 = selectDominate(res([
+    line('e3f5', 400, 1),
+    line('e3c4', 395, 2),
+    line('a2a4', 315, 3),
+  ], plus400Fen), plus400Fen);
+  assert.equal(uci(pickAt400), 'a2a4');
+  assert.equal(pickAt400.fallback, false);
+  assert.equal(pickAt400.suppressMate, true);
+
+  // Candidate below 300 cp candidate floor is rejected and prevents blind legalMoves override when MultiPV tail drops < 300 cp
+  const pickRejectSub300 = selectDominate(res([
+    line('e3f5', 400, 1),
+    line('a2a3', 280, 2),
+  ], plus400Fen), plus400Fen);
+  assert.notEqual(uci(pickRejectSub300), 'a2a3');
+  assert.equal(uci(pickRejectSub300), 'e3f5');
+  assert.equal(pickRejectSub300.fallback, true);
+  assert.equal(pickRejectSub300.suppressMate, true);
+
+  // With only +3 material (< 5 pawns), quiet MultiPV does NOT blindly scan legalMoves; with +5 material (Rook up), non-mate MultiPV still keeps Stockfish lines while forced-mate MultiPV scans legalMoves to find a2a4
+  const pickNoScanUnder5 = selectDominate(res([
+    line('e3f5', 400, 1),
+    line('e3c4', 395, 2),
+  ], plus400Fen), plus400Fen);
+  assert.equal(uci(pickNoScanUnder5), 'e3f5');
+  assert.equal(pickNoScanUnder5.fallback, true);
+
+  const plus500RookFen = '4k3/1p3ppp/8/8/8/4R3/P3P1PP/4K3 w - - 0 1';
+  const pickNoScanNonMate = selectDominate(res([
+    line('e3e5', 450, 1),
+    line('e3c3', 440, 2),
+  ], plus500RookFen), plus500RookFen);
+  assert.equal(uci(pickNoScanNonMate), 'e3e5');
+  assert.equal(pickNoScanNonMate.fallback, true);
+
+  const pickScanAtPlus5 = selectDominate(res([
+    line('e3e7', null, 1, { mate: 3 }),
+    line('e3c3', 440, 2),
+  ], plus500RookFen), plus500RookFen);
+  assert.equal(uci(pickScanAtPlus5), 'a2a4');
+  assert.equal(pickScanAtPlus5.fallback, false);
+  assert.equal(pickScanAtPlus5.suppressMate, true);
+
+  // Top +320 cp (< 350 win floor) uses close-game guardrails (maxLossCp: 50) and keeps suppressMate: false
+  const close320Pick = selectDominate(res([
+    line('e3f5', 320, 1),
+    line('a2a4', 250, 2),
+  ], plus400Fen), plus400Fen);
+  assert.equal(close320Pick.suppressMate, false);
+  assert.equal(close320Pick.fallback, true);
+
+  // 7. Black-to-move symmetry: mate-in-2 lines omit Black's safe non-mating promotion a2a1q
+  const blackM2Fen = '6k1/8/8/8/8/2q5/p3r2N/6K1 b - - 0 1';
+  const blackM2Pick = selectDominate(res([
+    line('e2e1', null, 1, { mate: 2 }),
+    line('c3e1', null, 2, { mate: 2 }),
+    line('c3g3', null, 3, { mate: 2 }),
+  ], blackM2Fen), blackM2Fen);
+  assert.equal(uci(blackM2Pick), 'a2a1q');
+  assert.equal(blackM2Pick.fallback, false);
+  assert.equal(blackM2Pick.suppressMate, true);
+
+  // 8. hasDominationTargets === false (lone enemy king + 0 friendly pawns) delivers checkmate with suppressMate: false
+  const loneKingFen = '6k1/8/6K1/8/8/8/8/R7 w - - 0 1';
+  const lonePick = selectDominate(res([
+    line('a1a8', null, 1, { mate: 1 }),
+    line('a1a2', 9900, 2),
+  ], loneKingFen), loneKingFen);
+  assert.equal(uci(lonePick), 'a1a8');
+  assert.equal(lonePick.suppressMate, false);
+
+  // 9. Getting mated (mate < 0) never sets suppressMate
+  const gettingMated = selectDominate(res([
+    line('e3f5', null, 1, { mate: -2 }),
+    line('a2a4', null, 2, { mate: -1 }),
+  ], plus400Fen), plus400Fen);
+  assert.equal(gettingMated.suppressMate, false);
 });
 
 test('Real Stockfish WASM: Dominate mode promotes pawns / captures enemy pieces without premature mate or stalemate and mates when cleared', { timeout: 120000 }, async () => {
@@ -997,6 +1181,48 @@ test('Real Stockfish WASM: Dominate mode promotes pawns / captures enemy pieces 
     assert.equal(sM3.fallbackReason, 'forced-mate');
     assert.equal(sM3.suppressMate, true);
     assert.equal(sM3.note, '');
+
+    // (d) Mate-in-3 with promotable pawn: strict priority picks safe Queen promotion a7b8q over mate-in-3 d1d8
+    const promoM3Fen = '1q1r2k1/P4ppp/8/8/8/8/4R3/3QR1K1 w - - 0 1';
+    const rPM3 = await e.analyze(promoM3Fen, { depth: 10, multipv: MAX_MULTIPV });
+    const sPM3 = applyMode('dominate', rPM3, promoM3Fen);
+    assert.equal(uci(sPM3), 'a7b8q');
+    assert.equal(sPM3.fallback, false);
+    assert.equal(sPM3.suppressMate, true);
+    assert.equal(sPM3.idea, 'queen-promotion');
+
+    // (e) Mate-in-2/3 where Stockfish MultiPV=5 returns only mate >= 2 lines -> legalMoves picks safe enemy capture b2b7
+    const hiddenCapM2Fen = '6k1/1p3pp1/6p1/8/8/4Q3/1R2Q1K1/8 w - - 0 1';
+    const rCapM2 = await e.analyze(hiddenCapM2Fen, { depth: 10, multipv: 5 });
+    assert.ok(rCapM2.lines.every((l) => l.mate > 0 && l.mate >= 2), `expected all lines mate >= 2, got ${JSON.stringify(rCapM2.lines.map((l) => l.mate))}`);
+    const sCapM2 = applyMode('dominate', rCapM2, hiddenCapM2Fen);
+    assert.equal(uci(sCapM2), 'b2b7');
+    assert.equal(sCapM2.fallback, false);
+    assert.equal(sCapM2.suppressMate, true);
+    assert.equal(sCapM2.idea, 'material-crush');
+
+    // (f) Mate-in-2/3 where Stockfish MultiPV=5 returns only mate >= 2 lines -> legalMoves picks safe pawn push a2a4
+    const hiddenPawnM2Fen = '6k1/5pp1/6p1/8/8/3Q4/P3Q1K1/8 w - - 0 1';
+    const rPawnM2 = await e.analyze(hiddenPawnM2Fen, { depth: 10, multipv: 5 });
+    assert.ok(rPawnM2.lines.every((l) => l.mate > 0 && l.mate >= 2), `expected all lines mate >= 2, got ${JSON.stringify(rPawnM2.lines.map((l) => l.mate))}`);
+    const sPawnM2 = applyMode('dominate', rPawnM2, hiddenPawnM2Fen);
+    assert.equal(uci(sPawnM2), 'a2a4');
+    assert.equal(sPawnM2.fallback, false);
+    assert.equal(sPawnM2.suppressMate, true);
+
+    // (g) ~+400 cp (350 <= evalCp < 500) activates Dominate (dominateWinFloorCp: 350)
+    for (const sub500Fen of [
+      '4k3/ppp2ppp/8/8/8/4B3/1PP2PPP/4K3 w - - 0 1',
+      '4k3/ppp2ppp/8/8/8/4B3/PPP2PPP/4K3 w - - 0 1',
+    ]) {
+      const rSub = await e.analyze(sub500Fen, { depth: 10, multipv: MAX_MULTIPV });
+      const topEval = rSub.lines[0].evalCp;
+      assert.ok(topEval >= 350 && topEval < 500, `expected +350..+499 cp on ${sub500Fen}, got ${topEval}`);
+      const sSub = applyMode('dominate', rSub, sub500Fen);
+      assert.equal(sSub.effectiveMode, 'dominate');
+      assert.equal(sSub.fallback, false);
+      assert.equal(sSub.suppressMate, true);
+    }
   } finally {
     e.dispose();
   }
@@ -1047,11 +1273,11 @@ test('WIDE_MULTIPV === 10 (with MAX_MULTIPV === 5); non-orthodox selectors inspe
   assert.equal(sol10.fallback, false);
   assert.equal(uci(sol10), 'e1g1');
 
-  // 5. Dominate finds rank-8 queen promotion when lines 1-5 are non-promoting moves
+  // 5. Dominate finds rank-8 queen promotion in < 350 cp evals when lines 1-5 are non-promoting moves
   const promoFen = '2b3k1/Ppp2ppp/3P4/8/8/8/4Q3/6K1 w - - 0 1';
   const domRes = res([
-    line('g1f2', 900, 1), line('g1h2', 895, 2), line('g1f1', 890, 3), line('e2e3', 885, 4), line('e2d3', 880, 5),
-    line('e2c4', 875, 6), line('e2b5', 870, 7), line('a7a8q', 880, 8), line('g1h1', 865, 9), line('e2a6', 860, 10),
+    line('g1f2', 250, 1), line('g1h2', 245, 2), line('g1f1', 240, 3), line('e2e3', 235, 4), line('e2d3', 230, 5),
+    line('e2c4', 225, 6), line('e2b5', 220, 7), line('a7a8q', 230, 8), line('g1h1', 215, 9), line('e2a6', 210, 10),
   ], promoFen);
   assert.equal(applyMode('dominate', res(domRes.lines.slice(0, 5), promoFen), promoFen).fallback, true);
   const dom10 = applyMode('dominate', domRes, promoFen);
@@ -1087,5 +1313,189 @@ test('real Stockfish WASM (#72): MultiPV=10 surfaces sound non-orthodox move in 
   }
 });
 
+test('PR #82 regressions: linear LVA SEE (<10ms 6v6, root promoDelta), safe pawn pushes, and strict legalMoves safety', async () => {
+  // 1. 4v4 and 6v6 crowded squares complete well under 10 ms (linear-time LVA SEE)
+  const fen4v4 = '3rq2k/2p1p3/1b3n2/1n1r4/3p4/2N1BN2/1PPQ1P2/3RR1K1 w - - 0 1';
+  const fen6v6 = '6k1/6B1/2n1nb2/2pr4/q2pQ3/2PRP3/2N2N2/6K1 w - - 0 1';
+  // Warm up JIT once, then verify bounded runtime
+  seeOnSquare(fen4v4, 'f3d4');
+  seeOnSquare(fen6v6, 'e3d4');
+  const t4 = performance.now();
+  const s4 = dominateScore(fen4v4, 'f3d4', { winning: true });
+  const dt4 = performance.now() - t4;
+  assert.ok(s4 && Number.isFinite(s4.score));
+  assert.ok(dt4 < 10, `4v4 dominateScore took ${dt4.toFixed(2)}ms (expected < 10ms)`);
 
+  const t6 = performance.now();
+  const see6 = seeOnSquare(fen6v6, 'e3d4');
+  const dt6 = performance.now() - t6;
+  assert.equal(see6, 0);
+  assert.ok(dt6 < 10, `6v6 seeOnSquare took ${dt6.toFixed(2)}ms (expected < 10ms)`);
+
+  // 2. Root promoDelta: a7b8q winning B+R has positive SEE (+7, not -1); a7a8q backed by Ra1 vs Rb8 has +4
+  const promoCapFen = '1b1r2k1/P4ppp/8/8/8/8/1R2Q3/6K1 w - - 0 1';
+  assert.equal(seeOnSquare(promoCapFen, 'a7b8q'), 7);
+  const sPromoCap = dominateScore(promoCapFen, 'a7b8q', { winning: true });
+  assert.ok(sPromoCap.tags.includes('queen-promotion') && sPromoCap.tags.includes('material-crush'));
+  assert.ok(sPromoCap.score >= 44);
+  assert.equal(seeOnSquare('1r4k1/P4ppp/8/8/8/8/6K1/R7 w - - 0 1', 'a7a8q'), 4);
+
+  // 3. Defended pawn push attacked by higher-value attacker (Qa4 defends a3 vs Rc3) is NOT falsely rejected
+  const defPawnFen = '6k1/3R4/6p1/7p/Q7/2r5/P6R/4R2K w - - 0 1';
+  assert.equal(seeOnSquare(defPawnFen, 'a2a3'), 0);
+  const pickDefPawn = selectDominate(res([
+    line('e1e8', null, 1, { mate: 2 }),
+    line('d7d8', null, 2, { mate: 2 }),
+  ], defPawnFen), defPawnFen);
+  assert.equal(uci(pickDefPawn), 'a2a3');
+  assert.equal(pickDefPawn.fallback, false);
+
+  // 4. Mixed MultiPV (mate >= 2 + pawn push) still discovers missing Queen promotion
+  const mixedFen = '2b3k1/P4ppp/8/8/8/8/P3Q3/6K1 w - - 0 1';
+  const pickMixed = selectDominate(res([
+    line('e2e7', null, 1, { mate: 2 }),
+    line('e2e6', null, 2, { mate: 2 }),
+    line('a2a4', 900, 3),
+    line('e2e5', null, 4, { mate: 3 }),
+    line('e2e4', null, 5, { mate: 3 }),
+  ], mixedFen), mixedFen);
+  assert.equal(uci(pickMixed), 'a7a8q');
+  assert.equal(pickMixed.idea, 'queen-promotion');
+
+  // 5. Scholar's Mate with multipv: 1 -> keeps Qxf7# (never swaps for Bxf7+)
+  const scholarsFen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4';
+  const pickScholar = selectDominate(res([line('h5f7', null, 1, { mate: 1 })], scholarsFen), scholarsFen);
+  assert.equal(uci(pickScholar), 'h5f7');
+  assert.equal(pickScholar.fallback, true);
+  assert.equal(pickScholar.fallbackReason, 'forced-mate');
+  assert.equal(pickScholar.suppressMate, false);
+
+  // 6. Material-down mate-in-1/2 -> keeps forced mate (never triggers blind legalMoves scan)
+  const matDownM1Fen = '2r2rk1/5p1p/5BpQ/8/8/q7/Pr4PP/3RR1K1 w - - 0 1';
+  const pickDownM1 = selectDominate(res([
+    line('h6g7', null, 1, { mate: 1 }),
+    line('g1h1', null, 2, { mate: 2 }),
+    line('e1e3', 485, 3),
+    line('d1d3', 376, 4),
+    line('e1e8', 314, 5),
+  ], matDownM1Fen), matDownM1Fen);
+  assert.notEqual(uci(pickDownM1), 'f6b2');
+
+  const matDownM2Fen = 'rnb2r1k/ppp2p1p/6p1/q4NB1/8/6Q1/P3R3/6K1 w - - 0 1';
+  const pickDownM2_1 = selectDominate(res([line('g5f6', null, 1, { mate: 2 })], matDownM2Fen), matDownM2Fen);
+  assert.equal(uci(pickDownM2_1), 'g5f6');
+  assert.equal(pickDownM2_1.mate, 2);
+
+  // 7. Opponent -M2 / perpetual-check / checking fork Nf3+ repros -> never blunder via legalMoves
+  const counterMate1Fen = '5rk1/pp1R2pp/8/8/8/8/P1Q2qPP/3R3K w - - 0 1';
+  const pickCM1 = selectDominate(res([
+    line('c2c4', 729, 1),
+    line('c2b3', 692, 2),
+    line('c2f2', 674, 3),
+    line('c2c1', 602, 4),
+    line('c2d3', 543, 5),
+  ], counterMate1Fen), counterMate1Fen);
+  assert.notEqual(uci(pickCM1), 'd7b7');
+  assert.equal(uci(pickCM1), 'c2f2');
+
+  const counterMate2Fen = '5rk1/2R3p1/2Q4p/8/8/5q2/P5NR/3R3K w - - 0 1';
+  const pickCM2 = selectDominate(res([
+    line('c7g7', null, 1, { mate: 4 }),
+    line('c6e6', 1711, 2),
+    line('c6f3', 966, 3),
+    line('c6c2', 838, 4),
+    line('c6c4', 755, 5),
+  ], counterMate2Fen), counterMate2Fen);
+  assert.notEqual(uci(pickCM2), 'a2a4');
+
+  const perpCheckFen = '5rk1/2R3p1/1Q5p/8/8/5q2/P5NR/3R3K w - - 0 1';
+  const pickPerp = selectDominate(res([
+    line('b6e6', 1877, 1),
+    line('c7g7', 1200, 2),
+    line('b6b3', 915, 3),
+  ], perpCheckFen), perpCheckFen);
+  assert.notEqual(uci(pickPerp), 'a2a4');
+
+  const forkNf3Fen = '2r4k/1p4pp/8/4Q3/2b5/6P1/P2n1P1P/4R1K1 w - - 0 1';
+  const pickFork = selectDominate(res([
+    line('e5c3', 482, 1),
+    line('e5f5', 456, 2),
+    line('e5h5', 450, 3),
+    line('g1g2', 436, 4),
+    line('e1e3', 436, 5),
+  ], forkNf3Fen), forkNf3Fen);
+  assert.notEqual(uci(pickFork), 'a2a4');
+
+  const forkNf3UpMatFen = '2r4k/1p4pp/8/4Q3/8/6P1/P2n1P1P/4R1K1 w - - 0 1';
+  const pickForkUpMat = selectDominate(res([
+    line('e5e8', null, 1, { mate: 2 }),
+    line('e5c3', 482, 2),
+    line('e5f5', 456, 3),
+    line('e5h5', 450, 4),
+    line('g1g2', 436, 5),
+  ], forkNf3UpMatFen), forkNf3UpMatFen);
+  assert.notEqual(uci(pickForkUpMat), 'a2a4');
+
+  // 8. Opponent promotion trap & non-mate legalMoves scan regressions (4 QA b2b1q repros)
+  const promoTrapFens = [
+    '6rk/6bp/2n5/8/7N/5Q2/Pp3PPP/5B1K w - - 0 1',
+    'r5k1/6pp/2n5/8/5Q2/5N2/Pp6/5B1K w - - 0 1',
+    'r6k/6pp/2n5/6N1/8/4Q3/Pp4PP/5B1K w - - 0 1',
+    '4r1k1/6pp/2n5/8/5Q2/5N2/Pp4PP/5B1K w - - 0 1',
+  ];
+  const pickPromoTrapMate = selectDominate(res([
+    line('h4g6', null, 1, { mate: 3 }),
+    line('f3f5', 399, 2),
+    line('f3d3', 392, 3),
+    line('f3e4', 364, 4),
+    line('f3d1', 314, 5),
+  ], promoTrapFens[0]), promoTrapFens[0]);
+  assert.ok(['h4g6', 'f3f5', 'f3d3', 'f3e4', 'f3d1'].includes(uci(pickPromoTrapMate)));
+  assert.notEqual(uci(pickPromoTrapMate), 'f3c6');
+  assert.notEqual(uci(pickPromoTrapMate), 'a2a4');
+
+  const pickPromoTrapNonMate = selectDominate(res([
+    line('f4c4', 594, 1),
+    line('f4d2', 580, 2),
+  ], promoTrapFens[1]), promoTrapFens[1]);
+  assert.equal(uci(pickPromoTrapNonMate), 'f4c4');
+  assert.notEqual(uci(pickPromoTrapNonMate), 'a2a4');
+
+  // 9. Real Stockfish WASM verification of Scholar's Mate, material-down M2, -M2, Nf3+ fork, and 4 b2b1q repros
+  const e = realEngine();
+  try {
+    const rSch = await e.analyze(scholarsFen, { depth: 8, multipv: 1 });
+    const sSch = applyMode('dominate', rSch, scholarsFen);
+    assert.equal(uci(sSch), 'h5f7');
+    assert.equal(sSch.suppressMate, false);
+
+    const rDownM2 = await e.analyze(matDownM2Fen, { depth: 10, multipv: 5 });
+    const sDownM2 = applyMode('dominate', rDownM2, matDownM2Fen);
+    assert.equal(uci(sDownM2), 'g5f6');
+    assert.equal(sDownM2.mate, 2);
+
+    const rCM1 = await e.analyze(counterMate1Fen, { depth: 10, multipv: 5 });
+    const sCM1 = applyMode('dominate', rCM1, counterMate1Fen);
+    assert.notEqual(uci(sCM1), 'd7b7');
+    assert.ok(sCM1.evalCp >= 500 || (sCM1.mate != null && sCM1.mate > 0));
+
+    const rFork = await e.analyze(forkNf3Fen, { depth: 10, multipv: 5 });
+    const sFork = applyMode('dominate', rFork, forkNf3Fen);
+    assert.notEqual(uci(sFork), 'a2a4');
+    assert.ok(sFork.evalCp >= 350);
+
+    for (const fen of promoTrapFens) {
+      const rPromo = await e.analyze(fen, { depth: 10, multipv: 5 });
+      const sPromo = applyMode('dominate', rPromo, fen);
+      assert.ok(sPromo.evalCp >= 300 || (sPromo.mate != null && sPromo.mate > 0), `dominate lost winning advantage on ${fen}: ${uci(sPromo)}`);
+      const afterFen = applyMove(fen, uci(sPromo));
+      assert.ok(afterFen);
+      const rAfter = await e.analyze(afterFen, { depth: 8, multipv: 1 });
+      assert.ok((rAfter.mate != null && rAfter.mate < 0) || (rAfter.evalCp != null && rAfter.evalCp <= -300),
+        `post-move eval collapsed on ${fen} after ${uci(sPromo)}: evalCp=${rAfter.evalCp} mate=${rAfter.mate}`);
+    }
+  } finally {
+    e.dispose();
+  }
+});
 

@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
-  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV } from '../src/modes.js';
+  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, hasDominationTargets } from '../src/modes.js';
+import { legalMoves } from '../src/san.js';
 import { IDEAS } from '../src/explainer.js';
 import { createEngine } from '../src/engine.js';
 import { createTurnController } from '../src/turn.js';
@@ -489,7 +490,8 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
         assert.ok(s && s.move, `${name}/${mode}`);
         const chosen = uci(s);
         const inPv = r.lines.some((l) => uci({ move: l.best }) === chosen);
-        assert.ok(inPv || chosen === bestUci, `${name}/${mode}: ${chosen} not in MultiPV`);
+        const legalDominateFallback = mode === 'dominate' && s.suppressMate && hasDominationTargets(fen) && legalMoves(fen).includes(chosen);
+        assert.ok(inPv || chosen === bestUci || legalDominateFallback, `${name}/${mode}: ${chosen} not in MultiPV`);
 
         if (mode !== 'orthodox') {
           const cfg = cfgMap[mode];
@@ -497,7 +499,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
             assert.equal(s.fallback, false);
             assert.equal(s.suppressMate, true);
             assert.notEqual(chosen, bestUci);
-            assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateWinFloorCp));
+            assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateCandFloorCp));
           } else if (name === 'mate_in_2' || name === 'mate_cleared') {
             assert.equal(s.fallback, true);
             assert.equal(s.fallbackReason, 'forced-mate');
@@ -507,7 +509,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
             assert.equal(s.fallbackReason, 'single-move');
           } else if (!s.fallback) {
             if (mode === 'dominate' && ((top.mate != null && top.mate > 0) || (typeof top.evalCp === 'number' && top.evalCp >= DOMINATE.dominateWinFloorCp))) {
-              assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateWinFloorCp));
+              assert.ok((s.mate != null && s.mate > 0) || (typeof s.evalCp === 'number' && s.evalCp >= DOMINATE.dominateCandFloorCp));
             } else {
               assert.equal(typeof top.evalCp, 'number');
               assert.equal(s.mate, null);
