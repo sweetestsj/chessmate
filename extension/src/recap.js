@@ -237,6 +237,7 @@ function formatBlunderMoment(m, lang = 'en') {
       title: '최대 블런더',
       moveLabel,
       summary: clampWords(`${moveLabel}에서 ${lostText}${better}.`),
+      fenBefore: m.fenBefore || null,
     };
   }
   const moveLabel = `Move ${m.moveNumber}: ${mv}${mark}`;
@@ -254,6 +255,7 @@ function formatBlunderMoment(m, lang = 'en') {
     title: 'Biggest blunder',
     moveLabel,
     summary: clampWords(`${moveLabel} ${lostText}${better}`),
+    fenBefore: m.fenBefore || null,
   };
 }
 
@@ -269,6 +271,7 @@ function formatMissedMoment(m, lang = 'en') {
         title: '놓친 기회',
         moveLabel,
         summary: clampWords(`${m.moveNumber}수: 결정적 전술 기회를 놓쳤습니다.`),
+        fenBefore: m.fenBefore || null,
       };
     }
     const facts = safeMoveFacts(m.fenBefore, m.bestUci || m.bestSan);
@@ -282,6 +285,7 @@ function formatMissedMoment(m, lang = 'en') {
       title: '놓친 기회',
       moveLabel,
       summary: clampWords(`${m.moveNumber}수: ${best} ${reason} 놓쳤습니다.`),
+      fenBefore: m.fenBefore || null,
     };
   }
   const moveLabel = best ? `Move ${m.moveNumber}: ${mv} (missed ${best})` : `Move ${m.moveNumber}: ${mv}`;
@@ -291,6 +295,7 @@ function formatMissedMoment(m, lang = 'en') {
       title: 'Missed opportunity',
       moveLabel,
       summary: clampWords(`Move ${m.moveNumber}: Missed a winning tactic.`),
+      fenBefore: m.fenBefore || null,
     };
   }
   const facts = safeMoveFacts(m.fenBefore, m.bestUci || m.bestSan);
@@ -304,6 +309,7 @@ function formatMissedMoment(m, lang = 'en') {
     title: 'Missed opportunity',
     moveLabel,
     summary: clampWords(`Move ${m.moveNumber}: Missed ${best} ${reason}.`),
+    fenBefore: m.fenBefore || null,
   };
 }
 
@@ -364,6 +370,7 @@ function formatBestMoment(m, prev, lang = 'en') {
       title: '최선의 수',
       moveLabel,
       summary: clampWords(`${moveLabel} — ${tail}`),
+      fenBefore: m.fenBefore || null,
     };
   }
 
@@ -381,6 +388,7 @@ function formatBestMoment(m, prev, lang = 'en') {
     title: 'Best move',
     moveLabel,
     summary: clampWords(`${moveLabel} ${tail}`),
+    fenBefore: m.fenBefore || null,
   };
 }
 
@@ -398,10 +406,12 @@ export function buildRecap(history, opts = {}) {
       const after = normScore(raw.after);
       const ply = Number.isFinite(raw.ply) && raw.ply >= 1 ? Math.floor(raw.ply) : idx + 1;
       const moveNumber = Number.isFinite(raw.moveNumber) && raw.moveNumber >= 1 ? Math.floor(raw.moveNumber) : Math.ceil(ply / 2);
+      const fenBefore = typeof raw.fenBefore === 'string' && raw.fenBefore.trim() ? raw.fenBefore.trim() : null;
       return {
         ...raw,
         ply,
         moveNumber,
+        fenBefore,
         before,
         after,
         drop: deriveDrop(raw, before, after),

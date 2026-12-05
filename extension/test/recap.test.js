@@ -780,4 +780,158 @@ test('recap.js counts soft_blunder in mistakes, factors it into estimateRating, 
   assert.ok(estimateRating(80, cleanMoves) > estimateRating(80, softMoves));
 });
 
+test('buildRecap propagates fenBefore on every moment (EN & KO) and handles missing fenBefore cleanly (issue #79)', () => {
+  const sharpBefore = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const oppBlunderFen = 'rnb1kbnr/pppp1ppp/8/4p1q1/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 3';
+  const blunderFen = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
 
+  const history = [
+    { ply: 1, moveNumber: 1, mover: 'user', san: 'e4', uci: 'e2e4', fenBefore: START, before: { cp: 25 }, after: { cp: 20 }, bestSan: 'e4', drop: 0.005, lossCp: 5, classification: null },
+    { ply: 21, moveNumber: 11, mover: 'user', san: 'Bxf7+', uci: 'c4f7', fenBefore: sharpBefore, before: { cp: 45 }, after: { cp: 55 }, bestSan: 'Bxf7+', drop: 0, lossCp: 0, classification: null },
+    { ply: 27, moveNumber: 14, mover: 'user', san: 'Qg5', uci: 'd1g5', fenBefore: blunderFen, before: { cp: 200 }, after: { cp: -650 }, bestSan: 'Nc3', bestUci: 'b1c3', drop: winProb(200) - winProb(-650), lossCp: 850, classification: 'blunder' },
+    { ply: 34, moveNumber: 17, mover: 'opp', san: 'Qg5', uci: 'd8g5', before: { cp: -10 }, after: { cp: -900 }, drop: 0.85, lossCp: 890, classification: 'blunder' },
+    { ply: 35, moveNumber: 18, mover: 'user', san: 'h3', uci: 'h2h3', fenBefore: oppBlunderFen, before: { cp: 900 }, after: { cp: 15 }, bestSan: 'Bxg5', bestUci: 'c1g5', drop: winProb(900) - winProb(15), lossCp: 885, classification: 'blunder' },
+  ];
+
+  const en = buildRecap(history, { lang: 'en' });
+  assert.deepEqual(en.moments.map((m) => m.kind), ['blunder', 'missed', 'best']);
+  assert.equal(en.moments[0].fenBefore, blunderFen);
+  assert.equal(en.moments[1].fenBefore, oppBlunderFen);
+  assert.equal(en.moments[2].fenBefore, sharpBefore);
+
+  const ko = buildRecap(history, { lang: 'ko' });
+  assert.equal(ko.moments[0].fenBefore, blunderFen);
+  assert.equal(ko.moments[1].fenBefore, oppBlunderFen);
+  assert.equal(ko.moments[2].fenBefore, sharpBefore);
+
+  // Missing fenBefore normalizes cleanly to null
+  const noFen = buildRecap([
+    { ply: 1, moveNumber: 1, mover: 'user', san: 'e4', before: { cp: 20 }, after: { cp: 20 }, drop: 0 },
+    { ply: 3, moveNumber: 2, mover: 'user', san: 'Qh5', before: { cp: 20 }, after: { cp: -500 }, bestSan: 'Nf3', drop: 0.45, lossCp: 520, classification: 'blunder' },
+  ]);
+  assert.equal(noFen.moments[0].fenBefore, null);
+  assert.equal(noFen.moments[1].fenBefore, null);
+});
+
+test('content.js integration: post-game recap moments render Review link (encoded FEN) and Copy FEN button with zero extra engine/LLM calls (issue #79)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+  const prevNav = globalThis.navigator;
+
+  let goCalls = 0;
+  let llmCalls = 0;
+  const copiedValues = [];
+  const g = playLine(['e2e4', 'e7e5', 'd1h5', 'b8c6']);
+  const k = (f) => positionKey(f);
+  const workerEvals = {
+    [k(g.fens[0])]: ['info depth 10 multipv 1 score cp 25 pv e2e4 e7e5', 'bestmove e2e4'],
+    [k(g.fens[1])]: ['info depth 10 multipv 1 score cp -25 pv e7e5 g1f3', 'bestmove e7e5'],
+    [k(g.fens[2])]: ['info depth 10 multipv 1 score cp 30 pv g1f3 b8c6', 'info depth 10 multipv 2 score cp -450 pv d1h5 g7g6', 'bestmove g1f3'],
+    [k(g.fens[3])]: ['info depth 10 multipv 1 score cp 460 pv b8c6 g2g3', 'bestmove b8c6'],
+    [k(g.fens[4])]: ['info depth 10 multipv 1 score cp -460 pv g1f3 g8f6', 'bestmove g1f3'],
+  };
+
+  globalThis.chrome = {
+    runtime: {
+      getURL: (p) => p,
+      sendMessage: async () => { llmCalls++; return { text: 'AI text', source: 'llm' }; },
+    },
+  };
+  globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+  globalThis.Worker = class {
+    constructor() { this.fen = START; }
+    postMessage(s) {
+      const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+      if (s === 'uci') say('uciok');
+      else if (s === 'isready') say('readyok');
+      else if (s.startsWith('position fen ')) this.fen = s.slice('position fen '.length).split(' moves ')[0];
+      else if (s.startsWith('go')) {
+        goCalls++;
+        const lines = workerEvals[k(this.fen)] || ['info depth 10 multipv 1 score cp 0 pv e2e4', 'bestmove e2e4'];
+        for (const l of lines) say(l);
+      }
+    }
+    terminate() {}
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async (txt) => { copiedValues.push(txt); } } },
+  });
+
+  const content = await import('../src/content.js');
+  const settle = async (clock, ms = 1200, step = 40) => {
+    for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
+  };
+
+  try {
+    content.__resetEngine();
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    const abortBtn = dom.createElement('button');
+    abortBtn.className = 'abort-button';
+    abortBtn.textContent = 'Abort';
+    dom.body.appendChild(abortBtn);
+
+    const w = content.start(dom.doc, { setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, loc: { pathname: '/game/live/7901' } });
+    await settle(clock, 1200);
+
+    dom.movePiece('e2', 'e4'); page.addMove('e4');
+    await settle(clock, 600);
+    dom.movePiece('e7', 'e5'); page.addMove('e5');
+    await settle(clock, 1200);
+    dom.movePiece('d1', 'h5'); page.addMove('Qh5');
+    await settle(clock, 600);
+    dom.movePiece('b8', 'c6'); page.addMove('Nc6');
+    await settle(clock, 1200);
+
+    const goBefore = goCalls;
+    const llmBefore = llmCalls;
+    const modal = dom.createElement('div');
+    modal.className = 'game-over-modal-component';
+    modal.textContent = 'Resignation';
+    dom.body.appendChild(modal);
+    await settle(clock, 500);
+
+    const rows = dom.doc.querySelectorAll('[data-chessmate-recap-row]').filter((r) => r.style.display === 'flex');
+    assert.ok(rows.length >= 1);
+    const reviewLinks = rows.map((r) => r.querySelector('[data-chessmate-recap-review]'));
+    const copyBtns = rows.map((r) => r.querySelector('[data-chessmate-recap-copy]'));
+    assert.equal(reviewLinks[0].textContent, 'Review');
+    assert.equal(reviewLinks[0].getAttribute('target'), '_blank');
+    assert.equal(reviewLinks[0].getAttribute('rel'), 'noopener noreferrer');
+    const href = reviewLinks[0].getAttribute('href');
+    assert.ok(href.startsWith('https://www.chess.com/analysis?fen='));
+    const momentFen = decodeURIComponent(href.slice('https://www.chess.com/analysis?fen='.length));
+    assert.equal(positionKey(momentFen), positionKey(g.fens[2]));
+    assert.equal(copyBtns[0].textContent, 'Copy FEN');
+
+    copyBtns[0].click();
+    await tick();
+    assert.deepEqual(copiedValues, [momentFen]);
+    assert.equal(copyBtns[0].textContent, 'Copied!');
+    clock.advance(1600);
+    await tick();
+    assert.equal(copyBtns[0].textContent, 'Copy FEN');
+
+    // Language switch updates Review / Copy FEN labels with 0 extra engine/LLM calls
+    dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
+    await tick();
+    assert.equal(reviewLinks[0].textContent, '분석');
+    assert.equal(copyBtns[0].textContent, 'FEN 복사');
+    assert.equal(goCalls, goBefore);
+    assert.equal(llmCalls, llmBefore);
+    w.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+    if (prevNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
+});
