@@ -48,7 +48,8 @@ export const DOMINATE = Object.freeze({
   decisiveCp: 300,
   minAdvantage: 1,
   minScore: 2,
-  dominateWinFloorCp: 500,
+  dominateWinFloorCp: 350,
+  dominateCandFloorCp: 300,
 });
 
 const FILES = 'abcdefgh';
@@ -424,6 +425,57 @@ export function hasDominationTargets(fen) {
   return hasWKing && hasBKing && hasTargets;
 }
 
+function seeOnSquare(fen, uci, mf, pre = null) {
+  if (!mf) return -Infinity;
+  const afterFen = pre?.afterFen ?? applyMove(fen, uci);
+  if (!afterFen) return -Infinity;
+  const promoChar = mf.promotion ? Object.entries(NAMES).find(([, n]) => n === mf.promotion)?.[0] : null;
+  const moverVal = VALUES[promoChar || mf.type];
+  const capVal = mf.capturedValue || 0;
+  const toSq = uci.slice(2, 4);
+  const epTargetSq = (mf.type === 'p' && Math.abs(mf.toRank - mf.fromRank) === 2)
+    ? `${FILES[mf.toFile]}${(mf.fromRank + mf.toRank) / 2 + 1}`
+    : null;
+
+  const evalExchange = (curFen, targetSq, standingVal, isMoverTurn, accGain, allowEpSq, depth, firstMoves) => {
+    if (depth >= 8) return accGain;
+    const pos = parseFen(curFen);
+    if (!pos) return accGain;
+    const moves = firstMoves || legalMoves(curFen);
+    const caps = moves.filter((m) => {
+      const dest = m.slice(2, 4);
+      if (dest === targetSq) return true;
+      if (!allowEpSq || dest !== allowEpSq) return false;
+      const fx = FILES.indexOf(m[0]), fy = +m[1] - 1;
+      return pos.board[fy]?.[fx]?.toLowerCase() === 'p';
+    });
+    if (!caps.length) return accGain;
+    let best = accGain;
+    for (const m of caps) {
+      const fx = FILES.indexOf(m[0]), fy = +m[1] - 1;
+      const rp = pos.board[fy]?.[fx];
+      if (!rp) continue;
+      const rt = rp.toLowerCase();
+      const epUsed = Boolean(allowEpSq && m.slice(2, 4) === allowEpSq && rt === 'p');
+      const nextTarget = epUsed ? allowEpSq : targetSq;
+      const promoVal = m[4] ? VALUES[m[4]] : null;
+      const atkVal = promoVal || (rt === 'k' ? 100 : VALUES[rt]);
+      const promoDelta = promoVal ? (promoVal - 1) : 0;
+      const nextFen = applyMove(curFen, m);
+      if (!nextFen) continue;
+      const nextAcc = isMoverTurn
+        ? (accGain + standingVal + promoDelta)
+        : (accGain - standingVal - promoDelta);
+      const val = evalExchange(nextFen, nextTarget, atkVal, !isMoverTurn, nextAcc, null, depth + 1, null);
+      if (isMoverTurn) { if (val > best) best = val; }
+      else { if (val < best) best = val; }
+    }
+    return best;
+  };
+
+  return evalExchange(afterFen, toSq, moverVal, false, capVal, epTargetSq, 0, pre?.afterLegal || null);
+}
+
 /**
  * Deterministic Dominate score: prioritizes Queen promotions ('q') > safe enemy captures >
  * advancing friendly pawns (passed / 6th-7th rank weighted higher) > clearing/attacking blockers.
@@ -443,12 +495,13 @@ export function dominateScore(fen, move, opts = {}) {
   const x1 = f.fromFile, y1 = f.fromRank, x2 = f.toFile, y2 = f.toRank;
   const r2 = rel(y2);
   const topEvalCp = Number.isFinite(opts.topEvalCp) ? opts.topEvalCp : (Number.isFinite(opts.evalCp) ? opts.evalCp : null);
-  const winning = Boolean(
-    opts.winning
-    || (topEvalCp != null && topEvalCp >= DOMINATE.dominateWinFloorCp)
-    || (Number.isFinite(opts.mate) && opts.mate > 0)
-    || materialBalance(board, color) >= 5,
-  );
+  const winning = opts.winning !== undefined
+    ? Boolean(opts.winning)
+    : Boolean(
+        (topEvalCp != null && topEvalCp >= DOMINATE.dominateWinFloorCp)
+        || (Number.isFinite(opts.mate) && opts.mate > 0)
+        || materialBalance(board, color) >= 5,
+      );
   let score = 0;
   const tagPts = new Map();
   const add = (pts, tag) => { score += pts; if (tag && pts > 0) tagPts.set(tag, (tagPts.get(tag) || 0) + pts); };
@@ -463,7 +516,7 @@ export function dominateScore(fen, move, opts = {}) {
     const passedAfter = isPassedPawn(after, x2, y2, color);
     const passedBefore = isPassedPawn(board, x1, y1, color);
     if (r2 === 6) add(passedBefore ? 11 : 10, 'pawn-queening');
-    else if (passedAfter) add(r2 >= 5 ? 9 : (r2 === 4 ? 8 : 7), 'passed-pawn-push');
+    else if (passedAfter) add(r2 >= 5 ? 9 : (r2 === 4 ? 8 : (r2 === 3 ? 7 : 6)), 'passed-pawn-push');
     else if (r2 === 5) add(6, 'pawn-queening');
     else if (r2 === 4) add(5, 'pawn-queening');
     else if (winning) add(r2 >= 3 ? 4 : 3, 'pawn-queening');
@@ -484,17 +537,18 @@ export function dominateScore(fen, move, opts = {}) {
         }).filter(Boolean)
       : squareAttackers(after, x2, y2, enemy).map((a) => ({ uci: null, type: a.type }));
     const defsAfter = squareAttackers(after, x2, y2, color);
-    const hasFriendlyRecap = (recapUci) => {
-      if (!afterFen || !recapUci) return defsAfter.length > 0;
-      const nextFen = applyMove(afterFen, recapUci);
-      return nextFen ? legalMoves(nextFen).some((u) => u.slice(2, 4) === toSq) : false;
-    };
-    let worstNet = Infinity;
-    for (const r of enemyRecaps) {
-      const friendly = hasFriendlyRecap(r.uci);
-      const oppVal = r.type === 'k' ? 100 : VALUES[r.type];
-      const net = friendly ? (capVal + oppVal - moverVal) : (capVal - moverVal);
-      if (net < worstNet) worstNet = net;
+    let worstNet;
+    if (enemyRecaps.length === 0) {
+      worstNet = capVal;
+    } else if (afterFen) {
+      worstNet = seeOnSquare(fen, uci, f, { afterFen, afterLegal });
+    } else {
+      worstNet = Infinity;
+      for (const r of enemyRecaps) {
+        const oppVal = r.type === 'k' ? 100 : VALUES[r.type];
+        const net = defsAfter.length > 0 ? (capVal + oppVal - moverVal) : (capVal - moverVal);
+        if (net < worstNet) worstNet = net;
+      }
     }
     let capPts = 0;
     if (enemyRecaps.length === 0) {
@@ -705,12 +759,14 @@ export function selectSolid(res, fen, opts = {}) {
 
 /**
  * Dominate: maximize material advantage and Queen promotions before checkmating.
- * - Close/equal positions (< +500 cp and no forced mate): standard soundness guardrails (maxLossCp: 50, decisiveCp: 300).
- * - Decisively winning (>= +500 cp or mate > 0) while opponent still has non-king pieces OR friendly side has pawns:
- *   avoids immediate checkmate (f.mate / mate === 1) whenever a safe, non-stalemate, decisively winning move exists,
- *   prioritizing Queen promotion > safe enemy capture > friendly pawn push > blocker/path clearing, and suppresses
- *   Mate-in-X until only a lone enemy king and 0 friendly pawns remain. Falls back safely through legalMoves(fen)
- *   if all MultiPV lines deliver mate-in-1.
+ * - Close/equal positions (< +350 cp and no forced mate): standard soundness guardrails (maxLossCp: 50, decisiveCp: 300).
+ * - Decisively winning (>= +350 cp or mate > 0) while opponent still has non-king pieces OR friendly side has pawns:
+ *   strictly prioritizes Queen promotion > safe enemy capture (positive SEE) > safe friendly pawn push over
+ *   checkmating moves (mate-in-1 and mate-in-2/3/4+), avoiding immediate checkmate, stalemate, opponent mate-in-1,
+ *   hanging recaptures, or dropping defenders on stationary >= 3 pieces while staying >= +300 cp or mate > 1.
+ *   Scans legalMoves(fen) whenever MultiPV lines contain no non-mating Queen promotion / safe capture / pawn push
+ *   (or only mating lines without a Queen promotion), and suppresses Mate-in-X until only a lone enemy king and
+ *   0 friendly pawns remain.
  * - Opponent has only a lone king AND side to move has 0 pawns: allows normal checkmate / Mate-in-X.
  */
 export function selectDominate(res, fen, opts = {}) {
@@ -728,7 +784,10 @@ export function selectDominate(res, fen, opts = {}) {
   const hasTargets = hasDominationTargets(fen);
   const bestFacts = moveFacts(fen, bestUci);
   const isImmediateMate = (uciStr, ln) => Boolean(moveFacts(fen, uciStr)?.mate || (ln && Number.isFinite(ln.mate) && ln.mate === 1));
-  const winFloor = Number.isFinite(cfg.dominateWinFloorCp) ? cfg.dominateWinFloorCp : 500;
+  const winFloor = Number.isFinite(cfg.dominateWinFloorCp) ? cfg.dominateWinFloorCp : 350;
+  const candFloor = Number.isFinite(cfg.dominateCandFloorCp)
+    ? cfg.dominateCandFloorCp
+    : Math.min(winFloor, Number.isFinite(cfg.decisiveCp) ? cfg.decisiveCp : 300);
   let decisivelyWinning = false;
   const deliversMate = Boolean(
     bestFacts?.mate
@@ -784,6 +843,30 @@ export function selectDominate(res, fen, opts = {}) {
     return Boolean(mf && afterFen && !mf.check && legalMoves(afterFen).length === 0);
   };
 
+  const classifyDominationMove = (uciStr, mf) => {
+    if (!mf) return null;
+    if (mf.promotion === 'queen') return 'queen-promotion';
+    if (mf.captured && !mf.promotion) return seeOnSquare(fen, uciStr, mf) > 0 ? 'safe-capture' : null;
+    if (mf.type === 'p' && !mf.promotion) return 'pawn-push';
+    return null;
+  };
+
+  const seenInLines = new Set();
+  for (const ln of raw) {
+    const u = uciOf(ln.best);
+    if (u) seenInLines.add(u);
+  }
+  if (bestUci) seenInLines.add(bestUci);
+
+  const bestValid = Boolean(
+    bestFacts
+    && (!legalSet || legalSet.has(bestUci))
+    && !isImmediateMate(bestUci, top)
+    && !isStalemateMove(bestUci)
+    && (top.mate == null || top.mate > 0),
+  );
+  const bestDomKind = (avoidMateNow && bestValid) ? classifyDominationMove(bestUci, bestFacts) : null;
+
   const cands = [];
   for (const ln of lines) {
     const uci = uciOf(ln.best);
@@ -801,6 +884,7 @@ export function selectDominate(res, fen, opts = {}) {
     const s = dominateScore(fen, uci, { ...scoreOpts, evalCp: ln.evalCp ?? 1000, mate: ln.mate ?? null });
     if (!s) continue;
 
+    let domKind = null;
     if (!decisivelyWinning) {
       if (ln.mate != null) continue;
       if (loss > cfg.maxLossCp) continue;
@@ -808,123 +892,139 @@ export function selectDominate(res, fen, opts = {}) {
       if (top.evalCp > -cfg.decisiveCp && ln.evalCp <= -cfg.decisiveCp) continue;
       if (s.score < cfg.minScore || s.score < (bestScore ? bestScore.score : 0) + cfg.minAdvantage) continue;
     } else {
-      const keepsDecisiveWin = (ln.mate != null && ln.mate > 0) || (ln.mate == null && ln.evalCp !== 0 && ln.evalCp >= winFloor);
+      const keepsDecisiveWin = (ln.mate != null && ln.mate > 0) || (ln.mate == null && ln.evalCp !== 0 && ln.evalCp >= candFloor);
       if (!keepsDecisiveWin) continue;
       if (!hasTargets) continue;
+      domKind = classifyDominationMove(uci, moveFacts(fen, uci));
       const minScoreReq = topIsImmediateMate ? 0 : cfg.minScore;
-      const minAdvReq = topIsImmediateMate ? 0 : ((bestScore ? bestScore.score : 0) + cfg.minAdvantage);
+      const minAdvReq = (topIsImmediateMate || (domKind && !bestDomKind))
+        ? 0
+        : ((bestScore ? bestScore.score : 0) + cfg.minAdvantage);
       if (s.score < minScoreReq || s.score < minAdvReq) continue;
     }
 
-    cands.push({ l: ln, uci, loss, s });
+    cands.push({ l: ln, uci, loss, s, domKind });
   }
 
-  if (!cands.length && avoidMateNow) {
-    const allLinesMateIn1 = lines.length > 0 && lines.every((ln) => isImmediateMate(uciOf(ln.best), ln));
-    if (allLinesMateIn1 && Array.isArray(legal) && legal.length > 1) {
-      const evalStationaryOppCaps = (boardFen, boardPos, oppCaps) => {
-        const out = new Map();
-        for (const ou of oppCaps) {
-          const om = moveFacts(boardFen, ou);
-          if (!om || !om.captured) continue;
-          const dest = ou.slice(2, 4);
-          const victimVal = om.capturedValue || 0;
-          if (victimVal < 3) continue;
-          const fp = boardPos.board[om.fromRank]?.[om.fromFile];
-          if (!fp) continue;
-          const ft = fp.toLowerCase();
-          const atkVal = ft === 'k' ? 100 : (VALUES[ft] || 0);
-          const nextFen = applyMove(boardFen, ou);
-          const recaps = nextFen ? legalMoves(nextFen).filter((fu) => fu.slice(2, 4) === dest).length : 0;
-          const gain = recaps > 0 ? (victimVal - atkVal) : victimVal;
-          const prev = out.get(dest);
-          if (!prev || gain > prev.gain || (gain === prev.gain && recaps < prev.recaps)) {
-            out.set(dest, { gain, recaps });
-          }
-        }
-        return out;
-      };
+  const domCands = avoidMateNow ? cands.filter((c) => c.domKind !== null) : [];
 
-      const beforePos = parseFen(fen);
-      let beforeOppMap = null;
-      if (beforePos && !inCheck(beforePos.board, beforePos.turn)) {
-        const parts = fen.trim().split(/\s+/);
-        if (parts.length >= 4) {
-          parts[1] = parts[1] === 'w' ? 'b' : 'w';
-          parts[3] = '-';
-          const beforeOppFen = parts.join(' ');
-          const beforeOppPos = parseFen(beforeOppFen);
-          if (beforeOppPos) beforeOppMap = evalStationaryOppCaps(beforeOppFen, beforeOppPos, legalMoves(beforeOppFen));
+  const findSafeDominationLegalMove = () => {
+    const evalStationaryOppCaps = (boardFen, boardPos, oppCaps) => {
+      const out = new Map();
+      for (const ou of oppCaps) {
+        const om = moveFacts(boardFen, ou);
+        if (!om || !om.captured) continue;
+        const dest = ou.slice(2, 4);
+        const victimVal = om.capturedValue || 0;
+        if (victimVal < 3) continue;
+        const fp = boardPos.board[om.fromRank]?.[om.fromFile];
+        if (!fp) continue;
+        const ft = fp.toLowerCase();
+        const atkVal = ft === 'k' ? 100 : (VALUES[ft] || 0);
+        const nextFen = applyMove(boardFen, ou);
+        const recaps = nextFen ? legalMoves(nextFen).filter((fu) => fu.slice(2, 4) === dest).length : 0;
+        const gain = recaps > 0 ? (victimVal - atkVal) : victimVal;
+        const prev = out.get(dest);
+        if (!prev || gain > prev.gain || (gain === prev.gain && recaps < prev.recaps)) {
+          out.set(dest, { gain, recaps });
         }
       }
+      return out;
+    };
 
-      const isSafeDominateFallbackMove = (uci) => {
-        const mf = moveFacts(fen, uci);
-        if (!mf || mf.mate) return false;
-        const afterFen = applyMove(fen, uci);
-        if (!afterFen) return false;
-        const afterLegal = legalMoves(afterFen);
-        if (!afterLegal.length) return false;
-        if (afterLegal.some((ou) => moveFacts(afterFen, ou)?.mate)) return false;
-
-        const afterPos = parseFen(afterFen);
-        if (!afterPos) return false;
-        const toSq = uci.slice(2, 4);
-        const epTargetSq = (mf.type === 'p' && Math.abs(mf.toRank - mf.fromRank) === 2)
-          ? `${FILES[mf.toFile]}${(mf.fromRank + mf.toRank) / 2 + 1}`
-          : null;
-        const oppRecaps = afterLegal.filter((ou) => {
-          if (ou.slice(2, 4) === toSq) return true;
-          if (!epTargetSq || ou.slice(2, 4) !== epTargetSq) return false;
-          const fx = FILES.indexOf(ou[0]), fy = +ou[1] - 1;
-          return afterPos.board[fy]?.[fx]?.toLowerCase() === 'p';
-        });
-
-        const promoChar = mf.promotion ? Object.entries(NAMES).find(([, n]) => n === mf.promotion)?.[0] : null;
-        const moverVal = VALUES[promoChar || mf.type];
-        const capVal = mf.capturedValue || 0;
-        for (const ou of oppRecaps) {
-          const fx = FILES.indexOf(ou[0]), fy = +ou[1] - 1;
-          const rp = afterPos.board[fy]?.[fx];
-          if (!rp) continue;
-          const rt = rp.toLowerCase();
-          const oppVal = rt === 'k' ? 100 : VALUES[rt];
-          const recapDest = ou.slice(2, 4);
-          const nextFen = applyMove(afterFen, ou);
-          const friendly = nextFen ? legalMoves(nextFen).some((fu) => fu.slice(2, 4) === recapDest) : false;
-          if (!friendly) {
-            if (capVal < moverVal) return false;
-          } else if (mf.captured) {
-            if (capVal + oppVal - moverVal < 0) return false;
-          } else if (mf.promotion === 'queen') {
-            if (oppVal < moverVal) return false;
-          } else if (oppVal <= moverVal) {
-            return false;
-          }
-        }
-
-        const afterOppMap = evalStationaryOppCaps(afterFen, afterPos, afterLegal);
-        for (const [dest, info] of afterOppMap.entries()) {
-          if (dest === toSq) continue;
-          if (info.gain <= 0) continue;
-          const before = beforeOppMap?.get(dest);
-          if (!before || info.gain > before.gain || info.recaps < before.recaps) return false;
-        }
-        return true;
-      };
-
-      const safeFallbackCands = [];
-      for (const uci of legal) {
-        const mf = moveFacts(fen, uci);
-        if (!mf || mf.mate) continue;
-        const s = dominateScore(fen, uci, { topEvalCp: 1000, winning: true });
-        if (!s || s.score < cfg.minScore) continue;
-        if (!isSafeDominateFallbackMove(uci)) continue;
-        safeFallbackCands.push({ uci, s });
+    const beforePos = parseFen(fen);
+    let beforeOppMap = null;
+    if (beforePos && !inCheck(beforePos.board, beforePos.turn)) {
+      const parts = fen.trim().split(/\s+/);
+      if (parts.length >= 4) {
+        parts[1] = parts[1] === 'w' ? 'b' : 'w';
+        parts[3] = '-';
+        const beforeOppFen = parts.join(' ');
+        const beforeOppPos = parseFen(beforeOppFen);
+        if (beforeOppPos) beforeOppMap = evalStationaryOppCaps(beforeOppFen, beforeOppPos, legalMoves(beforeOppFen));
       }
-      if (safeFallbackCands.length > 0) {
-        safeFallbackCands.sort((a, b) => b.s.score - a.s.score || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
-        const bestSafe = safeFallbackCands[0];
+    }
+
+    const isSafeDominateFallbackMove = (uci, mf) => {
+      if (!mf || mf.mate) return false;
+      const isQueenPromo = mf.promotion === 'queen';
+      const isCapture = Boolean(mf.captured && !mf.promotion);
+      const isPawnPush = mf.type === 'p' && !mf.captured && !mf.promotion;
+      if (!isQueenPromo && !isCapture && !isPawnPush) return false;
+
+      const afterFen = applyMove(fen, uci);
+      if (!afterFen) return false;
+      const afterLegal = legalMoves(afterFen);
+      if (!afterLegal.length) return false;
+      if (afterLegal.some((ou) => moveFacts(afterFen, ou)?.mate)) return false;
+
+      const afterPos = parseFen(afterFen);
+      if (!afterPos) return false;
+      const toSq = uci.slice(2, 4);
+      const epTargetSq = (mf.type === 'p' && Math.abs(mf.toRank - mf.fromRank) === 2)
+        ? `${FILES[mf.toFile]}${(mf.fromRank + mf.toRank) / 2 + 1}`
+        : null;
+      const oppRecaps = afterLegal.filter((ou) => {
+        if (ou.slice(2, 4) === toSq) return true;
+        if (!epTargetSq || ou.slice(2, 4) !== epTargetSq) return false;
+        const fx = FILES.indexOf(ou[0]), fy = +ou[1] - 1;
+        return afterPos.board[fy]?.[fx]?.toLowerCase() === 'p';
+      });
+
+      const see = seeOnSquare(fen, uci, mf, { afterFen, afterLegal });
+      if (isQueenPromo) {
+        if (see < 0) return false;
+      } else if (isCapture) {
+        if (see <= 0) return false;
+      } else if (oppRecaps.length > 0 && see <= 0) {
+        return false;
+      }
+
+      const afterOppMap = evalStationaryOppCaps(afterFen, afterPos, afterLegal);
+      for (const [dest, info] of afterOppMap.entries()) {
+        if (dest === toSq) continue;
+        if (info.gain <= 0) continue;
+        const before = beforeOppMap?.get(dest);
+        if (!before || info.gain > before.gain || info.recaps < before.recaps) return false;
+      }
+      return true;
+    };
+
+    const safeFallbackCands = [];
+    for (const uci of legal) {
+      if (seenInLines.has(uci)) continue;
+      const mf = moveFacts(fen, uci);
+      if (!mf || mf.mate) continue;
+      if (!isSafeDominateFallbackMove(uci, mf)) continue;
+      const s = dominateScore(fen, uci, { topEvalCp: Number.isFinite(top.evalCp) ? top.evalCp : 1000, winning: true });
+      if (!s || s.score < cfg.minScore) continue;
+      safeFallbackCands.push({ uci, s });
+    }
+    if (!safeFallbackCands.length) return null;
+    safeFallbackCands.sort((a, b) => b.s.score - a.s.score || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
+    return safeFallbackCands[0];
+  };
+
+  if (avoidMateNow && Array.isArray(legal) && legal.length > 1) {
+    const hasMultiPvQueenPromo = bestDomKind === 'queen-promotion' || domCands.some((c) => c.domKind === 'queen-promotion');
+    const allLinesMate = lines.length > 0 && lines.every((ln) => Number.isFinite(ln.mate) && ln.mate > 0);
+    const minLineEffCp = lines.reduce((m, ln) => {
+      const v = effectiveCp(ln);
+      return Number.isFinite(v) && v < m ? v : m;
+    }, Infinity);
+    const tailHasDecisiveWin = lines.length <= 1 || (Number.isFinite(minLineEffCp) && minLineEffCp >= candFloor);
+    const needsLegalScan = tailHasDecisiveWin && (
+      (!bestDomKind && domCands.length === 0)
+      || (allLinesMate && !hasMultiPvQueenPromo)
+    );
+
+    if (needsLegalScan) {
+      const bestSafe = findSafeDominationLegalMove();
+      const bestMultiPvDomScore = Math.max(
+        bestDomKind && bestScore ? bestScore.score : -1,
+        ...domCands.map((c) => c.s.score),
+      );
+      if (bestSafe && ((!bestDomKind && domCands.length === 0) || bestSafe.s.score > bestMultiPvDomScore)) {
         const fallbackEval = Number.isFinite(top.evalCp) ? top.evalCp : 1000;
         const bestMoveObj = toMove(bestSafe.uci);
         return {
@@ -947,15 +1047,35 @@ export function selectDominate(res, fen, opts = {}) {
     }
   }
 
-  if (!cands.length) {
+  const pool = (avoidMateNow && domCands.length > 0) ? domCands : cands;
+
+  if (!pool.length) {
+    if (avoidMateNow && bestDomKind !== null && bestScore) {
+      return {
+        mode: 'dominate',
+        effectiveMode: 'dominate',
+        move: toMove(bestUci),
+        line: top,
+        evalCp: top.evalCp ?? null,
+        mate: top.mate ?? null,
+        pv: top.pv || [],
+        fallback: false,
+        fallbackReason: null,
+        note: '',
+        idea: bestScore.idea,
+        tags: bestScore.tags,
+        lossCp: 0,
+        suppressMate: true,
+      };
+    }
     if (top.mate != null || res.mate != null) return fb('forced-mate', t('mode.fb.forcedMate', {}, l));
     const anyAlt = lines.some((ln) => uciOf(ln.best) !== bestUci);
     if (!anyAlt) return fb('single-move', t('mode.fb.singleReasonable', {}, l));
     return fb('no-sound-alternative', t('mode.fb.dominate', {}, l));
   }
 
-  cands.sort((a, b) => b.s.score - a.s.score || a.loss - b.loss || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
-  const c = cands[0];
+  pool.sort((a, b) => b.s.score - a.s.score || a.loss - b.loss || (a.uci < b.uci ? -1 : a.uci > b.uci ? 1 : 0));
+  const c = pool[0];
   return {
     mode: 'dominate',
     effectiveMode: 'dominate',

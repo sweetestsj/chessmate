@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
-  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV } from '../src/modes.js';
+  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, hasDominationTargets } from '../src/modes.js';
+import { legalMoves } from '../src/san.js';
 import { IDEAS } from '../src/explainer.js';
 import { createEngine } from '../src/engine.js';
 import { createTurnController } from '../src/turn.js';
@@ -489,7 +490,8 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
         assert.ok(s && s.move, `${name}/${mode}`);
         const chosen = uci(s);
         const inPv = r.lines.some((l) => uci({ move: l.best }) === chosen);
-        assert.ok(inPv || chosen === bestUci, `${name}/${mode}: ${chosen} not in MultiPV`);
+        const legalDominateFallback = mode === 'dominate' && s.suppressMate && hasDominationTargets(fen) && legalMoves(fen).includes(chosen);
+        assert.ok(inPv || chosen === bestUci || legalDominateFallback, `${name}/${mode}: ${chosen} not in MultiPV`);
 
         if (mode !== 'orthodox') {
           const cfg = cfgMap[mode];
