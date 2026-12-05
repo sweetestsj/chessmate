@@ -129,6 +129,8 @@ const DICT = Object.freeze({
     'banner.userSoftLabel': 'Your soft blunder',
     'banner.oppSoftLabel': 'Opponent slip',
     'banner.okLabel': 'Move feedback',
+    'banner.altGoodLabel': 'Alternative move appraisal',
+    'banner.altInaccuracyLabel': 'Alternative move appraisal',
     'banner.userSoft': 'Soft blunder: lost {loss}{better}',
     'banner.userSoftNoLoss': 'Soft blunder{better}',
     'banner.userSoftBetter': ', better was {san}',
@@ -138,6 +140,12 @@ const DICT = Object.freeze({
     'point.userOkFallback': 'Okay move',
     'point.oppOk': 'Opponent played okay ({san})',
     'point.oppOkFallback': 'Opponent played okay',
+    'alt.good': 'Alternative ({san}): strong choice — on par with {bestSan}!',
+    'alt.goodNoBest': 'Alternative ({san}): strong choice!',
+    'alt.goodFallback': 'Alternative move: strong choice!',
+    'alt.inaccuracy': 'Alternative ({san}): playable, slightly less accurate than {bestSan}.',
+    'alt.inaccuracyNoBest': 'Alternative ({san}): playable, slightly inaccurate.',
+    'alt.inaccuracyFallback': 'Alternative move: playable, slightly inaccurate.',
     'book.badge': 'Book · {name}',
 
     // Controls
@@ -345,6 +353,8 @@ const DICT = Object.freeze({
     'banner.userSoftLabel': '내 경미한 실수',
     'banner.oppSoftLabel': '상대 경미한 실수',
     'banner.okLabel': '수 피드백',
+    'banner.altGoodLabel': '대안 수 평가',
+    'banner.altInaccuracyLabel': '대안 수 평가',
     'banner.userSoft': '경미한 실수: {loss} 손실{better}',
     'banner.userSoftNoLoss': '경미한 실수{better}',
     'banner.userSoftBetter': ', 최선수는 {san}',
@@ -354,6 +364,12 @@ const DICT = Object.freeze({
     'point.userOkFallback': '무난한 수',
     'point.oppOk': '상대 무난한 수 ({san})',
     'point.oppOkFallback': '상대 무난한 수',
+    'alt.good': '대안 수 ({san}): 좋은 선택 — {bestSan}에 버금가는 수입니다!',
+    'alt.goodNoBest': '대안 수 ({san}): 좋은 선택입니다!',
+    'alt.goodFallback': '대안 수: 좋은 선택입니다!',
+    'alt.inaccuracy': '대안 수 ({san}): 둘 만한 수이지만 {bestSan}보다 정확도가 약간 떨어집니다.',
+    'alt.inaccuracyNoBest': '대안 수 ({san}): 둘 만한 수이지만 정확도가 약간 떨어집니다.',
+    'alt.inaccuracyFallback': '대안 수: 둘 만한 수이지만 정확도가 약간 떨어집니다.',
     'book.badge': '북 · {name}',
 
     // Controls

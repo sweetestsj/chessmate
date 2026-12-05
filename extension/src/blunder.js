@@ -110,6 +110,23 @@ export function bannerText(v, { revealMove = true, lang = 'en' } = {}) {
     if (mover === 'opp') return san ? t('point.oppOk', { san }, l) : t('point.oppOkFallback', {}, l);
     return san ? t('point.userOk', { san }, l) : t('point.userOkFallback', {}, l);
   }
+  const variant = v.variant || v.severity || v.level;
+  if (variant === 'alt_good' || variant === 'good') {
+    const rawSan = typeof v.san === 'string' ? v.san : (typeof v.move?.san === 'string' ? v.move.san : '');
+    const rawBestSan = typeof v.bestSan === 'string' ? v.bestSan : (typeof v.best?.san === 'string' ? v.best.san : '');
+    const san = rawSan.trim();
+    const bestSan = rawBestSan.trim();
+    if (!san) return t('alt.goodFallback', {}, l);
+    return bestSan ? t('alt.good', { san, bestSan }, l) : t('alt.goodNoBest', { san }, l);
+  }
+  if (variant === 'alt_inaccuracy' || variant === 'inaccuracy') {
+    const rawSan = typeof v.san === 'string' ? v.san : (typeof v.move?.san === 'string' ? v.move.san : '');
+    const rawBestSan = typeof v.bestSan === 'string' ? v.bestSan : (typeof v.best?.san === 'string' ? v.best.san : '');
+    const san = rawSan.trim();
+    const bestSan = rawBestSan.trim();
+    if (!san) return t('alt.inaccuracyFallback', {}, l);
+    return bestSan ? t('alt.inaccuracy', { san, bestSan }, l) : t('alt.inaccuracyNoBest', { san }, l);
+  }
   const isSoft = (v.severity || v.level || v.classification?.level) === 'soft_blunder';
   if (isSoft) {
     if (v.kind === 'user') {
@@ -289,6 +306,7 @@ export function createBlunderTracker({
       try {
         onMoveJudged({
           ply: gamePly,
+          trackerPly: myPly,
           moveNumber: Math.ceil(gamePly / 2),
           mover: kind,
           san,
@@ -403,5 +421,52 @@ export function createBlunderTracker({
     get epoch() { return epoch; },
     clearVerdict,
     flushCached,
+  };
+}
+
+/**
+ * Pure M7.2 alternative move appraisal. Compares a judged user move (`entry` from onMoveJudged)
+ * against the recommended move (`recommended = { uci, san, fen, key }`) shown on that turn.
+ * Returns null for exact matches, blunders/soft blunders (handled by existing alerts), opponent moves,
+ * or position mismatches; returns a structured appraisal payload for 'inaccuracy' or null classification.
+ */
+export function appraiseAlternativeMove(entry, recommended, { lang = 'en' } = {}) {
+  if (!entry || entry.mover !== 'user' || !recommended) return null;
+  const entryKey = entry.fenBefore ? positionKey(entry.fenBefore) : null;
+  const recKey = recommended.key || (recommended.fen ? positionKey(recommended.fen) : null);
+  if (!entryKey || !recKey || entryKey !== recKey) return null;
+
+  const playedUci = uciOf(entry.uci).trim().toLowerCase();
+  const recUci = uciOf(recommended.uci).trim().toLowerCase();
+  if (!playedUci || !recUci || playedUci === recUci) return null;
+
+  const level = entry.classification ?? null;
+  if (level === 'blunder' || level === 'soft_blunder') return null;
+  if (level !== 'inaccuracy' && level !== null) return null;
+
+  const rawSan = typeof entry.san === 'string' ? entry.san.trim() : '';
+  const san = rawSan || (entry.fenBefore ? sanOf(entry.fenBefore, playedUci) : null) || playedUci;
+  const rawRecSan = typeof recommended.san === 'string' ? recommended.san.trim() : '';
+  const rawEntryBestSan = typeof entry.bestSan === 'string' ? entry.bestSan.trim() : '';
+  const bestSan = rawRecSan || (entry.fenBefore ? sanOf(entry.fenBefore, recUci) : null) || rawEntryBestSan || recUci;
+
+  const variant = level === 'inaccuracy' ? 'alt_inaccuracy' : 'alt_good';
+  const severity = level === 'inaccuracy' ? 'inaccuracy' : 'good';
+  const text = bannerText({ variant, san, bestSan }, { lang });
+  return {
+    kind: 'user',
+    variant,
+    severity,
+    fen: entry.fenAfter || null,
+    prevFen: entry.fenBefore || null,
+    key: entryKey,
+    uci: playedUci,
+    bestUci: recUci,
+    san,
+    bestSan,
+    classification: level,
+    trackerPly: Number.isFinite(entry.trackerPly) ? entry.trackerPly : null,
+    gamePly: Number.isFinite(entry.ply) ? entry.ply : null,
+    text,
   };
 }

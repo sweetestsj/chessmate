@@ -11,7 +11,7 @@ import { OPENING_KEY, DEFAULT_OPENING, openingList, loadOpening, saveOpening, no
 import { HINT_LEVEL_KEY, DEFAULT_HINT_LEVEL, hintLevelList, loadHintLevel, saveHintLevel, normalizeHintLevel, formatPieceHint, formatPrincipleHint } from './hints.js';
 import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 import { createAnalysisScheduler } from './analysis.js';
-import { BLUNDER_KEY, bannerText, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
+import { BLUNDER_KEY, bannerText, appraiseAlternativeMove, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker } from './blunder.js';
 import { createGameRecorder, buildRecap } from './recap.js';
 import {
   FEEDBACK_MODE_KEY, normalizeFeedbackMode,
@@ -27,7 +27,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey, legalMoves } from './san.js';
+import { parseFen, positionKey, legalMoves, sanOf } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -465,6 +465,27 @@ export function start(doc = document, opts = {}) {
   let blunder = null; // live blunder verdict (user's or opponent's), see blunder.js
   let pointOk = null; // latest okay-move feedback in 'point' mode: { mover, san, ply }
   let lastPointPly = 0;
+  let altAppraisal = null; // latest alternative-move appraisal in 'full' mode
+  let lastFullFeedbackPly = 0;
+  const recommendedByKey = new Map();
+  const rememberRecommended = (rec) => {
+    if (!rec?.key) return;
+    recommendedByKey.delete(rec.key);
+    recommendedByKey.set(rec.key, rec);
+    while (recommendedByKey.size > 16) {
+      const oldest = recommendedByKey.keys().next().value;
+      recommendedByKey.delete(oldest);
+    }
+  };
+  const clearRecommended = (keepKey = null) => {
+    if (!keepKey) {
+      recommendedByKey.clear();
+      return;
+    }
+    const kept = recommendedByKey.get(keepKey);
+    recommendedByKey.clear();
+    if (kept) recommendedByKey.set(keepKey, kept);
+  };
   let blunderOn = true;
   let blunderReady = typeof storage?.get !== 'function';
   let blunderTouched = false;
@@ -499,6 +520,15 @@ export function start(doc = document, opts = {}) {
       text: bannerText({ variant: 'ok', kind: ok.mover, san: ok.san }, { lang: currentLang }),
     };
   };
+  const formatAltAppraisalBanner = (a) => {
+    if (!a) return null;
+    return {
+      kind: 'user',
+      variant: a.variant,
+      severity: a.severity,
+      text: bannerText(a, { lang: currentLang }),
+    };
+  };
   const refreshBlunderBanner = () => {
     if (disabled) return;
     if (blunder && blunderReady && blunderOn && isBlunderAllowed()) {
@@ -507,6 +537,10 @@ export function start(doc = document, opts = {}) {
     }
     if (coachingMode === 'point' && pointOk && blunderReady && blunderOn && isBlunderAllowed()) {
       panel.setBanner(formatPointOkBanner(pointOk));
+      return;
+    }
+    if (coachingMode === 'full' && altAppraisal && blunderReady && blunderOn && isSuggestionAllowed()) {
+      panel.setBanner(formatAltAppraisalBanner(altAppraisal));
       return;
     }
     panel.setBanner(null);
@@ -668,6 +702,11 @@ export function start(doc = document, opts = {}) {
         mate: suppressMate ? null : mateVal,
         suppressMate,
       };
+      const recUci = moveUciStr(move);
+      if (curKey && recUci) {
+        const recSan = (isBook && typeof book?.san === 'string' && book.san.trim()) || sanOf(fen, recUci) || recUci;
+        rememberRecommended({ uci: recUci, san: recSan, fen, key: curKey });
+      }
       lastPlannedSig = null;
       lastMateSig = null;
       lastPieceHintSig = null;
@@ -907,11 +946,17 @@ export function start(doc = document, opts = {}) {
   const showVerdict = (v) => {
     if (disabled) return;
     if (v && coachingMode === 'point' && Number.isFinite(v.gamePly) && v.gamePly < lastPointPly) return;
+    if (v && coachingMode === 'full' && Number.isFinite(v.ply) && v.ply < lastFullFeedbackPly) return;
     const prev = blunder;
     blunder = v && blunderReady && blunderOn && isBlunderAllowed() ? v : null;
-    if (blunder && coachingMode === 'point') {
-      pointOk = null;
-      if (Number.isFinite(blunder.gamePly)) lastPointPly = Math.max(lastPointPly, blunder.gamePly);
+    if (blunder) {
+      if (coachingMode === 'point') {
+        pointOk = null;
+        if (Number.isFinite(blunder.gamePly)) lastPointPly = Math.max(lastPointPly, blunder.gamePly);
+      } else if (coachingMode === 'full') {
+        altAppraisal = null;
+        if (Number.isFinite(blunder.ply)) lastFullFeedbackPly = Math.max(lastFullFeedbackPly, blunder.ply);
+      }
     }
     refreshBlunderBanner();
     if (board) {
@@ -930,6 +975,7 @@ export function start(doc = document, opts = {}) {
 
   const clearBlunderUi = () => {
     pointOk = null;
+    altAppraisal = null;
     try { tracker.clearVerdict(); } catch { /* ignore */ }
     showVerdict(null);
   };
@@ -945,7 +991,10 @@ export function start(doc = document, opts = {}) {
     onReset: (baseline) => {
       pointOk = null;
       lastPointPly = 0;
+      altAppraisal = null;
+      lastFullFeedbackPly = 0;
       blunder = null;
+      clearRecommended(baseline?.fen ? (positionKey(baseline.fen) || baseline.fen) : null);
       if (!disabled) refreshBlunderBanner();
       if (baseline?.fen) warmPointBaseline(baseline.fen);
     },
@@ -953,6 +1002,9 @@ export function start(doc = document, opts = {}) {
     onMoveJudged: (entry) => {
       if (!isBlunderAllowed()) return;
       recorder.recordMove(entry);
+      const entryKey = entry?.fenBefore ? (positionKey(entry.fenBefore) || entry.fenBefore) : null;
+      const rec = entry?.mover === 'user' && entryKey ? recommendedByKey.get(entryKey) : null;
+      if (entry?.mover === 'user' && entryKey) recommendedByKey.delete(entryKey);
       if (coachingMode === 'point' && entry && Number.isFinite(entry.ply) && entry.ply >= lastPointPly) {
         lastPointPly = entry.ply;
         if (entry.classification === 'blunder' || entry.classification === 'soft_blunder') {
@@ -964,6 +1016,29 @@ export function start(doc = document, opts = {}) {
           if (board) { try { clearBlunderMarks(board); } catch { /* ignore */ } }
           refreshBlunderBanner();
         }
+        return;
+      }
+      if (coachingMode === 'full' && blunderReady && blunderOn && entry?.mover === 'user') {
+        const entryPly = Number.isFinite(entry.trackerPly) ? entry.trackerPly : entry.ply;
+        if (Number.isFinite(entryPly) && tracker.ply - entryPly < 2 && entryPly >= lastFullFeedbackPly) {
+          if (entry.classification === 'blunder' || entry.classification === 'soft_blunder') {
+            altAppraisal = null;
+            lastFullFeedbackPly = Math.max(lastFullFeedbackPly, entryPly);
+          } else if (rec) {
+            const appraisal = appraiseAlternativeMove(entry, rec, { lang: currentLang });
+            if (appraisal) {
+              altAppraisal = appraisal;
+              lastFullFeedbackPly = Math.max(lastFullFeedbackPly, entryPly);
+              try { tracker.clearVerdict(); } catch { /* ignore */ }
+              blunder = null;
+              if (board) { try { clearBlunderMarks(board); } catch { /* ignore */ } }
+              refreshBlunderBanner();
+            } else if (altAppraisal) {
+              altAppraisal = null;
+              refreshBlunderBanner();
+            }
+          }
+        }
       }
     },
     onError: (e) => console.debug('[ChessMate] blunder', e),
@@ -972,9 +1047,9 @@ export function start(doc = document, opts = {}) {
   const onBlunderReady = () => {
     if (disabled) return;
     refreshBlunderBanner();
-    if (isPointCoaching() && blunderReady && blunderOn) {
+    if (blunderReady && blunderOn && isBlunderAllowed()) {
       try { tracker.flushCached?.({ allowRequest: true }); } catch { /* ignore */ }
-      if (lastState?.fen) warmPointBaseline(lastState.fen);
+      if (isPointCoaching() && lastState?.fen) warmPointBaseline(lastState.fen);
     }
   };
   Promise.resolve(safe(() => loadBlunderEnabled(storage))).then((v) => {
@@ -1314,6 +1389,9 @@ export function start(doc = document, opts = {}) {
     clearPreMoveAssist();
     pointOk = null;
     lastPointPly = 0;
+    altAppraisal = null;
+    lastFullFeedbackPly = 0;
+    clearRecommended();
     blunder = null;
     syncBanner(false);
     syncLive(false);
@@ -1387,9 +1465,12 @@ export function start(doc = document, opts = {}) {
       cancelPostGame({ clearUi: false });
     }
     if (mode === 'point') {
+      altAppraisal = null;
+      lastFullFeedbackPly = 0;
       if (changed) {
         clearPointHint({ clearDisplay: true });
         clearPreMoveAssist();
+        clearRecommended();
       }
       refreshBlunderBanner();
       if (active && board) {
@@ -1421,6 +1502,10 @@ export function start(doc = document, opts = {}) {
       controller.notify();
       if (lastState) {
         tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
+          altAppraisal = null;
+          refreshBlunderBanner();
+        }
         const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
         panel.setOpeningVisible(openingPhase);
         if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
@@ -1570,6 +1655,9 @@ export function start(doc = document, opts = {}) {
     pointHintResult = null;
     pointOk = null;
     lastPointPly = 0;
+    altAppraisal = null;
+    lastFullFeedbackPly = 0;
+    clearRecommended();
     blunder = null;
     if (wasActive || !keepBar) controlsFoldManual = false;
     syncBanner(false);
@@ -1664,6 +1752,9 @@ export function start(doc = document, opts = {}) {
       pointHintKey = null;
       pointHintLoading = false;
       pointHintResult = null;
+      altAppraisal = null;
+      lastFullFeedbackPly = 0;
+      clearRecommended();
       try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
       try { panel.setControlsFolded(false); panel.setOpeningVisible(true); } catch { /* ignore */ }
       lastThreatSig = null;
@@ -1801,6 +1892,10 @@ export function start(doc = document, opts = {}) {
         controller.notify();
         if (lastState) {
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+          if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
+            altAppraisal = null;
+            refreshBlunderBanner();
+          }
           const openingPhase = isOpeningPhase(lastState.fen, lastState.moves?.length);
           panel.setOpeningVisible(openingPhase);
           if (!controlsFoldManual) panel.setControlsFolded(!openingPhase);
