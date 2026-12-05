@@ -1886,3 +1886,136 @@ test('panel: hover tooltips (title) cover all truncatable/hoverable text element
   assert.equal(dom.runaway, false);
   panel.destroy();
 });
+
+test('panel: setTacticSequence/getTacticSequence amber TACTIC +X / 전술 +X badge, SAN line, tooltips (#80), place() height, hint-level & MATE IN X precedence, and MO idempotency (issue #83)', () => {
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 760;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 60, bottom: 520, width: 440, height: 460 });
+  dom.body.appendChild(board);
+
+  let activeHint = 'full';
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    getMode: () => 'orthodox',
+    hintLevels: [
+      { id: 'piece', label: 'Piece' },
+      { id: 'principle', label: 'Idea' },
+      { id: 'full', label: 'Arrow' },
+    ],
+    getHintLevel: () => activeHint,
+    onHintLevelChange: (lvl) => { activeHint = lvl; panel.setHintLevel(lvl); },
+  });
+
+  const seq = {
+    gain: 5,
+    summary: 'Tactic +5',
+    lineText: '1. Nc7+ Ke7 2. Nxa8',
+    steps: [
+      { ply: 1, side: 'user', from: 'd5', to: 'c7', san: 'Nc7+', uci: 'd5c7', opacity: 1 },
+      { ply: 2, side: 'opp', from: 'e8', to: 'e7', san: 'Ke7', uci: 'e8e7', opacity: 0.55 },
+      { ply: 3, side: 'user', from: 'c7', to: 'a8', san: 'Nxa8', uci: 'c7a8', opacity: 0.42 },
+    ],
+  };
+
+  panel.result('d5c7', { san: 'Nc7+', text: 'Forks king and rook.', source: 'engine' });
+  const root = findPanel(dom.doc);
+  const topBeforeTactic = parseFloat(root.style.top);
+
+  panel.setTacticSequence(seq);
+  const topWithTactic = parseFloat(root.style.top);
+  assert.equal(topBeforeTactic - topWithTactic, 40, 'place() accounts for TACTIC_EST_HEIGHT (40px)');
+
+  const tacticEl = root.querySelector('[data-chessmate-tactic]');
+  const tacticBadge = root.querySelector('[data-chessmate-tactic-badge]');
+  const tacticLine = root.querySelector('[data-chessmate-tactic-line]');
+  assert.equal(tacticEl.style.display, 'flex');
+  assert.equal(tacticEl.getAttribute('data-chessmate-tactic'), '+5');
+  assert.equal(tacticEl.getAttribute('role'), 'status');
+  assert.equal(tacticEl.getAttribute('aria-label'), 'Tactic +5');
+  assert.equal(tacticEl.style.borderLeft, '3px solid #f59e0b');
+  assert.equal(tacticBadge.textContent, 'TACTIC +5');
+  assert.equal(tacticBadge.style.pointerEvents, 'auto');
+  assert.equal(tacticBadge.getAttribute('title'), 'Tactic +5');
+  assert.equal(tacticLine.textContent, ' 1. Nc7+ Ke7 2. Nxa8');
+  assert.equal(tacticLine.style.pointerEvents, 'auto');
+  assert.equal(tacticLine.getAttribute('title'), '1. Nc7+ Ke7 2. Nxa8');
+  assert.equal(panel.getTacticSequence().gain, 5);
+
+  // Live EN <-> KO translation updates badge, aria-label, and tooltips cleanly
+  panel.setLang('ko');
+  assert.equal(tacticBadge.textContent, '전술 +5');
+  assert.equal(tacticBadge.getAttribute('title'), '전술 +5');
+  assert.equal(tacticEl.getAttribute('aria-label'), '전술 +5');
+  panel.setLang('en');
+  assert.equal(tacticBadge.textContent, 'TACTIC +5');
+  assert.equal(tacticBadge.getAttribute('title'), 'Tactic +5');
+
+  // Hint Ladder suppression: piece and principle hide TACTIC +X, full restores it
+  panel.setHintLevel('piece');
+  assert.equal(tacticEl.style.display, 'none');
+  assert.equal(tacticBadge.getAttribute('title'), null);
+  assert.equal(parseFloat(root.style.top), topBeforeTactic);
+  panel.setHintLevel('principle');
+  assert.equal(tacticEl.style.display, 'none');
+  panel.setHintLevel('full');
+  assert.equal(tacticEl.style.display, 'flex');
+  assert.equal(tacticBadge.getAttribute('title'), 'Tactic +5');
+  assert.equal(parseFloat(root.style.top), topWithTactic);
+
+  // MATE IN X precedence hides TACTIC +X; clearing mate restores it
+  panel.setMateSequence({
+    mateIn: 2,
+    summary: 'Mate in 2',
+    lineText: '1. Re8+ Rxe8 2. Rxe8#',
+    steps: [{ ply: 1, side: 'user', from: 'e2', to: 'e8', san: 'Re8+', uci: 'e2e8', opacity: 1 }],
+  });
+  assert.equal(root.querySelector('[data-chessmate-mate]').style.display, 'flex');
+  assert.equal(tacticEl.style.display, 'none');
+  panel.setMateSequence(null);
+  assert.equal(tacticEl.style.display, 'flex');
+
+  // Preserved across AI result upgrade; hidden when collapsed; MO-idempotent on repeat calls
+  panel.result('d5c7', { san: 'Nc7+', text: 'Forks king and rook cleanly.', source: 'llm' });
+  assert.equal(tacticEl.style.display, 'flex');
+
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 30; i++) {
+    panel.setTacticSequence(seq);
+    panel.setLang('en');
+  }
+  assert.equal(spy.queue.length, 0, 'repeated setTacticSequence/setLang calls queue 0 DOM mutations');
+
+  panel.setCollapsed(true);
+  assert.equal(tacticEl.style.display, 'none');
+  assert.equal(tacticBadge.getAttribute('title'), null);
+  panel.setCollapsed(false);
+  assert.equal(tacticEl.style.display, 'flex');
+
+  // thinking(), clear(), and setCoachingMode() clear tactic sequence
+  panel.thinking('d5c7', 'Nc7+');
+  assert.equal(panel.getTacticSequence(), null);
+  assert.equal(tacticEl.style.display, 'none');
+
+  panel.setTacticSequence(seq);
+  assert.equal(tacticEl.style.display, 'flex');
+  panel.clear();
+  assert.equal(panel.getTacticSequence(), null);
+  assert.equal(tacticEl.style.display, 'none');
+  assert.equal(tacticBadge.getAttribute('title'), null);
+  assert.equal(tacticLine.getAttribute('title'), null);
+
+  panel.setTacticSequence(seq);
+  assert.equal(tacticEl.style.display, 'flex');
+  panel.setCoachingMode('disabled');
+  assert.equal(panel.getTacticSequence(), null);
+  assert.equal(tacticEl.style.display, 'none');
+
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});
+

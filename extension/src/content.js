@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawPieceHint, clearPieceHint } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching, PANEL_POS_KEY, normalizePanelPos, loadPanelPos, savePanelPos, clearPanelPos } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -23,7 +23,7 @@ import {
   THREAT_ALERTS_KEY, DEFAULT_THREAT_ALERTS, loadThreatAlerts, normalizeThreatAlerts, detectOpponentThreats,
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
 } from './threats.js';
-import { buildMateSequence } from './mate.js';
+import { buildMateSequence, buildTacticSequence } from './mate.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
@@ -617,6 +617,8 @@ export function start(doc = document, opts = {}) {
   let plannedActive = false;
   let lastMateSig = null;
   let mateActive = false;
+  let lastTacticSig = null;
+  let tacticActive = false;
   let lastPieceHintSig = null;
   let pieceHintActive = false;
 
@@ -635,6 +637,14 @@ export function start(doc = document, opts = {}) {
     mateActive = false;
     try { panel.setMateSequence(null); } catch { /* ignore */ }
     if (board) { try { clearMateSequence(board); } catch { /* ignore */ } }
+  };
+
+  const clearTacticUi = () => {
+    lastTacticSig = null;
+    if (!tacticActive) return;
+    tacticActive = false;
+    try { panel.setTacticSequence(null); } catch { /* ignore */ }
+    if (board) { try { clearTacticSequence(board); } catch { /* ignore */ } }
   };
 
   const clearPlannedUi = () => {
@@ -702,11 +712,41 @@ export function start(doc = document, opts = {}) {
     }
   };
 
+  const syncTacticSequence = (state = lastState) => {
+    const lvl = effectiveHintLevel();
+    const ready = effectiveHintReady();
+    if (!isFullHintRenderAllowed(state) || !ready || lvl !== 'full' || !board || !displayedSuggestion || (state && !state.userTurn)) {
+      clearTacticUi();
+      return;
+    }
+    const { fen, move, pv, evalCp, mate, suppressMate, isBook } = displayedSuggestion;
+    if (isBook || suppressMate || (Number.isFinite(mate) && mate > 0)) {
+      clearTacticUi();
+      return;
+    }
+    const flipped = orientation(state?.className || board.className || '') === 'b';
+    const pvSig = Array.isArray(pv) ? pv.join(',') : '';
+    const cpSig = Number.isFinite(evalCp) ? String(evalCp) : '';
+    const sig = `${fen}|${moveUciStr(move)}|${cpSig}|${pvSig}|${flipped ? 'b' : 'w'}|${lvl}|${currentLang}`;
+    if (sig === lastTacticSig) return;
+    lastTacticSig = sig;
+    const seq = buildTacticSequence(fen, { best: move, pv, evalCp, mate, suppressMate }, { lang: currentLang });
+    if (seq) {
+      tacticActive = true;
+      panel.setTacticSequence(seq);
+      drawTacticSequence(board, seq, doc, { flipped });
+    } else {
+      tacticActive = false;
+      panel.setTacticSequence(null);
+      clearTacticSequence(board);
+    }
+  };
+
   const syncPlannedThreats = (state = lastState) => {
     const hasForcedMate = Number.isFinite(displayedSuggestion?.mate) && displayedSuggestion.mate > 0;
     const lvl = effectiveHintLevel();
     const ready = effectiveHintReady();
-    if (!isFullHintRenderAllowed(state) || !ready || lvl !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || (state && !state.userTurn)) {
+    if (!isFullHintRenderAllowed(state) || !ready || lvl !== 'full' || !threatPlannerReady || !threatPlannerOn || !board || !displayedSuggestion || hasForcedMate || tacticActive || (state && !state.userTurn)) {
       clearPlannedUi();
       return;
     }
@@ -744,6 +784,7 @@ export function start(doc = document, opts = {}) {
       const selMatchesLine = !isBook && sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move);
       const mateVal = isBook ? null : (Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null));
       const matePv = isBook ? [] : (Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []));
+      const evalCpVal = isBook ? null : (Number.isFinite(sel.evalCp) ? sel.evalCp : (selMatchesLine && Number.isFinite(sel.line.evalCp) ? sel.line.evalCp : null));
       const suppressMate = !isBook && !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
       displayedSuggestion = {
@@ -753,6 +794,7 @@ export function start(doc = document, opts = {}) {
         isBook,
         pv: isBook ? null : (suppressMate ? [] : matePv),
         mate: suppressMate ? null : mateVal,
+        evalCp: suppressMate ? null : evalCpVal,
         suppressMate,
       };
       const recUci = moveUciStr(move);
@@ -762,11 +804,13 @@ export function start(doc = document, opts = {}) {
       }
       lastPlannedSig = null;
       lastMateSig = null;
+      lastTacticSig = null;
       lastPieceHintSig = null;
 
       if (hintLevel === 'piece') {
         removeArrow(board);
         clearMateUi();
+        clearTacticUi();
         clearPlannedUi();
         syncPieceHint();
         const pieceHint = formatPieceHint(fen, move, { lang: currentLang });
@@ -820,6 +864,7 @@ export function start(doc = document, opts = {}) {
           );
         }
         syncMateSequence();
+        syncTacticSequence();
         syncPlannedThreats();
         return;
       }
@@ -834,6 +879,7 @@ export function start(doc = document, opts = {}) {
           lang: currentLang,
         });
         syncMateSequence();
+        syncTacticSequence();
         syncPlannedThreats();
         return;
       }
@@ -857,6 +903,7 @@ export function start(doc = document, opts = {}) {
         },
       );
       syncMateSequence();
+      syncTacticSequence();
       syncPlannedThreats();
     },
     onClear: () => {
@@ -865,9 +912,10 @@ export function start(doc = document, opts = {}) {
       displayedSuggestion = null;
       clearPieceHintUi();
       clearMateUi();
+      clearTacticUi();
       clearPlannedUi();
       flow.clear();
-      if (board) { removeArrow(board); clearPieceHint(board); clearMateSequence(board); clearPlannedThreats(board); }
+      if (board) { removeArrow(board); clearPieceHint(board); clearMateSequence(board); clearTacticSequence(board); clearPlannedThreats(board); }
     },
     onMode: (m) => panel.setMode(m),
   });
@@ -1215,6 +1263,7 @@ export function start(doc = document, opts = {}) {
     clearThreatUi();
     clearPieceHintUi();
     clearMateUi();
+    clearTacticUi();
     clearPlannedUi();
     try { controller.reset(); } catch { /* ignore */ }
     try { flow.clear(); } catch { /* ignore */ }
@@ -1222,6 +1271,7 @@ export function start(doc = document, opts = {}) {
       panel.setThreats([]);
       panel.setPlannedThreats([]);
       panel.setMateSequence(null);
+      panel.setTacticSequence(null);
       panel.clear();
     } catch { /* ignore */ }
     if (board) {
@@ -1229,6 +1279,7 @@ export function start(doc = document, opts = {}) {
       try { clearThreats(board); } catch { /* ignore */ }
       try { clearPlannedThreats(board); } catch { /* ignore */ }
       try { clearMateSequence(board); } catch { /* ignore */ }
+      try { clearTacticSequence(board); } catch { /* ignore */ }
       try { clearPieceHint(board); } catch { /* ignore */ }
     }
   }
@@ -1241,7 +1292,7 @@ export function start(doc = document, opts = {}) {
     pointHintKey = null;
     pointHintLoading = false;
     pointHintResult = null;
-    if (clearDisplay && (hadState || displayedSuggestion || threatsActive || plannedActive || mateActive || pieceHintActive)) {
+    if (clearDisplay && (hadState || displayedSuggestion || threatsActive || plannedActive || mateActive || tacticActive || pieceHintActive)) {
       clearPreMoveAssist();
     }
     if (!disabled) {
@@ -1260,6 +1311,7 @@ export function start(doc = document, opts = {}) {
     const selMatchesLine = !!(sel.line && moveUciStr(sel.line.best) === moveUciStr(sel.move));
     const mateVal = Number.isFinite(sel.mate) ? sel.mate : (selMatchesLine && Number.isFinite(sel.line.mate) ? sel.line.mate : null);
     const matePv = Array.isArray(sel.pv) && sel.pv.length ? sel.pv : (selMatchesLine && Array.isArray(sel.line.pv) ? sel.line.pv : []);
+    const evalCpVal = Number.isFinite(sel.evalCp) ? sel.evalCp : (selMatchesLine && Number.isFinite(sel.line.evalCp) ? sel.line.evalCp : null);
     const suppressMate = !take && Boolean(sel.suppressMate) && !(mateVal != null && mateVal <= 0);
 
     displayedSuggestion = {
@@ -1269,10 +1321,12 @@ export function start(doc = document, opts = {}) {
       isBook: false,
       pv: suppressMate ? [] : matePv,
       mate: suppressMate ? null : mateVal,
+      evalCp: suppressMate ? null : evalCpVal,
       suppressMate,
     };
     lastPlannedSig = null;
     lastMateSig = null;
+    lastTacticSig = null;
     lastPieceHintSig = null;
     clearPieceHintUi();
 
@@ -1299,6 +1353,7 @@ export function start(doc = document, opts = {}) {
     );
     syncThreats(state);
     syncMateSequence(state);
+    syncTacticSequence(state);
     syncPlannedThreats(state);
     refreshBlunderBanner();
   }
@@ -1615,6 +1670,7 @@ export function start(doc = document, opts = {}) {
       syncThreats(lastState);
       syncPieceHint(lastState);
       syncMateSequence(lastState);
+      syncTacticSequence(lastState);
       syncPlannedThreats(lastState);
       syncEvalBar(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
@@ -1773,6 +1829,7 @@ export function start(doc = document, opts = {}) {
     clearThreatUi();
     clearPieceHintUi();
     clearMateUi();
+    clearTacticUi();
     clearPlannedUi();
     if (!keepRecap) {
       lastFeedbackData = null;
@@ -1789,6 +1846,7 @@ export function start(doc = document, opts = {}) {
       panel.setThreats([]);
       panel.setPlannedThreats([]);
       panel.setMateSequence(null);
+      panel.setTacticSequence(null);
       if (!keepRecap) panel.setRecap(null);
       panel.clear();
     } catch { /* ignore */ }
@@ -1808,6 +1866,7 @@ export function start(doc = document, opts = {}) {
       try { clearThreats(board); } catch { /* ignore */ }
       try { clearPlannedThreats(board); } catch { /* ignore */ }
       try { clearMateSequence(board); } catch { /* ignore */ }
+      try { clearTacticSequence(board); } catch { /* ignore */ }
       try { clearPieceHint(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && !postGameActive && activeEpoch === myEpoch));
@@ -1875,6 +1934,8 @@ export function start(doc = document, opts = {}) {
       plannedActive = false;
       lastMateSig = null;
       mateActive = false;
+      lastTacticSig = null;
+      tacticActive = false;
       lastPieceHintSig = null;
       pieceHintActive = false;
       lastFeedbackData = null;
@@ -1890,7 +1951,7 @@ export function start(doc = document, opts = {}) {
       cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
       try { evalBar.destroy(); } catch { /* ignore */ }
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearPieceHint(b); } catch { /* ignore */ }
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearTacticSequence(b); clearPieceHint(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -1987,7 +2048,7 @@ export function start(doc = document, opts = {}) {
             if (!myTurn || !curKey || curKey !== pointHintKey) {
               clearPointHint();
             }
-          } else if (displayedSuggestion || threatsActive || plannedActive || mateActive || pieceHintActive) {
+          } else if (displayedSuggestion || threatsActive || plannedActive || mateActive || tacticActive || pieceHintActive) {
             clearPreMoveAssist();
           }
           if (lastState) {
@@ -2016,6 +2077,7 @@ export function start(doc = document, opts = {}) {
         syncThreats(lastState);
         syncPieceHint(lastState);
         syncMateSequence(lastState);
+        syncTacticSequence(lastState);
         syncPlannedThreats(lastState);
         syncEvalBar(lastState);
         updateBar(true, computeBarStatus());
