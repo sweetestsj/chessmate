@@ -7,6 +7,7 @@ import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
 import { buildPrompt, fallbackText, MAX_WORDS, MAX_CHARS } from '../src/rationale.js';
 import { realEngine } from './sf-helper.js';
+import { applyMove } from '../src/san.js';
 
 const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const mv = (u) => ({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || null });
@@ -1022,7 +1023,7 @@ test('Issue #74: Dominate strictly prioritizes Queen promotions, safe captures, 
   assert.equal(pickRejectSub300.fallback, true);
   assert.equal(pickRejectSub300.suppressMate, true);
 
-  // With only +3 material (< 5 pawns), quiet MultiPV does NOT blindly scan legalMoves; with +5 material (Rook up), it finds a2a4
+  // With only +3 material (< 5 pawns), quiet MultiPV does NOT blindly scan legalMoves; with +5 material (Rook up), non-mate MultiPV still keeps Stockfish lines while forced-mate MultiPV scans legalMoves to find a2a4
   const pickNoScanUnder5 = selectDominate(res([
     line('e3f5', 400, 1),
     line('e3c4', 395, 2),
@@ -1031,8 +1032,15 @@ test('Issue #74: Dominate strictly prioritizes Queen promotions, safe captures, 
   assert.equal(pickNoScanUnder5.fallback, true);
 
   const plus500RookFen = '4k3/1p3ppp/8/8/8/4R3/P3P1PP/4K3 w - - 0 1';
-  const pickScanAtPlus5 = selectDominate(res([
+  const pickNoScanNonMate = selectDominate(res([
     line('e3e5', 450, 1),
+    line('e3c3', 440, 2),
+  ], plus500RookFen), plus500RookFen);
+  assert.equal(uci(pickNoScanNonMate), 'e3e5');
+  assert.equal(pickNoScanNonMate.fallback, true);
+
+  const pickScanAtPlus5 = selectDominate(res([
+    line('e3e7', null, 1, { mate: 3 }),
     line('e3c3', 440, 2),
   ], plus500RookFen), plus500RookFen);
   assert.equal(uci(pickScanAtPlus5), 'a2a4');
@@ -1428,7 +1436,32 @@ test('PR #82 regressions: linear LVA SEE (<10ms 6v6, root promoDelta), safe pawn
   ], forkNf3UpMatFen), forkNf3UpMatFen);
   assert.notEqual(uci(pickForkUpMat), 'a2a4');
 
-  // 8. Real Stockfish WASM verification of Scholar's Mate, material-down M2, -M2, and Nf3+ fork
+  // 8. Opponent promotion trap & non-mate legalMoves scan regressions (4 QA b2b1q repros)
+  const promoTrapFens = [
+    '6rk/6bp/2n5/8/7N/5Q2/Pp3PPP/5B1K w - - 0 1',
+    'r5k1/6pp/2n5/8/5Q2/5N2/Pp6/5B1K w - - 0 1',
+    'r6k/6pp/2n5/6N1/8/4Q3/Pp4PP/5B1K w - - 0 1',
+    '4r1k1/6pp/2n5/8/5Q2/5N2/Pp4PP/5B1K w - - 0 1',
+  ];
+  const pickPromoTrapMate = selectDominate(res([
+    line('h4g6', null, 1, { mate: 3 }),
+    line('f3f5', 399, 2),
+    line('f3d3', 392, 3),
+    line('f3e4', 364, 4),
+    line('f3d1', 314, 5),
+  ], promoTrapFens[0]), promoTrapFens[0]);
+  assert.ok(['h4g6', 'f3f5', 'f3d3', 'f3e4', 'f3d1'].includes(uci(pickPromoTrapMate)));
+  assert.notEqual(uci(pickPromoTrapMate), 'f3c6');
+  assert.notEqual(uci(pickPromoTrapMate), 'a2a4');
+
+  const pickPromoTrapNonMate = selectDominate(res([
+    line('f4c4', 594, 1),
+    line('f4d2', 580, 2),
+  ], promoTrapFens[1]), promoTrapFens[1]);
+  assert.equal(uci(pickPromoTrapNonMate), 'f4c4');
+  assert.notEqual(uci(pickPromoTrapNonMate), 'a2a4');
+
+  // 9. Real Stockfish WASM verification of Scholar's Mate, material-down M2, -M2, Nf3+ fork, and 4 b2b1q repros
   const e = realEngine();
   try {
     const rSch = await e.analyze(scholarsFen, { depth: 8, multipv: 1 });
@@ -1450,6 +1483,17 @@ test('PR #82 regressions: linear LVA SEE (<10ms 6v6, root promoDelta), safe pawn
     const sFork = applyMode('dominate', rFork, forkNf3Fen);
     assert.notEqual(uci(sFork), 'a2a4');
     assert.ok(sFork.evalCp >= 350);
+
+    for (const fen of promoTrapFens) {
+      const rPromo = await e.analyze(fen, { depth: 10, multipv: 5 });
+      const sPromo = applyMode('dominate', rPromo, fen);
+      assert.ok(sPromo.evalCp >= 300 || (sPromo.mate != null && sPromo.mate > 0), `dominate lost winning advantage on ${fen}: ${uci(sPromo)}`);
+      const afterFen = applyMove(fen, uci(sPromo));
+      assert.ok(afterFen);
+      const rAfter = await e.analyze(afterFen, { depth: 8, multipv: 1 });
+      assert.ok((rAfter.mate != null && rAfter.mate < 0) || (rAfter.evalCp != null && rAfter.evalCp <= -300),
+        `post-move eval collapsed on ${fen} after ${uci(sPromo)}: evalCp=${rAfter.evalCp} mate=${rAfter.mate}`);
+    }
   } finally {
     e.dispose();
   }

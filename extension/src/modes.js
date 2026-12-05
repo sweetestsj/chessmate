@@ -1216,6 +1216,7 @@ export function selectDominate(res, fen, opts = {}) {
 
       const afterLegal = legalMoves(after.fen);
       if (!afterLegal.length) return false;
+      if (afterLegal.some((ou) => ou.length === 5)) return false;
       if (oppHasLegalCheck(after.board, oppColor, afterLegal)) return false;
 
       const toSq = uci.slice(2, 4);
@@ -1245,7 +1246,7 @@ export function selectDominate(res, fen, opts = {}) {
   };
 
   const myMaterialDiff = beforePos ? materialBalance(beforePos.board, beforePos.turn) : -Infinity;
-  if (avoidMateNow && Array.isArray(legal) && legal.length > 1 && lines.length >= 2 && myMaterialDiff >= 5) {
+  if (avoidMateNow && topIsWinMate && Array.isArray(legal) && legal.length > 1 && lines.length >= 2 && myMaterialDiff >= 5) {
     const hasMultiPvQueenPromo = bestDomKind === 'queen-promotion' || domCands.some((c) => c.domKind === 'queen-promotion');
     const allLinesMate = lines.every((ln) => Number.isFinite(ln.mate) && ln.mate > 0);
     const topMateMulti = Number.isFinite(top.mate) && top.mate >= 2;
