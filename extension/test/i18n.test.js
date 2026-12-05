@@ -439,7 +439,7 @@ test('panel.js: compact EN | 한국어 header toggle adds 0px height, preserves 
   assert.ok(txt.includes('노림수'));
   assert.ok(txt.includes('2수 메이트'));
   assert.ok(txt.includes('경기 요약') && txt.includes('블런더'));
-  assert.ok(txt.includes('코칭 모드') && txt.includes('전체 오버레이') && txt.includes('포인트 코칭') && txt.includes('경기 후 피드백') && txt.includes('끄기'));
+  assert.ok(txt.includes('코칭 모드') && txt.includes('마스터마인드') && txt.includes('전체 오버레이') && txt.includes('포인트 코칭') && txt.includes('경기 후 피드백') && txt.includes('끄기'));
   assert.ok(txt.includes('플레이 모드'));
   assert.ok(txt.includes('정석') && txt.includes('수비적') && txt.includes('공격적') && txt.includes('혼돈') && txt.includes('변칙') && txt.includes('압도'));
   assert.ok(txt.includes('오프닝') && txt.includes('이탈리안 게임'));
@@ -800,6 +800,7 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     }
     if (id === 'coachingMode') {
       node.options = [
+        makeOpt('mastermind', 'Mastermind'),
         makeOpt('full', 'Full overlay'),
         makeOpt('point', 'Point coaching'),
         makeOpt('post_game', 'Post-game feedback'),
@@ -840,7 +841,7 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     assert.equal(mem[LANG_KEY], 'ko');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate 설정');
     assert.equal(elems.get('coachingModeLabel').textContent, '코칭 모드');
-    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
+    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['마스터마인드', '전체 오버레이', '포인트 코칭', '경기 후 피드백', '끄기']);
     assert.equal(elems.get('save').textContent, '저장');
     assert.match(elems.get('fairplayTitle').textContent, /페어플레이 안내/);
     assert.match(elems.get('liveWarningText').textContent, /라이브 게임 시 위젯에 페어플레이 경고 표시/);
@@ -881,7 +882,7 @@ test('options.js + options.html + settings-ui.js: #lang persists chessmate.lang,
     assert.equal(elems.get('lang').value, 'en');
     assert.equal(elems.get('optionsHeading').textContent, 'ChessMate settings');
     assert.equal(elems.get('coachingModeLabel').textContent, 'Coaching mode');
-    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['Full overlay', 'Point coaching', 'Post-game feedback', 'Disabled']);
+    assert.deepEqual(elems.get('coachingMode').options.map((o) => o.textContent), ['Mastermind', 'Full overlay', 'Point coaching', 'Post-game feedback', 'Disabled']);
     assert.match(elems.get('liveWarningText').textContent, /Show live-game fair-play warning in widget/);
     assert.equal(elems.get('liveWarning').checked, true);
     assert.equal(elems.get('save').textContent, 'Save');

@@ -6,6 +6,7 @@ import {
   drawMateSequence, clearMateSequence,
   drawTacticSequence, clearTacticSequence,
   drawPieceHint, clearPieceHint,
+  drawVisionBranches, clearVisionBranches,
   drawBlunderMark, showBlunderMarks, clearBlunderMarks, createOverlayController,
 } from '../src/overlay.js';
 
@@ -489,5 +490,139 @@ test('overlay drawTacticSequence/clearTacticSequence: amber solid user arrows, s
   ctrl.clear();
   assert.equal(findOverlay(board), null);
 });
+
+test('overlay drawVisionBranches/clearVisionBranches: likelihood tiers, outcome colors, opp dashed vs user solid, highlightBranch spotlight, flip-aware, reducedMotion, and 8-layer isolation', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+  const branches = [
+    {
+      branch: 1,
+      tier: 1,
+      outcomeTier: 'winning',
+      color: '#10b981',
+      badgeFill: '#059669',
+      badgeStroke: '#fbbf24',
+      steps: [
+        { ply: 1, side: 'opp', from: 'b8', to: 'c6', uci: 'b8c6', san: 'Nc6', opacity: 0.80, strokeWidth: 2.8 },
+        { ply: 2, side: 'user', from: 'f1', to: 'b5', uci: 'f1b5', san: 'Bb5', opacity: 0.68, strokeWidth: 2.4 },
+        { ply: 3, side: 'opp', from: 'a7', to: 'a6', uci: 'a7a6', san: 'a6', opacity: 0.55, strokeWidth: 2.8 },
+      ],
+    },
+    {
+      branch: 2,
+      tier: 2,
+      outcomeTier: 'steady',
+      color: '#06b6d4',
+      badgeFill: '#0284c7',
+      badgeStroke: '#bae6fd',
+      steps: [
+        { ply: 1, side: 'opp', from: 'd7', to: 'd5', uci: 'd7d5', san: 'd5', opacity: 0.50, strokeWidth: 2.0 },
+        { ply: 2, side: 'user', from: 'e4', to: 'd5', uci: 'e4d5', san: 'exd5', opacity: 0.41, strokeWidth: 1.7 },
+        { ply: 3, side: 'opp', from: 'd8', to: 'd5', uci: 'd8d5', san: 'Qxd5', opacity: 0.32, strokeWidth: 2.0 },
+      ],
+    },
+    {
+      branch: 3,
+      tier: 3,
+      outcomeTier: 'counterplay',
+      color: '#f43f5e',
+      badgeFill: '#e11d48',
+      badgeStroke: '#fb923c',
+      steps: [
+        { ply: 1, side: 'opp', from: 'f8', to: 'c5', uci: 'f8c5', san: 'Bc5', opacity: 0.30, strokeWidth: 1.35 },
+        { ply: 2, side: 'user', from: 'c2', to: 'c3', uci: 'c2c3', san: 'c3', opacity: 0.25, strokeWidth: 1.2 },
+        { ply: 3, side: 'opp', from: 'g8', to: 'f6', uci: 'g8f6', san: 'Nf6', opacity: 0.20, strokeWidth: 1.35 },
+      ],
+    },
+  ];
+
+  updateArrow(board, { from: 'e2', to: 'e4' }, doc);
+  showBlunderMarks(board, { kind: 'opp', square: 'd7' }, doc, { setTimer: () => 1, clearTimer: () => {} });
+  drawThreats(board, [{ kind: 'hanging', from: 'b4', to: 'c3' }], doc);
+  drawPlannedThreats(board, [{ kind: 'fork', from: 'd5', to: 'c7' }], doc);
+  drawMateSequence(board, { mateIn: 1, steps: [{ ply: 1, side: 'user', from: 'd1', to: 'h5', san: 'Qh5#', uci: 'd1h5', opacity: 1 }] }, doc);
+  drawTacticSequence(board, { gain: 3, steps: [{ ply: 1, side: 'user', from: 'c3', to: 'd5', san: 'Nd5', uci: 'c3d5', opacity: 1 }] }, doc);
+  drawPieceHint(board, 'e2', doc);
+  const svg = drawVisionBranches(board, branches, doc);
+
+  assert.equal(svg.children.length, 8, 'all 8 layers live in independent <g> elements');
+  const layer = svg.querySelector('[data-chessmate-vision]');
+  assert.ok(layer && layer.attrs['pointer-events'] === 'none');
+  assert.equal(layer.children.length, 3);
+  // Paint order without highlight: 3, 2, 1 so branch #1 sits on top
+  assert.deepEqual(layer.children.map((g) => g.attrs['data-chessmate-vision-branch']), ['3', '2', '1']);
+
+  const findBranch = (l, n) => l.children.find((g) => g.attrs['data-chessmate-vision-branch'] === String(n));
+  const g1 = findBranch(layer, 1);
+  const g2 = findBranch(layer, 2);
+  const g3 = findBranch(layer, 3);
+  assert.equal(g1.attrs['data-chessmate-vision-outcome'], 'winning');
+  assert.equal(g2.attrs['data-chessmate-vision-outcome'], 'steady');
+  assert.equal(g3.attrs['data-chessmate-vision-outcome'], 'counterplay');
+
+  // Side styling & progressive opacity & tier stroke width
+  const s1_1 = g1.children[0];
+  const s1_2 = g1.children[1];
+  const s1_3 = g1.children[2];
+  assert.equal(s1_1.attrs['data-chessmate-vision-side'], 'opp');
+  assert.equal(s1_2.attrs['data-chessmate-vision-side'], 'user');
+  assert.equal(s1_3.attrs['data-chessmate-vision-side'], 'opp');
+  assert.ok(s1_1.children[0].attrs['stroke-dasharray'], 'opp move is dashed');
+  assert.equal(s1_2.children[0].attrs['stroke-dasharray'], undefined, 'user follow-up is solid');
+  assert.ok(s1_3.children[0].attrs['stroke-dasharray'], 'opp followup is dashed');
+  assert.equal(s1_1.attrs.opacity, '0.8');
+  assert.equal(s1_3.attrs.opacity, '0.55');
+  assert.equal(s1_1.children[0].attrs.stroke, '#10b981');
+  assert.equal(g2.children[0].children[0].attrs.stroke, '#06b6d4');
+  assert.equal(g3.children[0].children[0].attrs.stroke, '#f43f5e');
+  assert.ok(Number(s1_1.children[0].attrs['stroke-width']) > Number(g2.children[0].children[0].attrs['stroke-width']));
+  assert.ok(Number(g2.children[0].children[0].attrs['stroke-width']) > Number(g3.children[0].children[0].attrs['stroke-width']));
+
+  // Branch badge circles + #1 pulse animation
+  const b1 = g1.querySelector('[data-chessmate-vision-marker]');
+  const b2 = g2.querySelector('[data-chessmate-vision-marker]');
+  assert.ok(b1 && b2);
+  assert.equal(b1.attrs['data-chessmate-vision-marker'], '1');
+  assert.equal(b2.attrs['data-chessmate-vision-marker'], '2');
+  assert.ok(b1.children.some((c) => c.tag === 'animate'), 'branch #1 badge gently pulses');
+  assert.equal(b2.children.length, 0);
+
+  // Removing all 7 other layers preserves vision
+  removeArrow(board);
+  clearBlunderMarks(board);
+  clearThreats(board);
+  clearPlannedThreats(board);
+  clearMateSequence(board);
+  clearTacticSequence(board);
+  clearPieceHint(board);
+  assert.equal(findOverlay(board).children.length, 1);
+  assert.ok(findOverlay(board).querySelector('[data-chessmate-vision]'));
+
+  // highlightBranch spotlights branch #2 and dims #1 & #3; reducedMotion drops animations; flip shifts geometry
+  const ctrl = createOverlayController(board, doc);
+  const unflippedX1 = Number(s1_1.children[0].attrs.x1);
+  ctrl.drawVisionBranches(branches, true, { highlightBranch: 2, reducedMotion: true });
+  const hlLayer = findOverlay(board).querySelector('[data-chessmate-vision]');
+  assert.equal(hlLayer.attrs['data-chessmate-vision-highlight'], '2');
+  assert.equal(hlLayer.children[hlLayer.children.length - 1].attrs['data-chessmate-vision-branch'], '2', 'highlighted branch painted on top');
+  const hl2 = findBranch(hlLayer, 2);
+  const dim1 = findBranch(hlLayer, 1);
+  const dim3 = findBranch(hlLayer, 3);
+  assert.equal(hl2.attrs['data-chessmate-vision-highlighted'], 'true');
+  assert.equal(dim1.attrs['data-chessmate-vision-dimmed'], 'true');
+  assert.equal(dim3.attrs['data-chessmate-vision-dimmed'], 'true');
+  assert.ok(Number(hl2.children[0].attrs.opacity) >= 0.9);
+  assert.ok(Number(dim1.children[0].attrs.opacity) < 0.3);
+  assert.notEqual(Number(dim1.children[0].attrs.x1), unflippedX1, 'flipped board rotates coordinates');
+  assert.equal(hl2.querySelector('[data-chessmate-vision-marker]').children.length, 0, 'reducedMotion drops animate on highlighted badge');
+
+  // ctrl.clear() wipes all 8 layers
+  ctrl.updateArrow({ from: 'e2', to: 'e4' });
+  ctrl.drawVisionBranches(branches, false);
+  assert.equal(findOverlay(board).children.length, 2);
+  ctrl.clear();
+  assert.equal(findOverlay(board), null);
+});
+
 
 

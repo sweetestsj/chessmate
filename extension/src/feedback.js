@@ -15,6 +15,11 @@ export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0
 export const MAX_TAKEAWAY_WORDS = 25;
 
 export const COACHING_MODES = Object.freeze({
+  mastermind: Object.freeze({
+    id: 'mastermind',
+    label: 'Mastermind',
+    title: 'Full overlay on your turn + Superhuman Vision branching future paths on opponent’s turn',
+  }),
   full: Object.freeze({
     id: 'full',
     label: 'Full overlay',

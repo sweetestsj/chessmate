@@ -24,6 +24,7 @@ const THREAT_EST_HEIGHT = 44;
 const MATE_EST_HEIGHT = 40;
 const TACTIC_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
+export const VISION_EST_HEIGHT = 58;
 export const RECAP_BASE_HEIGHT = 48;
 export const RECAP_ROW_HEIGHT = 32;
 export const RECAP_ACTION_HEIGHT = 22;
@@ -298,6 +299,7 @@ export function createPanel({
   feedbackToggle = undefined,
   onControlsFoldChange = undefined,
   onPointHintRequest = () => {},
+  onVisionBranchHover = () => {},
   lang = DEFAULT_LANG,
   getLang = undefined,
   onLangChange = undefined,
@@ -310,7 +312,7 @@ export function createPanel({
   clearTimer = clearTimeout,
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, recapSpec = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, visionBranches = [], hoveredVisionBranch = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
@@ -330,12 +332,14 @@ export function createPanel({
   let activeCoachingMode = typeof getCoachingMode === 'function'
     ? normalizeCoachingMode(getCoachingMode())
     : (typeof getFeedbackMode === 'function' ? (getFeedbackMode() ? 'post_game' : 'full') : DEFAULT_COACHING_MODE);
-  const isFullCoaching = () => activeCoachingMode === 'full';
-  const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'point';
+  const isMastermindCoaching = () => activeCoachingMode === 'mastermind';
+  const isFullCoaching = () => activeCoachingMode === 'full' || activeCoachingMode === 'mastermind';
+  const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'mastermind' || activeCoachingMode === 'point';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
   const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
   const isFullHintSelected = () => !isFullCoaching() || ((activeHintLevel ?? getHintLevel() ?? 'full') === 'full');
   const isTacticShown = () => isHintAllowed() && !mateSeq && !!tacticSeq && isFullHintSelected();
+  const isVisionShown = () => isMastermindCoaching() && !collapsed && visionBranches.length > 0;
   const syncTitle = (el, text, shown = true) => {
     if (!el) return;
     const v = shown && text != null ? String(text).trim() : '';
@@ -406,12 +410,12 @@ export function createPanel({
   const isBannerVariantAllowed = (variant) => {
     if (!variant || !Object.hasOwn(BANNERS, variant)) return false;
     if (variant === 'ok') return activeCoachingMode === 'point';
-    if (variant === 'alt_good' || variant === 'alt_inaccuracy') return activeCoachingMode === 'full';
-    return activeCoachingMode === 'full' || activeCoachingMode === 'point';
+    if (variant === 'alt_good' || variant === 'alt_inaccuracy') return activeCoachingMode === 'full' || activeCoachingMode === 'mastermind';
+    return activeCoachingMode === 'full' || activeCoachingMode === 'mastermind' || activeCoachingMode === 'point';
   };
   const isBannerShown = () => !isDisabledCoaching() && !!bannerSpec && isBannerVariantAllowed(bannerSpec.variant);
   const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
-  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown());
+  const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isVisionShown());
   const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown()) ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
@@ -854,6 +858,7 @@ export function createPanel({
     applyMate();
     applyTactic();
     applyPlanned();
+    applyVision();
     applyRecap();
     applyPointHint();
     applyLang();
@@ -985,6 +990,7 @@ export function createPanel({
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isHintMode && mateSeq ? 'flex' : 'none');
     if (els.tactic) setStyleIfChanged(els.tactic, 'display', !collapsed && isTacticShown() ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isHintMode && plannedList.length > 0 ? 'flex' : 'none');
+    if (els.vision) setStyleIfChanged(els.vision, 'display', isVisionShown() ? 'flex' : 'none');
     if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && !isDisabled && recapSpec ? 'flex' : 'none');
     applyPointHint();
     if (showSug) {
@@ -1068,6 +1074,7 @@ export function createPanel({
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
     if (els.tactic) setStyleIfChanged(els.tactic, 'order', flex ? '2' : '');
+    if (els.vision) setStyleIfChanged(els.vision, 'order', flex ? '2' : '');
     setStyleIfChanged(els.body, 'order', flex ? '3' : '');
     if (els.planned) setStyleIfChanged(els.planned, 'order', flex ? '4' : '');
     setStyleIfChanged(els.modeRow, 'order', flex ? '5' : '');
@@ -1568,6 +1575,231 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
+  const normalizeVisionBranches = (list) => {
+    const raw = Array.isArray(list) ? list : list?.branches;
+    if (!Array.isArray(raw) || !raw.length) return [];
+    const out = [];
+    for (let i = 0; i < raw.length && out.length < 3; i++) {
+      const b = raw[i];
+      if (!b || typeof b !== 'object') continue;
+      const branch = Number.isFinite(b.branch) && b.branch >= 1 ? Math.floor(b.branch) : out.length + 1;
+      const tier = Number.isFinite(b.tier) ? Math.min(3, Math.max(1, Math.floor(b.tier))) : Math.min(3, branch);
+      const outcomeTier = b.outcomeTier === 'winning' || b.outcomeTier === 'steady' ? b.outcomeTier : 'counterplay';
+      const oppSan = typeof b.oppSan === 'string' && b.oppSan.trim()
+        ? b.oppSan.trim()
+        : (typeof b.steps?.[0]?.san === 'string' ? b.steps[0].san.trim() : '');
+      const evalLabel = typeof b.evalLabel === 'string' ? b.evalLabel.trim() : '';
+      const oppPrefix = b.oppColor === 'b' ? '…' : '';
+      const fallbackChip = oppSan ? `${branch}. ${oppPrefix}${oppSan}${evalLabel ? ` (${evalLabel})` : ''}` : '';
+      const chipLabel = typeof b.chipLabel === 'string' && b.chipLabel.trim() ? b.chipLabel.trim() : fallbackChip;
+      if (!chipLabel) continue;
+      const lineText = typeof b.lineText === 'string' ? b.lineText.trim() : '';
+      const steps = Array.isArray(b.steps)
+        ? b.steps
+            .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
+            .map((s, idx) => ({
+              ply: Number.isFinite(s.ply) ? Math.floor(s.ply) : idx + 1,
+              side: s.side === 'user' ? 'user' : 'opp',
+              from: s.from,
+              to: s.to,
+              promotion: s.promotion || null,
+              san: typeof s.san === 'string' ? s.san : '',
+              uci: typeof s.uci === 'string' ? s.uci : `${s.from}${s.to}${s.promotion || ''}`,
+              ...(Number.isFinite(s.opacity) ? { opacity: s.opacity } : {}),
+              ...(Number.isFinite(s.strokeWidth) ? { strokeWidth: s.strokeWidth } : {}),
+            }))
+        : [];
+      out.push({
+        branch,
+        tier,
+        oppColor: b.oppColor === 'w' ? 'w' : 'b',
+        oppSan,
+        evalCp: Number.isFinite(b.evalCp) ? b.evalCp : null,
+        mate: Number.isFinite(b.mate) ? b.mate : null,
+        evalLabel,
+        outcomeTier,
+        chipBg: typeof b.chipBg === 'string' && b.chipBg ? b.chipBg : '',
+        chipBorder: typeof b.chipBorder === 'string' && b.chipBorder ? b.chipBorder : '',
+        chipText: typeof b.chipText === 'string' && b.chipText ? b.chipText : '',
+        chipLabel,
+        lineText,
+        steps,
+      });
+    }
+    return out;
+  };
+  const visionBranchesSig = (list) => (
+    list.length
+      ? list.map((b) => `${b.branch}|${b.tier}|${b.outcomeTier}|${b.chipLabel}|${b.lineText}|${b.steps.map((s) => `${s.ply}:${s.uci}`).join(',')}`).join(';')
+      : ''
+  );
+
+  function applyVisionHoverVisuals() {
+    if (!els?.visionChipBtns) return;
+    const shown = isVisionShown();
+    for (let i = 0; i < els.visionChipBtns.length; i++) {
+      const btn = els.visionChipBtns[i];
+      const br = shown ? visionBranches[i] : null;
+      if (!br) {
+        removeAttrIfSet(btn, 'data-chessmate-vision-active');
+        continue;
+      }
+      const baseBorder = br.chipBorder || 'rgba(56,189,248,0.45)';
+      if (hoveredVisionBranch == null) {
+        removeAttrIfSet(btn, 'data-chessmate-vision-active');
+        setStyleIfChanged(btn, 'opacity', '1');
+        setStyleIfChanged(btn, 'borderColor', baseBorder);
+      } else if (hoveredVisionBranch === br.branch) {
+        setAttrIfChanged(btn, 'data-chessmate-vision-active', 'true');
+        setStyleIfChanged(btn, 'opacity', '1');
+        setStyleIfChanged(btn, 'borderColor', '#ffffff');
+      } else {
+        removeAttrIfSet(btn, 'data-chessmate-vision-active');
+        setStyleIfChanged(btn, 'opacity', '0.52');
+        setStyleIfChanged(btn, 'borderColor', baseBorder);
+      }
+    }
+  }
+
+  function applyVision() {
+    if (!els) return;
+    const has = isVisionShown();
+    if (!els.vision) {
+      if (!has) { applyLayout(); return; }
+      els.vision = doc.createElement('div');
+      els.vision.setAttribute('data-chessmate-vision-panel', '');
+      els.vision.setAttribute('role', 'region');
+      els.vision.setAttribute('aria-label', t('vision.aria', {}, activeLang));
+      Object.assign(els.vision.style, {
+        display: 'none', flexDirection: 'column', gap: '4px',
+        margin: '6px 0 2px', padding: '5px 7px', borderRadius: '5px',
+        background: 'rgba(15,23,42,0.72)', border: '1px solid rgba(56,189,248,0.40)',
+        borderLeft: '3px solid #38bdf8', color: '#e0f2fe', fontSize: '11px', lineHeight: '1.3',
+        order: '2',
+      });
+      els.visionBadge = doc.createElement('span');
+      els.visionBadge.setAttribute('data-chessmate-vision-badge', '');
+      Object.assign(els.visionBadge.style, {
+        fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
+        color: '#7dd3fc', alignSelf: 'flex-start', pointerEvents: 'auto', cursor: 'default',
+      });
+      els.visionChips = doc.createElement('div');
+      els.visionChips.setAttribute('data-chessmate-vision-chips', '');
+      Object.assign(els.visionChips.style, {
+        display: 'flex', flexWrap: 'wrap', gap: '4px', pointerEvents: 'auto',
+      });
+      els.visionChipBtns = [];
+      for (let i = 0; i < 3; i++) {
+        const btn = doc.createElement('button');
+        btn.setAttribute('type', 'button');
+        Object.assign(btn.style, {
+          display: 'none', pointerEvents: 'auto', cursor: 'pointer',
+          padding: '2px 6px', borderRadius: '4px', fontSize: '11px', fontWeight: '700',
+          lineHeight: '1.3', whiteSpace: 'nowrap', userSelect: 'none',
+          background: 'rgba(6,182,212,0.16)', color: '#bae6fd', border: '1px solid rgba(56,189,248,0.45)',
+        });
+        const onEnter = () => {
+          const br = visionBranches[i];
+          if (!br || !isVisionShown() || hoveredVisionBranch === br.branch) return;
+          hoveredVisionBranch = br.branch;
+          applyVisionHoverVisuals();
+          try { onVisionBranchHover(br.branch); } catch { /* ignore */ }
+        };
+        const onLeave = () => {
+          const br = visionBranches[i];
+          if (hoveredVisionBranch == null) return;
+          if (br && hoveredVisionBranch !== br.branch) return;
+          hoveredVisionBranch = null;
+          applyVisionHoverVisuals();
+          try { onVisionBranchHover(null); } catch { /* ignore */ }
+        };
+        btn.addEventListener('mouseenter', onEnter);
+        btn.addEventListener('focus', onEnter);
+        btn.addEventListener('mouseleave', onLeave);
+        btn.addEventListener('blur', onLeave);
+        els.visionChips.appendChild(btn);
+        els.visionChipBtns.push(btn);
+      }
+      els.vision.append(els.visionBadge, els.visionChips);
+      root.appendChild(els.vision);
+    }
+    applyLayout();
+    if (!has) {
+      setStyleIfChanged(els.vision, 'display', 'none');
+      setTextIfChanged(els.visionBadge, '');
+      syncTitle(els.visionBadge, '', false);
+      for (const btn of els.visionChipBtns) {
+        setStyleIfChanged(btn, 'display', 'none');
+        setTextIfChanged(btn, '');
+        syncTitle(btn, '', false);
+        removeAttrIfSet(btn, 'aria-label');
+        removeAttrIfSet(btn, 'data-chessmate-vision-chip');
+        removeAttrIfSet(btn, 'data-chessmate-vision-outcome');
+        removeAttrIfSet(btn, 'data-chessmate-vision-active');
+      }
+      return;
+    }
+    const badgeTxt = t('vision.badge', {}, activeLang);
+    const ariaTxt = t('vision.aria', {}, activeLang);
+    setAttrIfChanged(els.vision, 'aria-label', ariaTxt);
+    setTextIfChanged(els.visionBadge, badgeTxt);
+    syncTitle(els.visionBadge, ariaTxt, true);
+    for (let i = 0; i < els.visionChipBtns.length; i++) {
+      const btn = els.visionChipBtns[i];
+      const br = visionBranches[i];
+      if (!br) {
+        setStyleIfChanged(btn, 'display', 'none');
+        setTextIfChanged(btn, '');
+        syncTitle(btn, '', false);
+        removeAttrIfSet(btn, 'aria-label');
+        removeAttrIfSet(btn, 'data-chessmate-vision-chip');
+        removeAttrIfSet(btn, 'data-chessmate-vision-outcome');
+        removeAttrIfSet(btn, 'data-chessmate-vision-active');
+        continue;
+      }
+      const tierLabel = t(`vision.tier.${br.outcomeTier}`, {}, activeLang);
+      const tip = br.lineText ? `${br.chipLabel} · ${tierLabel} — ${br.lineText}` : `${br.chipLabel} · ${tierLabel}`;
+      setStyleIfChanged(btn, 'display', 'inline-block');
+      setTextIfChanged(btn, br.chipLabel);
+      setAttrIfChanged(btn, 'data-chessmate-vision-chip', String(br.branch));
+      setAttrIfChanged(btn, 'data-chessmate-vision-outcome', br.outcomeTier);
+      setAttrIfChanged(btn, 'aria-label', tip);
+      syncTitle(btn, tip, true);
+      setStyleIfChanged(btn, 'background', br.chipBg || 'rgba(6,182,212,0.16)');
+      setStyleIfChanged(btn, 'color', br.chipText || '#bae6fd');
+    }
+    applyVisionHoverVisuals();
+    setStyleIfChanged(els.vision, 'display', 'flex');
+  }
+
+  function setVisionBranches(branches) {
+    const allow = isMastermindCoaching();
+    const next = allow ? normalizeVisionBranches(branches) : [];
+    const nextSig = visionBranchesSig(next);
+    const curSig = visionBranchesSig(visionBranches);
+    const prevShow = isVisionShown();
+    const showSug = isHintAllowed() && hasSuggestion;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    const expectedVisionDisp = prevShow ? 'flex' : 'none';
+    const curVisionOk = prevShow
+      ? (!!els?.vision && els.vision.style.display === expectedVisionDisp)
+      : (!els?.vision || els.vision.style.display === 'none');
+    if (nextSig === curSig && curVisionOk && ((!next.length || !allow) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) {
+      return;
+    }
+    hoveredVisionBranch = null;
+    visionBranches = next;
+    const willShow = isVisionShown();
+    if (willShow && !root) build();
+    if (!root) return;
+    if (willShow) show();
+    applyVision();
+    applyCollapsed();
+    if (!willShow && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
   const RECAP_BADGES = {
     blunder: { label: 'BLUNDER', bg: 'rgba(239,68,68,0.22)', color: '#fca5a5', border: 'rgba(239,68,68,0.45)' },
     missed: { label: 'MISSED', bg: 'rgba(245,158,11,0.22)', color: '#fde68a', border: 'rgba(245,158,11,0.45)' },
@@ -1993,6 +2225,7 @@ export function createPanel({
       applyMate();
       applyTactic();
       applyPlanned();
+      applyVision();
       applyRecap();
       if (root.style.display !== 'none') place();
     }
@@ -2064,11 +2297,17 @@ export function createPanel({
       plannedList = [];
       mateSeq = null;
       tacticSeq = null;
+      visionBranches = [];
+      hoveredVisionBranch = null;
       pointHintVisible = false;
       pointHintLoading = false;
     }
+    if (next !== 'mastermind') {
+      visionBranches = [];
+      hoveredVisionBranch = null;
+    }
     if (next !== 'point' && bannerSpec?.variant === 'ok') bannerSpec = null;
-    if (next !== 'full' && (bannerSpec?.variant === 'alt_good' || bannerSpec?.variant === 'alt_inaccuracy')) bannerSpec = null;
+    if (next !== 'full' && next !== 'mastermind' && (bannerSpec?.variant === 'alt_good' || bannerSpec?.variant === 'alt_inaccuracy')) bannerSpec = null;
     applyCoachingMode(next);
     if (!root) return next;
     applyWarning();
@@ -2077,12 +2316,13 @@ export function createPanel({
     applyMate();
     applyTactic();
     applyPlanned();
+    applyVision();
     applyRecap();
     applyPointHint();
     applyLayout();
     applyCollapsed();
     const showSug = isHintAllowed() && hasSuggestion;
-    setStyleIfChanged(root, 'display', showSug || useFlex() || isPointHintShown() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
+    setStyleIfChanged(root, 'display', showSug || useFlex() || isPointHintShown() || isVisionShown() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
     if (root.style.display !== 'none') place();
     return next;
   }
@@ -2188,6 +2428,7 @@ export function createPanel({
     applyMate();
     applyTactic();
     applyPlanned();
+    applyVision();
     applyRecap();
     applyPointHint();
     applyCollapsed();
@@ -2214,7 +2455,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isPointHintShown()) {
+    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isPointHintShown() || isVisionShown()) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -2266,6 +2507,7 @@ export function createPanel({
         + (isHintMode && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
         + (isTacticShown() && !collapsed ? TACTIC_EST_HEIGHT : 0)
         + (isHintMode && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
+        + (isVisionShown() ? VISION_EST_HEIGHT : 0)
         + recapHeight);
     const showSuggestion = isHintMode && hasSuggestion;
     return (showSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
@@ -2419,6 +2661,7 @@ export function createPanel({
     setPlannedThreats,
     setMateSequence,
     setTacticSequence,
+    setVisionBranches,
     setRecap,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
@@ -2426,6 +2669,7 @@ export function createPanel({
     getPlannedThreats: () => plannedList.map((item) => ({ ...item })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
     getTacticSequence: () => (tacticSeq ? { ...tacticSeq, steps: tacticSeq.steps.map((s) => ({ ...s })) } : null),
+    getVisionBranches: () => visionBranches.map((b) => ({ ...b, steps: b.steps.map((s) => ({ ...s })) })),
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
@@ -2479,6 +2723,8 @@ export function createPanel({
       dragging = false;
       stopDragListeners();
       clearRecapCopyTimers();
+      visionBranches = [];
+      hoveredVisionBranch = null;
       if (resizeTarget && resizeHandler && typeof resizeTarget.removeEventListener === 'function') {
         try { resizeTarget.removeEventListener('resize', resizeHandler); } catch { /* ignore */ }
       }

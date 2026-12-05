@@ -123,6 +123,7 @@ test('manifest: WAR covers the content-script import graph, optional hosts narro
   assert.ok(war.has('src/hints.js'), 'src/hints.js must be web accessible');
   assert.ok(war.has('src/recap.js'), 'src/recap.js must be web accessible');
   assert.ok(war.has('src/feedback.js'), 'src/feedback.js must be web accessible');
+  assert.ok(war.has('src/vision.js'), 'src/vision.js must be web accessible');
   assert.ok(war.has('src/i18n.js'), 'src/i18n.js must be web accessible');
   assert.ok(war.has('vendor/stockfish/stockfish-lite-single.js') && war.has('vendor/stockfish/stockfish-lite-single.wasm'));
   assert.deepEqual(m.optional_host_permissions.sort(), ['http://127.0.0.1/*', 'http://localhost/*', 'https://*/*']);
