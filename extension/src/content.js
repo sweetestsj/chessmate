@@ -29,7 +29,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey, legalMoves, sanOf } from './san.js';
+import { parseFen, positionKey, legalMoves, sanOf, applyMove } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -182,6 +182,7 @@ export function start(doc = document, opts = {}) {
   let pointHintGen = 0;
   let pointHintResult = null;
   let modeReevalGen = 0;
+  let modeReevalInFlight = false;
   let bookOverrideKey = null;
 
   const evalBar = createEvalBar({ doc, getBoard: () => board, lang: currentLang });
@@ -323,7 +324,12 @@ export function start(doc = document, opts = {}) {
     hintLevel = next;
     panel.setHintLevel(next);
     if (changed) refreshBlunderBanner();
-    if (redraw && changed && isSuggestionAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
+    if (redraw && changed && isSuggestionAllowed() && (!lastState || lastState.userTurn)) {
+      if (suggestions?.hasResult) suggestions.redraw();
+      else if (isMastermind() && lastState?.userTurn) syncVision(lastState);
+    } else if (redraw && changed && isMastermind() && lastState?.userTurn) {
+      syncVision(lastState);
+    }
     return next;
   };
   const cancelPostGame = ({ clearUi = false } = {}) => {
@@ -448,7 +454,7 @@ export function start(doc = document, opts = {}) {
     modes: modeList(currentLang),
     getModes: (l) => modeList(l),
     getMode: () => suggestions?.getMode(),
-    onModeChange: (id) => { if (disabled) return; modeTouched = true; const switchCtx = beginModeSwitch(id); suggestions.setMode(id); saveMode(id, storage); reevalForModeSwitch(id, switchCtx); },
+    onModeChange: (id) => { if (disabled) return; modeTouched = true; const switchCtx = beginModeSwitch(id); let startedUpgrade = false; modeReevalInFlight = true; try { suggestions.setMode(id); saveMode(id, storage); startedUpgrade = reevalForModeSwitch(id, switchCtx); } finally { modeReevalInFlight = false; } if (!startedUpgrade && isMastermind() && lastState?.userTurn) syncVision(lastState); },
     openings: openingList(currentLang),
     getOpenings: (l) => openingList(l),
     getOpening: () => currentOpening,
@@ -481,7 +487,10 @@ export function start(doc = document, opts = {}) {
       if (next === visionHighlight) return;
       visionHighlight = next;
       const flipped = orientation(lastState?.className || board.className || '') === 'b';
-      try { drawVisionBranches(board, visionBranches, doc, { flipped, highlightBranch: visionHighlight }); } catch { /* ignore */ }
+      const sigKey = visionPosKey || visionResult?.key || '';
+      const phase = visionPhase === 'plan' ? 'plan' : 'vision';
+      lastVisionRenderSig = `${phase}|${sigKey}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+      try { drawVisionBranches(board, visionBranches, doc, { flipped, highlightBranch: visionHighlight, phase }); } catch { /* ignore */ }
     },
     lang: currentLang,
     getLang: () => currentLang,
@@ -636,18 +645,23 @@ export function start(doc = document, opts = {}) {
   let visionGen = 0;
   let visionActive = false;
   let visionPosKey = null;
+  let visionSourceKey = null;
+  let visionPhase = 'vision';
   let visionInFlightKey = null;
+  let visionInFlightPhase = null;
   let visionResult = null;
   let visionBranches = [];
   let visionHighlight = null;
   let lastVisionRenderSig = null;
-
   let lastState = null;
 
   const clearVisionUi = () => {
     visionGen++;
     visionPosKey = null;
+    visionSourceKey = null;
+    visionPhase = 'vision';
     visionInFlightKey = null;
+    visionInFlightPhase = null;
     visionResult = null;
     visionBranches = [];
     visionHighlight = null;
@@ -658,61 +672,188 @@ export function start(doc = document, opts = {}) {
     if (board) { try { clearVisionBranches(board); } catch { /* ignore */ } }
   };
 
-  const renderVision = (res, fen, state = lastState) => {
-    if (!isMastermind() || !board || (state && state.userTurn)) {
+  const renderVision = (res, fen, state = lastState, phase = 'vision', sourceKey = null) => {
+    const normPhase = phase === 'plan' ? 'plan' : 'vision';
+    if (!isMastermind() || !board || (normPhase === 'vision' && state && state.userTurn)) {
       clearVisionUi();
       return;
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
     const key = positionKey(fen) || fen;
-    const branches = buildVisionBranches(fen, res, { maxBranches: 3, maxPlies: 3, lang: currentLang });
+    const branches = buildVisionBranches(fen, res, { maxBranches: 3, maxPlies: 1, lang: currentLang, phase: normPhase });
     if (!branches.length) {
       clearVisionUi();
       return;
     }
+    visionPhase = normPhase;
+    visionSourceKey = sourceKey || key;
     visionBranches = branches;
     visionActive = true;
-    lastVisionRenderSig = `${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
-    try { panel.setVisionBranches(branches); } catch { /* ignore */ }
-    try { drawVisionBranches(board, branches, doc, { flipped, highlightBranch: visionHighlight }); } catch { /* ignore */ }
+    lastVisionRenderSig = `${normPhase}|${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+    try { panel.setVisionBranches(branches, { phase: normPhase }); } catch { /* ignore */ }
+    try { drawVisionBranches(board, branches, doc, { flipped, highlightBranch: visionHighlight, phase: normPhase }); } catch { /* ignore */ }
   };
 
-  const syncVision = (state = lastState) => {
-    if (!isMastermind() || !board || !state || state.userTurn || !state.fen) {
+  const syncVision = (state = lastState, { allowLowSearch = true } = {}) => {
+    if (!isMastermind() || !board || !state || !state.fen) {
       clearVisionUi();
       return;
     }
-    const key = positionKey(state.fen) || state.fen;
     const flipped = orientation(state.className || board.className || '') === 'b';
-    if (visionResult && visionResult.key === key) {
-      const sig = `${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
-      if (!visionActive || sig !== lastVisionRenderSig) {
-        renderVision(visionResult.res, visionResult.fen, state);
+
+    if (!state.userTurn) {
+      const key = positionKey(state.fen) || state.fen;
+      if (visionResult && visionResult.key === key && visionResult.phase === 'vision') {
+        visionPosKey = key;
+        visionSourceKey = key;
+        visionPhase = 'vision';
+        const sig = `vision|${key}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+        if (!visionActive || sig !== lastVisionRenderSig) {
+          renderVision(visionResult.res, visionResult.fen, state, 'vision', key);
+        }
+        return;
       }
-      return;
-    }
-    const cached = scheduler.lookup(state.fen, 3);
-    if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+      const cached = scheduler.lookup(state.fen, 3);
+      if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+        visionPosKey = key;
+        visionSourceKey = key;
+        visionPhase = 'vision';
+        visionInFlightKey = null;
+        visionInFlightPhase = null;
+        visionResult = { fen: state.fen, key, sourceKey: key, phase: 'vision', res: cached.res };
+        visionHighlight = null;
+        if (scoreOf(cached.res)) {
+          lastEvalSnapshot = { fen: state.fen, key, res: cached.res };
+          syncEvalBar(state);
+        }
+        renderVision(cached.res, state.fen, state, 'vision', key);
+        return;
+      }
+      if (visionInFlightKey === key && visionInFlightPhase === 'vision') return;
+      if (visionPosKey && (visionPosKey !== key || visionPhase !== 'vision' || (visionInFlightKey && visionInFlightKey !== key))) {
+        clearVisionUi();
+      }
       visionPosKey = key;
-      visionInFlightKey = null;
-      visionResult = { fen: state.fen, key, res: cached.res };
-      visionHighlight = null;
-      if (scoreOf(cached.res)) {
-        lastEvalSnapshot = { fen: state.fen, key, res: cached.res };
-        syncEvalBar(state);
-      }
-      renderVision(cached.res, state.fen, state);
+      visionSourceKey = key;
+      visionPhase = 'vision';
+      visionInFlightKey = key;
+      visionInFlightPhase = 'vision';
+      const myGen = ++visionGen;
+      const fen = state.fen;
+      scheduler.get(fen, { movetime: 350, multipv: 3, priority: 'high' })
+        .then((res) => {
+          if (myGen !== visionGen) return;
+          const freshState = board ? safe(() => readState(board, doc)) : null;
+          const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+          if (
+            disabled
+            || !active
+            || !freshActive
+            || !coachingModeReady
+            || coachingMode !== 'mastermind'
+            || !board
+            || !freshState
+            || freshState.userTurn
+            || curPosKey(freshState) !== key
+          ) {
+            if (myGen === visionGen) clearVisionUi();
+            return;
+          }
+          visionInFlightKey = null;
+          visionInFlightPhase = null;
+          if (!res || (!res.best && !res.lines?.length)) {
+            clearVisionUi();
+            return;
+          }
+          lastState = freshState;
+          visionResult = { fen, key, sourceKey: key, phase: 'vision', res };
+          visionHighlight = null;
+          if (scoreOf(res)) {
+            lastEvalSnapshot = { fen, key, res };
+            syncEvalBar(freshState);
+          }
+          renderVision(res, fen, freshState, 'vision', key);
+          try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
+        })
+        .catch((e) => {
+          if (myGen !== visionGen) return;
+          visionInFlightKey = null;
+          visionInFlightPhase = null;
+          if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate] vision', e);
+        });
       return;
     }
-    if (visionInFlightKey === key) return;
-    if (visionPosKey && visionPosKey !== key) {
+
+    const curKey = curPosKey(state);
+    const lvl = effectiveHintLevel();
+    const ready = effectiveHintReady();
+    if (
+      !ready
+      || lvl !== 'full'
+      || mateActive
+      || tacticActive
+      || !displayedSuggestion
+      || displayedSuggestion.key !== curKey
+      || !displayedSuggestion.move
+    ) {
+      clearVisionUi();
+      return;
+    }
+
+    const bestUci = moveUciStr(displayedSuggestion.move);
+    const fenAfterBest = bestUci ? safe(() => applyMove(state.fen, bestUci)) : null;
+    let postMoves = [];
+    if (fenAfterBest) {
+      try { postMoves = legalMoves(fenAfterBest); } catch { postMoves = []; }
+    }
+    if (!fenAfterBest || !postMoves.length) {
+      clearVisionUi();
+      return;
+    }
+
+    const planKey = positionKey(fenAfterBest) || fenAfterBest;
+    if (visionResult && visionResult.key === planKey && visionResult.phase === 'plan') {
+      visionPosKey = planKey;
+      visionSourceKey = curKey;
+      visionPhase = 'plan';
+      const sig = `plan|${planKey}|${flipped ? 'b' : 'w'}|${currentLang}|${visionHighlight ?? ''}`;
+      if (!visionActive || sig !== lastVisionRenderSig) {
+        renderVision(visionResult.res, visionResult.fen, state, 'plan', curKey);
+      }
+      return;
+    }
+
+    const cached = scheduler.lookup(fenAfterBest, 3);
+    if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+      visionPosKey = planKey;
+      visionSourceKey = curKey;
+      visionPhase = 'plan';
+      visionInFlightKey = null;
+      visionInFlightPhase = null;
+      visionResult = { fen: fenAfterBest, key: planKey, sourceKey: curKey, phase: 'plan', res: cached.res };
+      visionHighlight = null;
+      renderVision(cached.res, fenAfterBest, state, 'plan', curKey);
+      return;
+    }
+
+    if (!allowLowSearch) {
+      if (visionPosKey && (visionPosKey !== planKey || visionSourceKey !== curKey || visionPhase !== 'plan')) {
+        clearVisionUi();
+      }
+      return;
+    }
+
+    if (visionInFlightKey === planKey && visionInFlightPhase === 'plan') return;
+    if (visionPosKey && (visionPosKey !== planKey || visionSourceKey !== curKey || visionPhase !== 'plan')) {
       clearVisionUi();
     }
-    visionPosKey = key;
-    visionInFlightKey = key;
+    visionPosKey = planKey;
+    visionSourceKey = curKey;
+    visionPhase = 'plan';
+    visionInFlightKey = planKey;
+    visionInFlightPhase = 'plan';
     const myGen = ++visionGen;
-    const fen = state.fen;
-    scheduler.get(fen, { movetime: 700, multipv: 3, priority: 'high' })
+    scheduler.get(fenAfterBest, { movetime: 350, multipv: 3, priority: 'low' })
       .then((res) => {
         if (myGen !== visionGen) return;
         const freshState = board ? safe(() => readState(board, doc)) : null;
@@ -723,33 +864,38 @@ export function start(doc = document, opts = {}) {
           || !freshActive
           || !coachingModeReady
           || coachingMode !== 'mastermind'
+          || !effectiveHintReady()
+          || effectiveHintLevel() !== 'full'
+          || mateActive
+          || tacticActive
           || !board
           || !freshState
-          || freshState.userTurn
-          || curPosKey(freshState) !== key
+          || !freshState.userTurn
+          || curPosKey(freshState) !== curKey
+          || !displayedSuggestion
+          || displayedSuggestion.key !== curKey
+          || moveUciStr(displayedSuggestion.move) !== bestUci
         ) {
           if (myGen === visionGen) clearVisionUi();
           return;
         }
         visionInFlightKey = null;
+        visionInFlightPhase = null;
         if (!res || (!res.best && !res.lines?.length)) {
           clearVisionUi();
           return;
         }
         lastState = freshState;
-        visionResult = { fen, key, res };
+        visionResult = { fen: fenAfterBest, key: planKey, sourceKey: curKey, phase: 'plan', res };
         visionHighlight = null;
-        if (scoreOf(res)) {
-          lastEvalSnapshot = { fen, key, res };
-          syncEvalBar(freshState);
-        }
-        renderVision(res, fen, freshState);
+        renderVision(res, fenAfterBest, freshState, 'plan', curKey);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       })
       .catch((e) => {
         if (myGen !== visionGen) return;
         visionInFlightKey = null;
-        if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate] vision', e);
+        visionInFlightPhase = null;
+        if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate] vision plan', e);
       });
   };
 
@@ -941,6 +1087,7 @@ export function start(doc = document, opts = {}) {
         clearMateUi();
         clearTacticUi();
         clearPlannedUi();
+        clearVisionUi();
         syncPieceHint();
         const pieceHint = formatPieceHint(fen, move, { lang: currentLang });
         flow.show(move, res, fen, {
@@ -995,6 +1142,7 @@ export function start(doc = document, opts = {}) {
         syncMateSequence();
         syncTacticSequence();
         syncPlannedThreats();
+        clearVisionUi();
         return;
       }
 
@@ -1010,6 +1158,7 @@ export function start(doc = document, opts = {}) {
         syncMateSequence();
         syncTacticSequence();
         syncPlannedThreats();
+        syncVision(lastState, { allowLowSearch: !modeReevalInFlight });
         return;
       }
 
@@ -1034,6 +1183,7 @@ export function start(doc = document, opts = {}) {
       syncMateSequence();
       syncTacticSequence();
       syncPlannedThreats();
+      syncVision(lastState, { allowLowSearch: !modeReevalInFlight });
     },
     onClear: () => {
       modeReevalGen++;
@@ -1043,6 +1193,7 @@ export function start(doc = document, opts = {}) {
       clearMateUi();
       clearTacticUi();
       clearPlannedUi();
+      if (!lastState || lastState.userTurn) clearVisionUi();
       flow.clear();
       if (board) { removeArrow(board); clearPieceHint(board); clearMateSequence(board); clearTacticSequence(board); clearPlannedThreats(board); }
     },
@@ -1225,6 +1376,14 @@ export function start(doc = document, opts = {}) {
     peek: (fen) => scheduler.peek(fen),
     request: (fen) => {
       if (!isBlunderAllowed() || !blunderReady || !blunderOn) return Promise.reject(Object.assign(new Error('inactive'), { name: 'AbortError' }));
+      if (isMastermind()) {
+        const hit = scheduler.lookup(fen, 1);
+        if (hit?.res && scoreOf(hit.res)) return Promise.resolve(hit.res);
+        const fKey = positionKey(fen) || fen;
+        if (visionInFlightKey === fKey && visionInFlightPhase === 'vision') {
+          return scheduler.get(fen, { movetime: 350, multipv: 1, priority: 'low' });
+        }
+      }
       return scheduler.get(fen, { movetime: 700, multipv: 1, priority: 'low' });
     },
     enabled: () => isBlunderAllowed(),
@@ -1488,23 +1647,23 @@ export function start(doc = document, opts = {}) {
   }
 
   function reevalForModeSwitch(id, switchCtx = {}) {
-    if (disabled || !active || !board || !coachingModeReady) return;
+    if (disabled || !active || !board || !coachingModeReady) return false;
     const preActive = !!safe(() => evaluateGameState(doc, loc, { board, win, now }).active);
     const curState = safe(() => readState(board, doc)) || lastState;
-    if (!preActive || !curState || !curState.userTurn || !curState.fen) return;
+    if (!preActive || !curState || !curState.userTurn || !curState.fen) return false;
 
     const inFull = isSuggestionAllowed() && suggestions.hasResult;
     const inPoint = isPointHintRevealed(curState) && pointHintResult && pointHintResult.res?.best;
-    if (!inFull && !inPoint) return;
+    if (!inFull && !inPoint) return false;
 
     const fullCached = inFull ? suggestions.getCached() : null;
     const cachedFen = inFull ? fullCached?.fen : pointHintResult?.fen;
     let cachedRes = inFull ? fullCached?.res : pointHintResult?.res;
-    if (!cachedFen || !cachedRes?.best) return;
+    if (!cachedFen || !cachedRes?.best) return false;
 
     const curKey = curPosKey(curState) || positionKey(cachedFen) || cachedFen;
-    if ((positionKey(cachedFen) || cachedFen) !== curKey) return;
-    if (inPoint && pointHintResult.key !== curKey) return;
+    if ((positionKey(cachedFen) || cachedFen) !== curKey) return false;
+    if (inPoint && pointHintResult.key !== curKey) return false;
 
     const targetMode = normalizeMode(id);
     if (inFull && switchCtx.wasBook && switchCtx.prevMode === targetMode) {
@@ -1526,18 +1685,18 @@ export function start(doc = document, opts = {}) {
       renderPointHint(cachedRes, cachedFen, curState);
     }
 
-    if (targetMode === DEFAULT_MODE) return;
+    if (targetMode === DEFAULT_MODE) return false;
 
     const hardOppBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
       && (positionKey(blunder.fen) || blunder.fen) === curKey);
-    if (hardOppBlunder) return;
+    if (hardOppBlunder) return false;
 
-    if (wideHit) return;
+    if (wideHit) return false;
 
     const cachedLinesLen = Array.isArray(cachedRes.lines) && cachedRes.lines.length ? cachedRes.lines.length : 1;
     let totalLegal = 0;
     try { totalLegal = legalMoves(cachedFen).length; } catch { totalLegal = cachedLinesLen; }
-    if (totalLegal <= cachedLinesLen) return;
+    if (totalLegal <= cachedLinesLen) return false;
 
     const myGen = ++modeReevalGen;
     const expectedCoaching = coachingMode;
@@ -1568,10 +1727,16 @@ export function start(doc = document, opts = {}) {
         } else {
           return;
         }
-        if (!wideRes || !wideRes.best) return;
+        if (!wideRes || !wideRes.best) {
+          if (expectedCoaching === 'mastermind') syncVision(freshState);
+          return;
+        }
         const asyncHardBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
           && (positionKey(blunder.fen) || blunder.fen) === curKey);
-        if (asyncHardBlunder) return;
+        if (asyncHardBlunder) {
+          if (expectedCoaching === 'mastermind') syncVision(freshState);
+          return;
+        }
 
         lastState = freshState;
         if (scoreOf(wideRes)) {
@@ -1589,8 +1754,12 @@ export function start(doc = document, opts = {}) {
       })
       .catch((e) => {
         if (myGen !== modeReevalGen) return;
+        if (!disabled && active && coachingModeReady && coachingMode === 'mastermind' && lastState?.userTurn) {
+          syncVision(lastState);
+        }
         if (e && e.name !== 'AbortError' && e.name !== 'DroppedError') console.debug('[ChessMate]', e);
       });
+    return true;
   }
 
   async function requestPointHint() {
@@ -1796,7 +1965,11 @@ export function start(doc = document, opts = {}) {
             suggestions.redraw();
           }
         }
-        syncVision(lastState);
+        if (!lastState.userTurn) {
+          syncVision(lastState);
+        } else if (visionPhase === 'vision' || (visionSourceKey && visionSourceKey !== curPosKey(lastState))) {
+          clearVisionUi();
+        }
         tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
         if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
           altAppraisal = null;
@@ -1812,6 +1985,7 @@ export function start(doc = document, opts = {}) {
       syncPieceHint(lastState);
       syncMateSequence(lastState);
       syncTacticSequence(lastState);
+      if (lastState?.userTurn) syncVision(lastState);
       syncPlannedThreats(lastState);
       syncEvalBar(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
@@ -2086,11 +2260,15 @@ export function start(doc = document, opts = {}) {
       visionGen++;
       visionActive = false;
       visionPosKey = null;
+      visionSourceKey = null;
+      visionPhase = 'vision';
       visionInFlightKey = null;
+      visionInFlightPhase = null;
       visionResult = null;
       visionBranches = [];
       visionHighlight = null;
       lastVisionRenderSig = null;
+      modeReevalInFlight = false;
       lastFeedbackData = null;
       aiCache.clear();
       recorder.reset();
@@ -2218,7 +2396,11 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         controller.notify();
         if (lastState) {
-          syncVision(lastState);
+          if (!lastState.userTurn) {
+            syncVision(lastState);
+          } else if (visionPhase === 'vision' || (visionSourceKey && visionSourceKey !== curPosKey(lastState))) {
+            clearVisionUi();
+          }
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
           if (altAppraisal && Number.isFinite(altAppraisal.trackerPly) && tracker.ply - altAppraisal.trackerPly >= 2) {
             altAppraisal = null;
@@ -2234,6 +2416,7 @@ export function start(doc = document, opts = {}) {
         syncPieceHint(lastState);
         syncMateSequence(lastState);
         syncTacticSequence(lastState);
+        if (lastState?.userTurn) syncVision(lastState);
         syncPlannedThreats(lastState);
         syncEvalBar(lastState);
         updateBar(true, computeBarStatus());

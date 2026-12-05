@@ -1,13 +1,15 @@
-// Superhuman Vision branching future-path builder (M7.10 / issue #84).
-// Pure logic (no DOM, no engine): converts a MultiPV=3 Stockfish result on the opponent's turn
-// into up to 3 legal branching future paths (oppReply -> yourReply -> oppFollowup) with
+// Superhuman Vision branching future-path builder (M7.10 / issue #84, polished in issue #92).
+// Pure logic (no DOM, no engine): converts a MultiPV=3 Stockfish result into up to 3 legal
+// 1-ply candidate replies (default maxPlies = 1, or up to maxPlies when overridden) with
 // likelihood tiers (thickness & opacity) and user-POV outcome tiers (color & eval labels).
 import { parseFen, applyMove, moveFacts, sanOf, legalMoves } from './san.js';
 import { scoreOf, negate, scoreToCp } from './blunder.js';
 import { normalizeLang, t } from './i18n.js';
 
 export const VISION_MAX_BRANCHES = 3;
-export const VISION_MAX_PLIES = 3;
+export const VISION_MAX_PLIES = 1;
+
+export const normalizeVisionPhase = (phase) => (phase === 'plan' ? 'plan' : 'vision');
 
 export const VISION_TIERS = Object.freeze({
   1: Object.freeze({
@@ -142,9 +144,11 @@ function stepOpacityAt(tierSpec, index, total) {
 }
 
 /**
- * Build up to `maxBranches` (default 3) legal Superhuman Vision branching future paths from a
- * MultiPV Stockfish result on the opponent's turn (`fen`).
- * Each branch traces up to `maxPlies` (default 3: oppReply -> yourReply -> oppFollowup) with:
+ * Build up to `maxBranches` (default 3) legal Superhuman Vision candidate replies / future paths
+ * from a MultiPV Stockfish result (`fen`, opponent to move).
+ * Each branch traces up to `maxPlies` (default 1: immediate opponent candidate move; pass `maxPlies: 3`
+ * for oppReply -> yourReply -> oppFollowup) with:
+ *  - optional `phase` ('vision' default on opponent's turn vs 'plan' on user's turn for enemy's presumed replies)
  *  - likelihood tier (1|2|3) -> thickness & opacity (0.80->0.55, 0.50->0.32, 0.30->0.20)
  *  - user-POV outcome tier ('winning' >= +1.5, 'steady' +0.3..+1.5, 'counterplay' < +0.3) -> color
  *  - side style ('opp' dashed vs 'user' solid) and localized chip/tooltip summaries.
@@ -186,6 +190,7 @@ export function buildVisionBranches(fen, res, opts = {}) {
     const oppColor = pos.turn;
     const userColor = oppColor === 'w' ? 'b' : 'w';
     const lang = normalizeLang(opts?.lang);
+    const phase = normalizeVisionPhase(opts?.phase);
     const seenOppMoves = new Set();
     const branches = [];
 
@@ -258,6 +263,7 @@ export function buildVisionBranches(fen, res, opts = {}) {
       branches.push({
         branch: branchNum,
         tier,
+        phase,
         oppColor,
         userColor,
         oppMove: steps[0],

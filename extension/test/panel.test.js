@@ -1693,14 +1693,18 @@ test('panel: recap Review link, Copy FEN clipboard fallback, Copied! confirmatio
     const topWithFen = parseFloat(root.style.top);
     assert.equal(topNoFen - topWithFen, 2 * RECAP_ACTION_HEIGHT, 'place() accounts for RECAP_ACTION_HEIGHT per moment with fenBefore');
 
+    const actions = root.querySelectorAll('[data-chessmate-recap-actions]');
     const reviewLinks = root.querySelectorAll('[data-chessmate-recap-review]');
     const copyBtns = root.querySelectorAll('[data-chessmate-recap-copy]');
+    assert.equal(actions[0]?.children[0], copyBtns[0], 'Copy FEN appears first right before Analysis ↗');
+    assert.equal(actions[0]?.children[1], reviewLinks[0], 'Analysis ↗ sits directly next to Copy FEN');
     assert.equal(reviewLinks[0].style.pointerEvents, 'auto');
     assert.equal(copyBtns[0].style.pointerEvents, 'auto');
     assert.equal(reviewLinks[0].getAttribute('href'), `https://www.chess.com/analysis?fen=${encodeURIComponent(fen1)}`);
     assert.equal(reviewLinks[0].getAttribute('target'), '_blank');
     assert.equal(reviewLinks[0].getAttribute('rel'), 'noopener noreferrer');
-    assert.equal(reviewLinks[0].textContent, 'Review');
+    assert.equal(reviewLinks[0].textContent, 'Analysis ↗');
+    assert.equal(reviewLinks[0].getAttribute('title'), 'Open position on Chess.com Analysis Board (new tab)');
     assert.equal(copyBtns[0].textContent, 'Copy FEN');
 
     // Graceful execCommand fallback + Copied! confirmation + auto-reset + KO translation while copied
@@ -1710,7 +1714,8 @@ test('panel: recap Review link, Copy FEN clipboard fallback, Copied! confirmatio
     assert.equal(copyBtns[0].textContent, 'Copied!');
     assert.equal(copyBtns[0].getAttribute('data-chessmate-copied'), 'true');
     panel.setLang('ko');
-    assert.equal(reviewLinks[0].textContent, '분석');
+    assert.equal(reviewLinks[0].textContent, '분석 ↗');
+    assert.equal(reviewLinks[0].getAttribute('title'), '새 탭에서 Chess.com 분석 보드 열기');
     assert.equal(copyBtns[0].textContent, '복사됨!');
     clock.advance(1600);
     await tick();
@@ -2165,6 +2170,127 @@ test('panel: setVisionBranches/getVisionBranches SUPERHUMAN VISION / 슈퍼휴�
   panel.setVisionBranches(branches);
   assert.equal(panel.getVisionBranches().length, 0);
   assert.equal(visionEl.style.display, 'none');
+
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});
+
+test('panel: ENEMY PLAN phase switches badge/ARIA, respects Hint Ladder & Mate/Tactic precedence, and survives result/clear without eval bar (issue #92)', () => {
+  const dom = createDom();
+  const clock = createClock();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+
+  let hintLvl = 'full';
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    coachingModes: [
+      { id: 'full', label: 'Full overlay' },
+      { id: 'mastermind', label: 'Mastermind (Full + Vision)' },
+    ],
+    getCoachingMode: () => 'mastermind',
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+    hintLevels: [
+      { id: 'piece', label: 'Piece' },
+      { id: 'principle', label: 'Idea' },
+      { id: 'full', label: 'Arrow' },
+    ],
+    getHintLevel: () => hintLvl,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+
+  const planBranches = [
+    {
+      branch: 1, tier: 1, phase: 'plan', outcomeTier: 'steady',
+      chipLabel: '1. …Nf6 (+0.8)', lineText: '1... Nf6',
+      chipBg: 'rgba(6,182,212,0.16)', chipBorder: 'rgba(56,189,248,0.55)', chipText: '#bae6fd',
+      steps: [{ ply: 1, side: 'opp', from: 'g8', to: 'f6', san: 'Nf6', uci: 'g8f6' }],
+    },
+    {
+      branch: 2, tier: 2, phase: 'plan', outcomeTier: 'winning',
+      chipLabel: '2. …d5 (+1.7)', lineText: '1... d5',
+      chipBg: 'rgba(16,185,129,0.16)', chipBorder: 'rgba(52,211,153,0.55)', chipText: '#a7f3d0',
+      steps: [{ ply: 1, side: 'opp', from: 'd7', to: 'd5', san: 'd5', uci: 'd7d5' }],
+    },
+  ];
+
+  // Eval bar hidden: ENEMY PLAN must still keep root visible across panel.result and panel.clear
+  panel.setBarVisible(false, '');
+  panel.setVisionBranches(planBranches, { phase: 'plan' });
+  const root = findPanel(dom.doc);
+  const visionEl = root.querySelector('[data-chessmate-vision-panel]');
+  const badgeEl = root.querySelector('[data-chessmate-vision-badge]');
+  assert.equal(panel.getVisionPhase(), 'plan');
+  assert.equal(root.style.display, 'flex');
+  assert.equal(visionEl.style.display, 'flex');
+  assert.equal(visionEl.getAttribute('data-chessmate-vision-phase'), 'plan');
+  assert.equal(badgeEl.textContent, 'ENEMY PLAN');
+  assert.equal(visionEl.getAttribute('aria-label'), "Enemy's presumed next moves");
+  assert.equal(badgeEl.getAttribute('title'), "Enemy's presumed next moves");
+
+  panel.result('g1f3', { best: 'g1f3', evalCp: 45, pv: ['g1f3', 'g8f6'] }, 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', { mode: 'orthodox', lang: 'en' });
+  assert.equal(visionEl.style.display, 'flex', 'panel.result preserves active ENEMY PLAN');
+  assert.equal(root.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …Nf6 (+0.8)');
+
+  panel.clear();
+  assert.equal(root.style.display, 'flex', 'panel.clear preserves active ENEMY PLAN root visibility');
+  assert.equal(visionEl.style.display, 'flex', 'panel.clear preserves active ENEMY PLAN chips');
+
+  // KO localization switches badge & aria cleanly
+  panel.setLang('ko');
+  assert.equal(badgeEl.textContent, '상대 예상 응수');
+  assert.equal(visionEl.getAttribute('aria-label'), '최선수 이후 상대 예상 응수');
+  panel.setLang('en');
+
+  // Hint Ladder spoiler safety: piece/principle hide ENEMY PLAN, full restores it
+  hintLvl = 'piece';
+  panel.setHintLevel('piece');
+  assert.equal(visionEl.style.display, 'none', 'piece hint hides ENEMY PLAN');
+  hintLvl = 'principle';
+  panel.setHintLevel('principle');
+  assert.equal(visionEl.style.display, 'none', 'principle hint hides ENEMY PLAN');
+  hintLvl = 'full';
+  panel.setHintLevel('full');
+  assert.equal(visionEl.style.display, 'flex', 'full hint restores ENEMY PLAN');
+
+  // Mate and Tactic sequences take precedence over ENEMY PLAN and hide it cleanly
+  panel.setMateSequence({ mateIn: 2, summary: 'Forced mate in 2', lineText: '1. Qxf7+ Kh8 2. Qxg7#', steps: [] });
+  assert.equal(visionEl.style.display, 'none', 'MATE IN X hides ENEMY PLAN');
+  panel.setMateSequence(null);
+  assert.equal(visionEl.style.display, 'flex', 'clearing mate restores ENEMY PLAN');
+
+  panel.setTacticSequence({
+    gain: 3,
+    summary: 'Wins a Knight (+3)',
+    lineText: '1. Nxe5 Nxe5 2. Qh5+',
+    steps: [
+      { ply: 1, side: 'user', from: 'f3', to: 'e5', san: 'Nxe5' },
+      { ply: 2, side: 'opp', from: 'c6', to: 'e5', san: 'Nxe5' },
+      { ply: 3, side: 'user', from: 'd1', to: 'h5', san: 'Qh5+' },
+    ],
+  });
+  assert.equal(visionEl.style.display, 'none', 'TACTIC +X hides ENEMY PLAN');
+  panel.setTacticSequence(null);
+  assert.equal(visionEl.style.display, 'flex', 'clearing tactic restores ENEMY PLAN');
+
+  // Switching back to opponent 'vision' phase restores SUPERHUMAN VISION badge
+  panel.setVisionBranches(planBranches, { phase: 'vision' });
+  assert.equal(panel.getVisionPhase(), 'vision');
+  assert.equal(visionEl.getAttribute('data-chessmate-vision-phase'), 'vision');
+  assert.equal(badgeEl.textContent, 'SUPERHUMAN VISION');
+
+  // MO idempotency for ENEMY PLAN
+  panel.setVisionBranches(planBranches, { phase: 'plan' });
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 20; i++) {
+    panel.setVisionBranches(planBranches, { phase: 'plan' });
+    panel.setLang('en');
+  }
+  assert.equal(spy.queue.length, 0, 'repeated plan setVisionBranches queues 0 mutations');
 
   assert.equal(dom.runaway, false);
   panel.destroy();

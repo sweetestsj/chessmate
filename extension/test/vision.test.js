@@ -1,12 +1,14 @@
-// Comprehensive tests for M7.10 ('mastermind' Coaching Mode + Superhuman Vision branching future paths, issue #84).
+// Comprehensive tests for M7.10 ('mastermind' Coaching Mode + Superhuman Vision branching future paths, issue #84 & #92).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildVisionBranches, VISION_TIERS, VISION_OUTCOMES, VISION_MAX_BRANCHES, VISION_MAX_PLIES,
 } from '../src/vision.js';
 import { COACHING_MODE_KEY, DEFAULT_COACHING_MODE } from '../src/feedback.js';
-import { DEFAULT_MODE } from '../src/modes.js';
+import { DEFAULT_MODE, MODE_KEY } from '../src/modes.js';
+import { HINT_LEVEL_KEY } from '../src/hints.js';
 import { LANG_KEY } from '../src/i18n.js';
+import { applyMove } from '../src/san.js';
 import { findOverlay } from '../src/overlay.js';
 import { findPanel } from '../src/panel.js';
 import { realEngine } from './sf-helper.js';
@@ -45,9 +47,9 @@ const mountFenBoard = (dom, pieces, moves, { flipped = false, abort = true } = {
 };
 
 // ---- 1. Pure unit tests for buildVisionBranches ----
-test('buildVisionBranches: Black & White opp turns, likelihood tiers, user-POV outcome colors, deduplication, and EN/KO labels', () => {
+test('buildVisionBranches: 1-ply default, explicit maxPlies=3, phase metadata, likelihood tiers, user-POV outcome colors, deduplication, and EN/KO labels', () => {
   assert.equal(VISION_MAX_BRANCHES, 3);
-  assert.equal(VISION_MAX_PLIES, 3);
+  assert.equal(VISION_MAX_PLIES, 1);
   assert.equal(VISION_TIERS[1].opacityStart, 0.80);
   assert.equal(VISION_TIERS[1].opacityEnd, 0.55);
   assert.equal(VISION_TIERS[2].opacityStart, 0.50);
@@ -67,7 +69,22 @@ test('buildVisionBranches: Black & White opp turns, likelihood tiers, user-POV o
     ],
   };
 
-  const enBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en' });
+  // Default 1-ply branches (fast M7 polish default)
+  const defaultOnePly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en' });
+  assert.equal(defaultOnePly.length, 3);
+  assert.equal(defaultOnePly[0].phase, 'vision');
+  assert.equal(defaultOnePly[0].steps.length, 1);
+  assert.deepEqual(defaultOnePly[0].steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [[1, 'opp', 'Nc6', 0.8]]);
+  assert.equal(defaultOnePly[0].lineText, '1... Nc6');
+  assert.equal(defaultOnePly[0].chipLabel, '1. …Nc6 (+0.8)');
+
+  const planOnePly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', phase: 'plan' });
+  assert.equal(planOnePly[0].phase, 'plan');
+  assert.equal(planOnePly[1].phase, 'plan');
+  assert.equal(planOnePly[0].steps.length, 1);
+
+  // Explicit maxPlies: 3 multi-ply override still works cleanly
+  const enBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', maxPlies: 3 });
   assert.equal(enBranches.length, 3);
 
   // Branch 1 (#1 most likely -> steady)
@@ -118,7 +135,7 @@ test('buildVisionBranches: Black & White opp turns, likelihood tiers, user-POV o
   assert.ok(b2.steps[0].strokeWidth > b3.steps[0].strokeWidth);
 
   // Korean localization
-  const koBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'ko' });
+  const koBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'ko', maxPlies: 3 });
   assert.equal(koBranches[0].outcomeLabel, '안정적 우위');
   assert.equal(koBranches[1].outcomeLabel, '우세 국면');
   assert.equal(koBranches[2].outcomeLabel, '상대 반격 주의');
@@ -132,7 +149,7 @@ test('buildVisionBranches: Black & White opp turns, likelihood tiers, user-POV o
       { multipv: 3, best: 'g1f3', evalCp: 0, mate: null, pv: ['g1f3', 'd7d5', 'c2c4'] }, // 0.0 => counterplay (< +0.3)
     ],
   };
-  const whiteOpp = buildVisionBranches(AFTER_D4_NF6_WHITE_FEN, whiteOppRes, { lang: 'en' });
+  const whiteOpp = buildVisionBranches(AFTER_D4_NF6_WHITE_FEN, whiteOppRes, { lang: 'en', maxPlies: 3 });
   assert.equal(whiteOpp.length, 2, 'deduplicates identical opponent root move');
   assert.equal(whiteOpp[0].oppColor, 'w');
   assert.equal(whiteOpp[0].userColor, 'b');
@@ -168,7 +185,7 @@ test('buildVisionBranches edge cases: leaf checkmate, illegal moves, stalemate, 
 });
 
 // ---- 2. Real Stockfish WASM integration ----
-test('real Stockfish WASM: MultiPV=3 search on opponent turn produces up to 3 legal Superhuman Vision branches', async () => {
+test('real Stockfish WASM: MultiPV=3 produces 1-ply Superhuman Vision on opponent turn and ENEMY PLAN on post-best FEN', async () => {
   const sf = await realEngine();
   try {
     // Black to move after 1. e4 e5 2. Nf3 (balanced rich position -> 3 distinct MultiPV lines)
@@ -176,6 +193,16 @@ test('real Stockfish WASM: MultiPV=3 search on opponent turn produces up to 3 le
     const res = await sf.analyze(oppTurnFen, { movetime: 250, multipv: 3 });
     assert.ok(Array.isArray(res.lines) && res.lines.length >= 2, 'Stockfish returns >= 2 MultiPV lines');
 
+    // Default 1-ply opponent Vision
+    const branches1Ply = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, lang: 'en' });
+    assert.ok(branches1Ply.length >= 2 && branches1Ply.length <= 3, `expected 2-3 1-ply vision branches, got ${branches1Ply.length}`);
+    for (const b of branches1Ply) {
+      assert.equal(b.phase, 'vision');
+      assert.equal(b.steps.length, 1);
+      assert.equal(b.steps[0].side, 'opp');
+    }
+
+    // Explicit maxPlies: 3 still works cleanly
     const branches = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, maxPlies: 3, lang: 'en' });
     assert.ok(branches.length >= 2 && branches.length <= 3, `expected 2-3 vision branches, got ${branches.length}`);
 
@@ -197,13 +224,27 @@ test('real Stockfish WASM: MultiPV=3 search on opponent turn produces up to 3 le
       assert.ok(branches[0].strokeWidth > branches[1].strokeWidth);
       assert.ok(branches[0].opacityStart > branches[1].opacityStart);
     }
+
+    // User turn -> applyMove(fen, best) -> MultiPV=3 ENEMY PLAN (1-ply)
+    const userTurnFen = 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3';
+    const fenAfterBest = applyMove(userTurnFen, 'f1b5');
+    assert.ok(fenAfterBest, 'applyMove(userFen, 3. Bb5) returns post-move FEN');
+    const planRes = await sf.analyze(fenAfterBest, { movetime: 250, multipv: 3 });
+    const planBranches = buildVisionBranches(fenAfterBest, planRes, { maxBranches: 3, maxPlies: 1, lang: 'en', phase: 'plan' });
+    assert.ok(planBranches.length >= 2 && planBranches.length <= 3, `expected 2-3 ENEMY PLAN branches, got ${planBranches.length}`);
+    for (const pb of planBranches) {
+      assert.equal(pb.phase, 'plan');
+      assert.equal(pb.oppColor, 'b');
+      assert.equal(pb.steps.length, 1);
+      assert.equal(pb.steps[0].side, 'opp');
+    }
   } finally {
     sf.dispose();
   }
 });
 
 // ---- 3. End-to-end content.js Mastermind integration ----
-test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives full overlay on user turn, runs single MultiPV=3 vision on opp turn, spotlights hover, translates EN/KO with 0 Stockfish calls, and gates cleanly', async () => {
+test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 1-ply Superhuman Vision on opp turn, transitions cleanly to ENEMY PLAN on user turn, hits 0ms cache on best move, enforces Hint Ladder spoiler safety, translates EN/KO with 0 SF calls, and gates cleanly', async () => {
   assert.equal(DEFAULT_COACHING_MODE, 'full', 'CRITICAL: default coaching mode remains full');
   assert.equal(DEFAULT_MODE, 'orthodox', 'CRITICAL: default play mode remains orthodox');
 
@@ -212,17 +253,30 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
   const content = await import('../src/content.js');
 
   const e4ResUserTurn = {
-    best: { from: 'g1', to: 'f3', promotion: null },
+    best: { from: 'f1', to: 'c4', promotion: null },
     evalCp: 45,
     mate: null,
-    pv: ['g1f3', 'b8c6', 'f1b5'],
+    pv: ['f1c4', 'g8f6', 'd2d3'],
     lines: [
-      { best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 45, mate: null, pv: ['g1f3', 'b8c6', 'f1b5'], multipv: 1 },
-      { best: { from: 'f1', to: 'c4', promotion: null }, evalCp: 35, mate: null, pv: ['f1c4', 'g8f6'], multipv: 2 },
+      { best: { from: 'f1', to: 'c4', promotion: null }, evalCp: 45, mate: null, pv: ['f1c4', 'g8f6', 'd2d3'], multipv: 1 },
+      { best: { from: 'f1', to: 'b5', promotion: null }, evalCp: 35, mate: null, pv: ['f1b5', 'a7a6'], multipv: 2 },
     ],
   };
 
-  // After White plays 3. Bb5, opponent (Black) to move: MultiPV=3 opponent continuations
+  // Presumed enemy replies after 3. Bc4 on turn 1
+  const bc4PlanRes = {
+    best: { from: 'g8', to: 'f6', promotion: null },
+    evalCp: -55,
+    mate: null,
+    pv: ['g8f6'],
+    lines: [
+      { best: { from: 'g8', to: 'f6', promotion: null }, evalCp: -55, mate: null, pv: ['g8f6'], multipv: 1 },
+      { best: { from: 'f8', to: 'c5', promotion: null }, evalCp: -70, mate: null, pv: ['f8c5'], multipv: 2 },
+      { best: { from: 'f7', to: 'f5', promotion: null }, evalCp: -10, mate: null, pv: ['f7f5'], multipv: 3 },
+    ],
+  };
+
+  // After White plays alternative 3. Bb5, opponent (Black) to move: MultiPV=3 opponent continuations
   const oppTurnVisionRes = {
     best: { from: 'a7', to: 'a6', promotion: null },
     evalCp: -80, // user +0.8 ('steady')
@@ -235,8 +289,8 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     ],
   };
 
-  // Next user turn (Mate-in-1 tactical showcase position or normal position after opp move)
-  const userTurnMateRes = {
+  // Next user turn after 3... a6 -> White best 4. Ba4
+  const userTurnBackRes = {
     best: { from: 'b5', to: 'a4', promotion: null },
     evalCp: 90,
     mate: null,
@@ -246,9 +300,23 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     ],
   };
 
+  // Enemy presumed replies after 4. Ba4 (also exact opponent turn board if White plays 4. Ba4!)
+  const ba4PlanRes = {
+    best: { from: 'g8', to: 'f6', promotion: null },
+    evalCp: -95,
+    mate: null,
+    pv: ['g8f6', 'e1g1', 'f8e7'],
+    lines: [
+      { best: { from: 'g8', to: 'f6', promotion: null }, evalCp: -95, mate: null, pv: ['g8f6', 'e1g1', 'f8e7'], multipv: 1 },
+      { best: { from: 'd7', to: 'd6', promotion: null }, evalCp: -160, mate: null, pv: ['d7d6', 'c2c3'], multipv: 2 },
+      { best: { from: 'b7', to: 'b5', promotion: null }, evalCp: -15, mate: null, pv: ['b7b5', 'a4b3'], multipv: 3 },
+    ],
+  };
+
   try {
     const store = {
       [COACHING_MODE_KEY]: 'mastermind',
+      [HINT_LEVEL_KEY]: 'full',
       'chessmate.settings': { useAi: false },
       'chessmate.blunderAlerts': true,
       'chessmate.threatAlerts': true,
@@ -266,19 +334,26 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     globalThis.chrome = api;
 
     let phase = 'user_start';
+    let resolveDeferredUser = null;
     const analyzeCalls = [];
     content.__resetEngine(Promise.resolve({
       analyze: async (fen, opts) => {
         analyzeCalls.push({ fen, multipv: opts?.multipv, movetime: opts?.movetime });
-        if (phase === 'user_start') return e4ResUserTurn;
+        if (phase === 'user_start') return opts?.multipv === 3 ? bc4PlanRes : e4ResUserTurn;
         if (phase === 'opp_vision') return oppTurnVisionRes;
-        return userTurnMateRes;
+        if (phase === 'user_back_deferred') {
+          if (opts?.multipv === 5) return new Promise((r) => { resolveDeferredUser = r; });
+          if (opts?.multipv === 3) return ba4PlanRes;
+          return { best: { from: 'b5', to: 'a4', promotion: null }, evalCp: 20, mate: null, pv: ['b5a4'], lines: [{ best: { from: 'b5', to: 'a4', promotion: null }, evalCp: 20, mate: null, pv: ['b5a4'], multipv: 1 }] };
+        }
+        if (phase === 'user_back') return opts?.multipv === 3 ? ba4PlanRes : userTurnBackRes;
+        return ba4PlanRes;
       },
       stop() {},
       dispose() {},
     }));
 
-    // Mount Ruy Lopez setup after 1. e4 e5 2. Nf3 Nc6 -> White's turn (ply 4)
+    // Mount Ruy Lopez / Italian setup after 1. e4 e5 2. Nf3 Nc6 -> White's turn (ply 4)
     const dom = createDom();
     const clock = createClock();
     globalThis.MutationObserver = dom.MutationObserver;
@@ -294,19 +369,22 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
       loc: { pathname: '/game/live/8401' }, chromeApi: api, storage,
     });
 
-    await settle(clock, 600);
-    // 1. User's turn in Mastermind: Full overlay features render; zero Vision overlay/chips
+    await settle(clock, 700);
+    // 1. User's turn in Mastermind ('full' hint level): Full overlay + ENEMY PLAN on fenAfterBest (3. Bc4)
     const root = findPanel(dom.doc);
     assert.ok(root, 'panel mounted');
     assert.equal(dom.doc.querySelector('[data-chessmate-coaching]')?.value, 'mastermind');
     assert.equal(root.getAttribute('data-chessmate-coaching-mode'), 'mastermind');
     assert.equal(dom.doc.querySelector('[data-chessmate-move]').style.display, 'flex', 'Full overlay suggestion visible on user turn');
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), 'best move arrow drawn on user turn');
-    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'no vision SVG on user turn');
-    assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display || 'none', 'none', 'no vision chips on user turn');
+    const planLayer1 = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
+    assert.equal(planLayer1?.getAttribute('data-chessmate-vision-phase'), 'plan', 'user turn draws ENEMY PLAN SVG');
+    assert.equal(planLayer1?.children.length, 3);
+    assert.equal(planLayer1?.children[0]?.children.length, 1, 'ENEMY PLAN draws fast 1-ply opponent arrows');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'ENEMY PLAN panel shown on user turn');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
 
-    // Play a reasonable non-blunder alternative move: 3. Bc4 (instead of Nf3-already played; let's play Bb5 / Bc4 from start)!
-    // Switch phase -> 'opp_vision' and play 3. Bc4 so it becomes Black's (opponent's) turn!
+    // Play an alternative move 3. Bb5 (!== recommended 3. Bc4): misses fenAfterBc4 cache -> fast opp turn search
     phase = 'opp_vision';
     const callsBeforeOpp = analyzeCalls.length;
     dom.movePiece('f1', 'b5');
@@ -314,11 +392,10 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     await tick();
     await settle(clock, 700);
 
-    // 2. Opponent's turn in Mastermind: alt-appraisal on user's move may still sit or settle,
-    // and Superhuman Vision fires a MultiPV=3, movetime=700 search and draws branching future paths + chips!
+    // 2. Opponent's turn in Mastermind: single shared fast MultiPV=3, movetime=350 search, 1-ply arrows
     const oppCalls = analyzeCalls.slice(callsBeforeOpp);
-    const visionCall = oppCalls.find((c) => c.multipv === 3 && c.movetime === 700);
-    assert.ok(visionCall, `expected MultiPV=3 movetime=700 search on opp turn, got ${JSON.stringify(oppCalls)}`);
+    const visionCall = oppCalls.find((c) => c.multipv === 3 && c.movetime === 350);
+    assert.ok(visionCall, `expected MultiPV=3 movetime=350 search on opp turn, got ${JSON.stringify(oppCalls)}`);
     assert.equal(oppCalls.length, 1, 'single shared Stockfish search on opponent turn');
 
     const svg = findOverlay(page.board);
@@ -326,10 +403,15 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     assert.equal(svg.querySelector('[data-chessmate-arrow]') ?? null, null, 'pre-move user arrow cleared on opp turn');
     const visionLayer = svg.querySelector('[data-chessmate-vision]');
     assert.ok(visionLayer, '<g data-chessmate-vision> layer drawn');
-    assert.equal(visionLayer.children.length, 3, 'all 3 branching future paths rendered');
+    assert.equal(visionLayer.getAttribute('data-chessmate-vision-phase'), 'vision');
+    assert.equal(visionLayer.children.length, 3, 'all 3 branching opponent paths rendered');
+    for (const branchG of visionLayer.children) {
+      assert.equal(branchG.children.length, 1, 'opponent turn renders 1-ply arrow per branch');
+    }
 
     const visionPanel = dom.doc.querySelector('[data-chessmate-vision-panel]');
     assert.equal(visionPanel?.style.display, 'flex', 'SUPERHUMAN VISION panel rendered');
+    assert.equal(visionPanel?.getAttribute('data-chessmate-vision-phase'), 'vision');
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'SUPERHUMAN VISION');
     const chip1 = dom.doc.querySelector('[data-chessmate-vision-chip="1"]');
     const chip2 = dom.doc.querySelector('[data-chessmate-vision-chip="2"]');
@@ -379,37 +461,94 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, gives ful
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'switching full -> mastermind restores vision panel');
     assert.equal(analyzeCalls.length, callsBeforeSwitch, 'mode switch reuses scheduler cache cleanly');
 
-    // 6. Opponent moves (a7 -> a6): vision clears cleanly and user's turn gets Full overlay again
-    phase = 'user_back';
-    dom.movePiece('a7', 'a6');
-    page.addMove('a6');
-    await tick();
-    await settle(clock, 600);
-    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'user turn clears vision SVG');
-    assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'none', 'user turn clears vision panel');
-    assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.style.display, 'flex', 'user turn displays Full overlay move');
+    // 6. Opponent moves (g7 -> g5, out of opening book): stale enemy-turn vision clears IMMEDIATELY before user's best resolves, then ENEMY PLAN renders once 4. Ba4 resolves
+    phase = 'user_back_deferred';
+    dom.movePiece('g7', 'g5');
+    page.addMove('g5');
+    await settle(clock, 200);
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'enemy-turn vision SVG clears immediately on opp->user transition');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'none', 'enemy-turn vision panel hides immediately while user move thinks');
+    await settle(clock, 450);
 
-    // Switching full <-> mastermind on user turn preserves panel suggestion with 0 extra Stockfish calls
+    phase = 'user_back';
+    assert.ok(resolveDeferredUser, 'user turn best-move search active');
+    resolveDeferredUser(userTurnBackRes);
+    await settle(clock, 400);
+
+    assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.style.display, 'flex', 'user turn displays Full overlay move');
+    const planLayer2 = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
+    assert.ok(planLayer2, 'ENEMY PLAN SVG rendered after recommended move settles');
+    assert.equal(planLayer2.getAttribute('data-chessmate-vision-phase'), 'plan');
+    assert.equal(visionPanel?.style.display, 'flex');
+    assert.equal(visionPanel?.getAttribute('data-chessmate-vision-phase'), 'plan');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
+    assert.equal(visionPanel?.getAttribute('aria-label'), "Enemy's presumed next moves");
+    assert.equal(chip1?.textContent, '1. …Nf6 (+1.0)');
+    assert.equal(chip2?.textContent, '2. …d6 (+1.6)');
+    assert.equal(chip3?.textContent, '3. …b5 (+0.2)');
+
+    // Hovering + EN <-> KO on ENEMY PLAN triggers 0 extra Stockfish calls
+    const callsBeforePlanInteract = analyzeCalls.length;
+    chip2.dispatchEvent({ type: 'mouseenter' });
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-highlight'), '2');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-phase'), 'plan');
+    chip2.dispatchEvent({ type: 'mouseleave' });
+    for (const fn of listeners) fn({ [LANG_KEY]: { newValue: 'ko' } }, 'local');
+    await tick();
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, '상대 예상 응수');
+    assert.equal(visionPanel?.getAttribute('aria-label'), '최선수 이후 상대 예상 응수');
+    for (const fn of listeners) fn({ [LANG_KEY]: { newValue: 'en' } }, 'local');
+    await tick();
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
+    assert.equal(analyzeCalls.length, callsBeforePlanInteract, 'ENEMY PLAN hover + EN/KO toggle trigger 0 Stockfish calls');
+
+    // Spoiler safety: Hint Ladder piece/principle clears ENEMY PLAN immediately; full restores from cache (0 SF calls)
+    const callsBeforeHintToggle = analyzeCalls.length;
+    dom.doc.querySelector('[data-chessmate-hint-level="piece"]').click();
+    await tick();
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'piece hint hides ENEMY PLAN SVG (spoiler safety)');
+    assert.equal(visionPanel?.style.display, 'none', 'piece hint hides ENEMY PLAN panel');
+    dom.doc.querySelector('[data-chessmate-hint-level="principle"]').click();
+    await tick();
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'principle hint hides ENEMY PLAN SVG (spoiler safety)');
+    assert.equal(visionPanel?.style.display, 'none', 'principle hint hides ENEMY PLAN panel');
+    dom.doc.querySelector('[data-chessmate-hint-level="full"]').click();
+    await tick();
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]')?.getAttribute('data-chessmate-vision-phase'), 'plan', 'full hint restores ENEMY PLAN SVG from cache');
+    assert.equal(visionPanel?.style.display, 'flex', 'full hint restores ENEMY PLAN panel');
+    assert.equal(analyzeCalls.length, callsBeforeHintToggle, 'Hint Ladder toggle triggers 0 extra Stockfish calls');
+
+    // Switching full <-> mastermind on user turn preserves panel suggestion & restores ENEMY PLAN from cache with 0 extra Stockfish calls
     const callsUserTurn = analyzeCalls.length;
     sel.value = 'full';
     sel.dispatchEvent({ type: 'change', stopPropagation() {} });
     await tick();
     await settle(clock, 350);
     assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.style.display, 'flex', 'mastermind -> full keeps user move suggestion');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'mastermind -> full clears ENEMY PLAN');
     sel.value = 'mastermind';
     sel.dispatchEvent({ type: 'change', stopPropagation() {} });
     await tick();
     await settle(clock, 350);
     assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.style.display, 'flex', 'full -> mastermind keeps user move suggestion');
+    assert.equal(visionPanel?.style.display, 'flex', 'full -> mastermind restores ENEMY PLAN');
     assert.equal(analyzeCalls.length, callsUserTurn, 'toggling full <-> mastermind on user turn triggers 0 extra Stockfish calls');
 
-    // 7. Return to opponent turn then trigger game-over (#22 inactive gate) -> clears vision cleanly
-    phase = 'opp_vision';
+    // 7. Cache hit synergy: playing recommended 4. Ba4 transitions ENEMY PLAN -> SUPERHUMAN VISION in 0ms with 0 extra Stockfish calls!
+    phase = 'opp_ba4_cached';
+    const callsBeforePlayBest = analyzeCalls.length;
     dom.movePiece('b5', 'a4');
     page.addMove('Ba4');
     await tick();
-    await settle(clock, 700);
-    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-vision]'), 'vision renders on second opp turn');
+    await settle(clock, 400);
+    assert.equal(analyzeCalls.length, callsBeforePlayBest, 'playing recommended move reuses ENEMY PLAN cache with 0 extra Stockfish calls');
+    const cachedOppLayer = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
+    assert.ok(cachedOppLayer, 'SUPERHUMAN VISION renders on opponent turn from ENEMY PLAN cache');
+    assert.equal(cachedOppLayer.getAttribute('data-chessmate-vision-phase'), 'vision');
+    assert.equal(visionPanel?.getAttribute('data-chessmate-vision-phase'), 'vision');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'SUPERHUMAN VISION');
+
+    // Game-over (#22 inactive gate) -> clears vision cleanly
     dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Draw'));
     await tick();
     await settle(clock, 200);
@@ -461,10 +600,14 @@ test('content.js E2E: mastermind delivers full-overlay tactic/mate/planned/alt-a
     };
 
     let sfPhase = 'fork';
+    const callsA = [];
     content.__resetEngine(Promise.resolve({
-      analyze: async () => (sfPhase === 'fork'
-        ? knightForkRes
-        : { best: 'e8e7', evalCp: -305, mate: null, pv: ['e8e7', 'd5c7', 'e7d6'], lines: [{ best: 'e8e7', evalCp: -305, mate: null, pv: ['e8e7', 'd5c7', 'e7d6'], multipv: 1 }] }),
+      analyze: async (_fen, opts) => {
+        callsA.push(opts?.multipv ?? 1);
+        return (sfPhase === 'fork'
+          ? knightForkRes
+          : { best: 'e8e7', evalCp: -305, mate: null, pv: ['e8e7', 'd5c7', 'e7d6'], lines: [{ best: 'e8e7', evalCp: -305, mate: null, pv: ['e8e7', 'd5c7', 'e7d6'], multipv: 1 }] });
+      },
       stop() {},
       dispose() {},
     }));
@@ -484,6 +627,9 @@ test('content.js E2E: mastermind delivers full-overlay tactic/mate/planned/alt-a
     await settle(clockA, 600);
     assert.equal(domA.doc.querySelector('[data-chessmate-tactic-badge]')?.textContent, 'TACTIC +5', 'Mastermind shows TACTIC +X on user turn');
     assert.ok(findOverlay(pageA.board)?.querySelector('[data-chessmate-tactic-seq]'), 'Mastermind draws tactic sequence SVG on user turn');
+    assert.ok(!callsA.includes(3), 'TACTIC +X precedence suppresses ENEMY PLAN Stockfish search');
+    assert.equal(findOverlay(pageA.board)?.querySelector('[data-chessmate-vision]') ?? null, null, 'no ENEMY PLAN SVG while TACTIC +X is active');
+    assert.equal(domA.doc.querySelector('[data-chessmate-vision-panel]')?.style.display || 'none', 'none', 'no ENEMY PLAN panel while TACTIC +X is active');
 
     // Play strong alternative move c2c3 instead of d5c7 -> tracker onMoveJudged runs alt-move appraisal cleanly in mastermind!
     sfPhase = 'after_c3';
@@ -572,6 +718,229 @@ test('content.js E2E: mastermind delivers full-overlay tactic/mate/planned/alt-a
       assert.equal(findOverlay(pageC.board)?.querySelector('[data-chessmate-vision]') ?? null, null, `${mode}: zero vision SVG`);
       assert.equal(domC.doc.querySelector('[data-chessmate-vision-panel]'), null, `${mode}: zero vision panel DOM created`);
       wC.stop();
+    }
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('content.js E2E: ENEMY PLAN enforces startup piece/principle spoiler safety, MATE IN X precedence, Vibe switch re-search, and terminal checkmate guard (issue #92)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  try {
+    // 1. Startup with Hint Ladder = 'piece' or 'principle' -> ZERO MultiPV=3 ENEMY PLAN search
+    for (const lvl of ['piece', 'principle']) {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: lvl,
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async (o) => { Object.assign(store, o); } };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      const calls = [];
+      content.__resetEngine(Promise.resolve({
+        analyze: async (_fen, opts) => {
+          calls.push(opts?.multipv ?? 1);
+          return {
+            best: { from: 'g1', to: 'f3', promotion: null },
+            evalCp: 40,
+            pv: ['g1f3', 'b8c6'],
+            lines: [{ best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 40, pv: ['g1f3', 'b8c6'], multipv: 1 }],
+          };
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+      dom.movePiece('e2', 'e4');
+      dom.movePiece('e7', 'e5');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: `/game/live/9201_${lvl}` }, chromeApi: api, storage,
+      });
+      await settle(clock, 700);
+      assert.ok(!calls.includes(3), `${lvl}: startup Hint Ladder skips MultiPV=3 ENEMY PLAN search (calls=${JSON.stringify(calls)})`);
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null, `${lvl}: no ENEMY PLAN SVG`);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display || 'none', 'none', `${lvl}: no ENEMY PLAN panel`);
+      w.stop();
+    }
+
+    // 2. MATE IN X precedence -> ZERO MultiPV=3 ENEMY PLAN search on forced mate position
+    {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: 'full',
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async () => {} };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      const calls = [];
+      content.__resetEngine(Promise.resolve({
+        analyze: async (_fen, opts) => {
+          calls.push(opts?.multipv ?? 1);
+          return {
+            best: { from: 'd1', to: 'f3', promotion: null },
+            evalCp: null,
+            mate: 2,
+            pv: ['d1f3', 'b8c6', 'f3f7'],
+            lines: [{ best: { from: 'd1', to: 'f3', promotion: null }, evalCp: null, mate: 2, pv: ['d1f3', 'b8c6', 'f3f7'], multipv: 1 }],
+          };
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+      dom.movePiece('e2', 'e4');
+      dom.movePiece('e7', 'e5');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: '/game/live/9202' }, chromeApi: api, storage,
+      });
+      await settle(clock, 700);
+      assert.equal(dom.doc.querySelector('[data-chessmate-mate-badge]')?.textContent, 'MATE IN 2', 'MATE IN 2 renders');
+      assert.ok(!calls.includes(3), 'MATE IN X precedence skips ENEMY PLAN Stockfish search');
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display || 'none', 'none');
+      w.stop();
+    }
+
+    // 3. Play Mode / Vibe switch updates ENEMY PLAN to match newly selected best move
+    {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: 'full',
+        [MODE_KEY]: 'orthodox',
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async (o) => { Object.assign(store, o); } };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      // In position after 1. e4 e5, orthodox best is Nf3 (safe), while aggressive WIDE_MULTIPV offers sacrificial Nxe5 (-10cp) or f4!
+      const orthoInitial = {
+        best: { from: 'g1', to: 'f3', promotion: null },
+        evalCp: 40,
+        mate: null,
+        pv: ['g1f3', 'b8c6'],
+        lines: [
+          { best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 40, mate: null, pv: ['g1f3', 'b8c6'], multipv: 1 },
+        ],
+      };
+      // Under aggressive mode, f2f4 (King's Gambit advance) or d2d4 is chosen within tolerance:
+      // aggressive picks sharpest among top lines within gap -> put Nf3 (+40) and sharp f4 (+30, pawn sacrifice/thrust)
+      const wideModesRes = {
+        best: { from: 'g1', to: 'f3', promotion: null },
+        evalCp: 40,
+        mate: null,
+        pv: ['g1f3', 'b8c6'],
+        lines: [
+          { best: { from: 'g1', to: 'f3', promotion: null }, evalCp: 40, mate: null, pv: ['g1f3', 'b8c6'], multipv: 1 },
+          { best: { from: 'd1', to: 'h5', promotion: null }, evalCp: 20, mate: null, pv: ['d1h5', 'b8c6'], multipv: 2 },
+        ],
+      };
+      const planCalls = [];
+      content.__resetEngine(Promise.resolve({
+        analyze: async (fen, opts) => {
+          if (opts?.multipv === 3) {
+            planCalls.push(fen);
+            if (fen.includes('4p2Q')) { // FEN after 1. e4 e5 2. Qh5
+              return { best: 'g7g6', evalCp: -25, lines: [{ best: 'g7g6', evalCp: -25, pv: ['g7g6'], multipv: 1 }] };
+            }
+            return { best: 'b8c6', evalCp: -40, lines: [{ best: 'b8c6', evalCp: -40, pv: ['b8c6'], multipv: 1 }] };
+          }
+          if ((opts?.multipv ?? 1) >= 10) return wideModesRes;
+          return orthoInitial;
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4', 'e5'] });
+      dom.movePiece('e2', 'e4');
+      dom.movePiece('e7', 'e5');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: '/game/live/9203' }, chromeApi: api, storage,
+      });
+      await settle(clock, 700);
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …Nc6 (+0.4)');
+
+      // Switch Vibe orthodox -> aggressive: triggers async WIDE_MULTIPV -> picks d1h5 -> re-runs ENEMY PLAN for fenAfterQh5!
+      dom.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
+      await settle(clock, 700);
+      assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.children[0]?.textContent, 'Qh5');
+      assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …g6 (+0.3)');
+      assert.ok(planCalls.some((f) => f.includes('4p2Q')), 'ENEMY PLAN searched post-Qh5 FEN after Vibe switch');
+      w.stop();
+    }
+
+    // 4. Terminal checkmate move (best leaves opponent with 0 legal moves) -> skips ENEMY PLAN cleanly
+    {
+      const store = {
+        [COACHING_MODE_KEY]: 'mastermind',
+        [HINT_LEVEL_KEY]: 'full',
+        'chessmate.settings': { useAi: false },
+      };
+      const storage = { get: async (k) => (typeof k === 'string' ? { [k]: store[k] } : { ...store }), set: async () => {} };
+      const api = { runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) }, storage: { local: storage, onChanged: { addListener: () => {} } } };
+      globalThis.chrome = api;
+
+      const calls = [];
+      content.__resetEngine(Promise.resolve({
+        analyze: async (_fen, opts) => {
+          calls.push(opts?.multipv ?? 1);
+          return {
+            best: { from: 'd8', to: 'h4', promotion: null }, // Fool's mate: 2... Qh4# (0 legal replies!)
+            evalCp: null,
+            mate: null,
+            pv: ['d8h4'],
+            lines: [{ best: { from: 'd8', to: 'h4', promotion: null }, evalCp: null, mate: null, pv: ['d8h4'], multipv: 1 }],
+          };
+        },
+        stop() {},
+        dispose() {},
+      }));
+
+      const dom = createDom();
+      const clock = createClock();
+      globalThis.MutationObserver = dom.MutationObserver;
+      const page = dom.makeLivePage({ moveListEmpty: false, moves: ['f3', 'e5', 'g4'], flipped: true });
+      page.board.className = 'board flipped';
+      dom.movePiece('f2', 'f3');
+      dom.movePiece('e7', 'e5');
+      dom.movePiece('g2', 'g4');
+      dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+      const w = content.start(dom.doc, {
+        setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+        loc: { pathname: '/game/live/9204' }, chromeApi: api, storage,
+      });
+      await settle(clock, 700);
+      assert.ok(!calls.includes(3), 'terminal checkmate move skips MultiPV=3 ENEMY PLAN search');
+      assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-vision]') ?? null, null);
+      w.stop();
     }
   } finally {
     content.__resetEngine();

@@ -1083,11 +1083,15 @@ export function drawVisionBranches(boardEl, branches, docOrOpts = boardEl?.owner
     return b.branchNum - a.branchNum;
   });
 
+  const rawPhase = opts.phase ?? (!Array.isArray(branches) ? branches?.phase : undefined) ?? rawList[0]?.phase;
+  const visionPhase = rawPhase === 'plan' ? 'plan' : (rawPhase === 'vision' ? 'vision' : null);
+
   const svg = createOverlay(boardEl, doc);
   dropChild(svg, VISION_ATTR);
   const g = doc.createElementNS(NS, 'g');
   g.setAttribute(VISION_ATTR, '1');
   g.setAttribute('pointer-events', 'none');
+  if (visionPhase) g.setAttribute('data-chessmate-vision-phase', visionPhase);
   if (highlightBranch != null) g.setAttribute('data-chessmate-vision-highlight', String(highlightBranch));
 
   const placedBadges = [];
