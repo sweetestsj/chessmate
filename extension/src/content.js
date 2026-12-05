@@ -1,5 +1,5 @@
 import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawPieceHint, clearPieceHint } from './overlay.js';
-import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching } from './panel.js';
+import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching, PANEL_POS_KEY, normalizePanelPos, loadPanelPos, savePanelPos, clearPanelPos } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import {
@@ -418,10 +418,19 @@ export function start(doc = document, opts = {}) {
     return { prevMode, targetMode, wasBook };
   }
 
+  let panelPosTouched = false;
   const recorder = createGameRecorder();
   const panel = createPanel({
     doc,
     getBoard: () => board,
+    setTimer,
+    clearTimer,
+    onPositionChange: (pos) => {
+      if (disabled) return;
+      panelPosTouched = true;
+      if (pos) savePanelPos(pos, storage);
+      else clearPanelPos(storage);
+    },
     coachingModes: coachingModeList(currentLang),
     getCoachingModes: (l) => coachingModeList(l),
     getCoachingMode: () => coachingMode,
@@ -928,9 +937,14 @@ export function start(doc = document, opts = {}) {
     }
   });
   try { getSettings(storage).then((s) => { if (s && !disabled) useAi = Boolean(s.useAi); }).catch(() => {}); } catch { /* storage unavailable */ }
+  try { loadPanelPos(storage).then((pos) => { if (pos && !disabled && !panelPosTouched) panel.setCustomPosition(pos); }).catch(() => {}); } catch { /* storage unavailable */ }
   // onChanged handlers only READ: they never write storage, so they cannot loop.
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
+    if (ch?.[PANEL_POS_KEY]) safe(() => {
+      panelPosTouched = true;
+      panel.setCustomPosition(normalizePanelPos(ch[PANEL_POS_KEY].newValue));
+    });
     if (ch?.[LANG_KEY]) safe(() => { langTouched = true; setLang(normalizeLang(ch[LANG_KEY].newValue), { redraw: true }); });
     if (ch?.[MODE_KEY]) safe(() => {
       modeTouched = true;

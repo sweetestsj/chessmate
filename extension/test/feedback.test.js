@@ -698,6 +698,12 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
       'Double-check queen sorties early and verify piece safety before moving.',
     );
     assert.match(finalRecap.textContent, /Move 2: Qh5\?\?/);
+    const fbReview = finalRecap.querySelector('[data-chessmate-recap-review]');
+    const fbCopy = finalRecap.querySelector('[data-chessmate-recap-copy]');
+    assert.ok(fbReview && fbReview.getAttribute('href') === `https://www.chess.com/analysis?fen=${encodeURIComponent(g.fens[2])}`);
+    assert.equal(fbReview.getAttribute('target'), '_blank');
+    assert.equal(fbReview.getAttribute('rel'), 'noopener noreferrer');
+    assert.ok(fbCopy && fbCopy.textContent === 'Copy FEN');
     w1.stop();
 
     // Part B: useAi: false keeps deterministic buildEngineTakeaway and makes 0 LLM calls

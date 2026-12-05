@@ -6,6 +6,7 @@ import { normalizeLang, DEFAULT_LANG, t } from './i18n.js';
 import { DEFAULT_COACHING_MODE, normalizeCoachingMode, coachingModeList } from './feedback.js';
 
 const PANEL_ATTR = 'data-chessmate-panel';
+export const PANEL_POS_KEY = 'chessmate.panelPos';
 export const PANEL_WIDTH = 260;
 const GAP = 16;
 const EST_HEIGHT = 190; // rough full panel height, used only for corner fallback
@@ -24,6 +25,67 @@ const MATE_EST_HEIGHT = 40;
 const PLANNED_EST_HEIGHT = 40;
 export const RECAP_BASE_HEIGHT = 48;
 export const RECAP_ROW_HEIGHT = 32;
+export const RECAP_ACTION_HEIGHT = 22;
+
+const defaultStorage = () => globalThis.chrome?.storage?.local;
+
+export function normalizePanelPos(v) {
+  if (!v || typeof v !== 'object') return null;
+  const left = Number(v.left);
+  const top = Number(v.top);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+  return { left: Math.round(left), top: Math.round(top) };
+}
+
+export function clampPanelPos(pos, { vw = 1280, vh = 800, width = PANEL_WIDTH, height = 42 } = {}) {
+  const norm = normalizePanelPos(pos);
+  if (!norm) return null;
+  const safeVw = Number.isFinite(vw) && vw > 0 ? vw : 1280;
+  const safeVh = Number.isFinite(vh) && vh > 0 ? vh : 800;
+  const w = Math.min(Math.max(120, Number.isFinite(width) ? width : PANEL_WIDTH), Math.max(120, safeVw - 16));
+  const h = Math.min(Math.max(36, Number.isFinite(height) ? height : 42), Math.max(36, safeVh - 16));
+  const maxLeft = Math.max(8, safeVw - w - 8);
+  const maxTop = Math.max(8, safeVh - h - 8);
+  return {
+    left: Math.max(8, Math.min(norm.left, Math.round(maxLeft))),
+    top: Math.max(8, Math.min(norm.top, Math.round(maxTop))),
+    width: Math.round(w),
+  };
+}
+
+export async function loadPanelPos(storage = defaultStorage()) {
+  if (!storage || typeof storage.get !== 'function') return null;
+  try {
+    return normalizePanelPos((await storage.get(PANEL_POS_KEY))?.[PANEL_POS_KEY]);
+  } catch {
+    return null;
+  }
+}
+
+export async function savePanelPos(pos, storage = defaultStorage()) {
+  const norm = normalizePanelPos(pos);
+  if (!norm) {
+    await clearPanelPos(storage);
+    return null;
+  }
+  if (!storage || typeof storage.set !== 'function') return norm;
+  try { await storage.set({ [PANEL_POS_KEY]: norm }); } catch { /* ignore */ }
+  return norm;
+}
+
+export async function clearPanelPos(storage = defaultStorage()) {
+  if (!storage) return;
+  try {
+    if (typeof storage.remove === 'function') await storage.remove(PANEL_POS_KEY);
+    else if (typeof storage.set === 'function') await storage.set({ [PANEL_POS_KEY]: null });
+  } catch { /* ignore */ }
+}
+
+export function chessComAnalysisUrl(fen) {
+  const clean = typeof fen === 'string' ? fen.replace(/[\r\n\t]+/g, ' ').trim() : '';
+  if (!clean) return null;
+  return `https://www.chess.com/analysis?fen=${encodeURIComponent(clean)}`;
+}
 
 /**
  * Pure placement. chess.com's right column is: bot chat bubble + header (top), move list, then the
@@ -239,12 +301,20 @@ export function createPanel({
   getLang = undefined,
   onLangChange = undefined,
   onRecapDismiss = () => {},
+  customPosition = undefined,
+  getCustomPosition = undefined,
+  onPositionChange = undefined,
+  writeClipboard = undefined,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout,
 } = {}) {
   const win = doc.defaultView;
   let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
+  let customPos = normalizePanelPos(typeof getCustomPosition === 'function' ? getCustomPosition() : customPosition);
+  let dragging = false, dragCleanup = null, resizeTarget = null, resizeHandler = null;
   let activeLang = normalizeLang(typeof getLang === 'function' ? getLang() : lang);
   let coachingControlShown = typeof coachingControl === 'boolean'
     ? coachingControl
@@ -263,6 +333,58 @@ export function createPanel({
   const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'point';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
   const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
+  const syncTitle = (el, text, shown = true) => {
+    if (!el) return;
+    const v = shown && text != null ? String(text).trim() : '';
+    if (v) setAttrIfChanged(el, 'title', v);
+    else removeAttrIfSet(el, 'title');
+  };
+  const selectedCoachingTitle = () => {
+    const item = coachingOpts.find((x) => x.orig.id === activeCoachingMode);
+    const lbl = item?.opt?.textContent || '';
+    const ttl = item ? getAttr(item.opt, 'title') : '';
+    return lbl && ttl ? `${lbl} — ${ttl}` : (lbl || ttl || '');
+  };
+  const selectedOpeningTitle = () => {
+    const item = openingOpts.find((x) => x.orig.id === activeOpening);
+    const lbl = item?.opt?.textContent || '';
+    const ttl = item ? getAttr(item.opt, 'title') : '';
+    return lbl && ttl ? `${lbl} — ${ttl}` : (lbl || ttl || '');
+  };
+  async function copyTextSafe(text) {
+    const value = String(text ?? '');
+    if (!value) return false;
+    if (typeof writeClipboard === 'function') {
+      try {
+        const res = await writeClipboard(value);
+        return res !== false;
+      } catch { return false; }
+    }
+    const nav = win?.navigator || globalThis.navigator;
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(value);
+        return true;
+      } catch { /* fall through to execCommand fallback */ }
+    }
+    try {
+      if (typeof doc?.execCommand === 'function' && (doc.body || doc.documentElement)) {
+        const ta = doc.createElement('textarea');
+        ta.value = value;
+        if (ta.setAttribute) ta.setAttribute('readonly', '');
+        Object.assign(ta.style, { position: 'fixed', left: '-9999px', top: '0', opacity: '0' });
+        (doc.body || doc.documentElement).appendChild(ta);
+        if (typeof ta.select === 'function') ta.select();
+        const ok = !!doc.execCommand('copy');
+        ta.remove();
+        return ok;
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+  const stopDragListeners = () => {
+    if (dragCleanup) { try { dragCleanup(); } catch { /* ignore */ } dragCleanup = null; }
+  };
   // Blunder & point-coaching banner.
   //  user      (hard): red/orange solid + warning icon (shakes)
   //  opp       (hard): green/gold dashed + target icon (gold glow)
@@ -326,18 +448,130 @@ export function createPanel({
       border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 2px 10px rgba(0,0,0,0.45)',
     });
     const add = (parent, tag, css) => { const e = doc.createElement(tag); Object.assign(e.style, css || {}); parent.appendChild(e); return e; };
-    const head = add(root, 'div', { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' });
+    const head = add(root, 'div', {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px',
+      pointerEvents: 'auto', cursor: 'grab', userSelect: 'none', touchAction: 'none',
+    });
+    head.setAttribute('data-chessmate-header', '');
     els = { head };
     const titleWrap = add(head, 'div', { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1', order: '0' });
     els.titleWrap = titleWrap;
     els.title = add(titleWrap, 'div', { fontWeight: '700', fontSize: '12px', letterSpacing: '0.04em', textTransform: 'uppercase', color: '#81b64c', whiteSpace: 'nowrap' });
-    els.status = add(titleWrap, 'span', { fontSize: '11px', fontWeight: '500', color: 'rgba(244,244,244,0.65)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'none' });
+    els.status = add(titleWrap, 'span', { fontSize: '11px', fontWeight: '500', color: 'rgba(244,244,244,0.65)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'none', pointerEvents: 'auto' });
     els.status.setAttribute('data-chessmate-status', '');
     els.toggle = add(head, 'div', { pointerEvents: 'auto', cursor: 'pointer', width: '22px', height: '22px', flexShrink: '0', lineHeight: '20px', textAlign: 'center',
       borderRadius: '4px', background: 'rgba(255,255,255,0.1)', userSelect: 'none', fontSize: '16px', order: '2' });
     els.title.textContent = 'ChessMate';
     els.toggle.setAttribute('role', 'button');
     els.toggle.addEventListener('click', (e) => { e.preventDefault?.(); e.stopPropagation?.(); setCollapsed(!collapsed); });
+
+    const isHeaderButton = (target) => {
+      if (!target) return false;
+      if (target === els.toggle || target === els.langBtn) return true;
+      if (typeof target.closest === 'function') {
+        const hit = target.closest('button, [role="button"], select, input, a');
+        if (hit && hit !== head) return true;
+      }
+      for (let p = target; p && p !== head; p = p.parentNode) {
+        if (p === els.toggle || p === els.langBtn) return true;
+        const tag = String(p.tagName || p.tag || '').toLowerCase();
+        const role = p.getAttribute ? p.getAttribute('role') : p.attrs?.role;
+        if (tag === 'button' || tag === 'select' || tag === 'input' || tag === 'a' || role === 'button') return true;
+      }
+      return false;
+    };
+    const startDrag = (mode, e) => {
+      if (dragging) return;
+      if (typeof e?.button === 'number' && e.button !== 0) return;
+      if (isHeaderButton(e?.target)) return;
+      const cx = Number(e?.clientX);
+      const cy = Number(e?.clientY);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return;
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      const pointerId = mode === 'pointer' && e?.pointerId != null ? e.pointerId : null;
+      const startLeft = Number.isFinite(parseFloat(root.style.left)) ? parseFloat(root.style.left) : 0;
+      const startTop = Number.isFinite(parseFloat(root.style.top)) ? parseFloat(root.style.top) : 0;
+      let moved = false;
+      dragging = true;
+      setStyleIfChanged(head, 'cursor', 'grabbing');
+
+      const onMove = (ev) => {
+        if (!dragging) return;
+        if (pointerId != null && ev?.pointerId != null && ev.pointerId !== pointerId) return;
+        const mx = Number(ev?.clientX);
+        const my = Number(ev?.clientY);
+        if (!Number.isFinite(mx) || !Number.isFinite(my)) return;
+        const dx = mx - cx;
+        const dy = my - cy;
+        if (!moved && dx === 0 && dy === 0) return;
+        moved = true;
+        const clamped = clampPosition({ left: startLeft + dx, top: startTop + dy });
+        if (!clamped) return;
+        customPos = { left: clamped.left, top: clamped.top };
+        setStyleIfChanged(root, 'left', `${clamped.left}px`);
+        setStyleIfChanged(root, 'top', `${clamped.top}px`);
+        setStyleIfChanged(root, 'width', `${clamped.width}px`);
+        setAttrIfChanged(root, 'data-chessmate-dragged', 'true');
+      };
+
+      const onEnd = (ev) => {
+        if (!dragging) return;
+        if (pointerId != null && ev?.pointerId != null && ev.pointerId !== pointerId) return;
+        dragging = false;
+        stopDragListeners();
+        setStyleIfChanged(head, 'cursor', 'grab');
+        if (moved) {
+          const finalPos = clampPosition(customPos) || customPos;
+          if (finalPos) {
+            customPos = { left: finalPos.left, top: finalPos.top };
+            setStyleIfChanged(root, 'left', `${finalPos.left}px`);
+            setStyleIfChanged(root, 'top', `${finalPos.top}px`);
+            setAttrIfChanged(root, 'data-chessmate-dragged', 'true');
+            try { onPositionChange?.({ left: finalPos.left, top: finalPos.top }); } catch { /* ignore */ }
+          }
+        }
+      };
+
+      const globalTarget = (typeof win?.addEventListener === 'function' && win)
+        || (typeof doc?.addEventListener === 'function' && doc)
+        || (typeof doc?.body?.addEventListener === 'function' && doc.body)
+        || head;
+      const moveEv = mode === 'pointer' ? 'pointermove' : 'mousemove';
+      const upEv = mode === 'pointer' ? 'pointerup' : 'mouseup';
+      const cancelEv = mode === 'pointer' ? 'pointercancel' : null;
+      globalTarget.addEventListener(moveEv, onMove);
+      globalTarget.addEventListener(upEv, onEnd);
+      if (cancelEv) globalTarget.addEventListener(cancelEv, onEnd);
+      dragCleanup = () => {
+        if (typeof globalTarget.removeEventListener === 'function') {
+          globalTarget.removeEventListener(moveEv, onMove);
+          globalTarget.removeEventListener(upEv, onEnd);
+          if (cancelEv) globalTarget.removeEventListener(cancelEv, onEnd);
+        }
+      };
+    };
+    head.addEventListener('pointerdown', (e) => startDrag('pointer', e));
+    head.addEventListener('mousedown', (e) => startDrag('mouse', e));
+    head.addEventListener('dblclick', (e) => {
+      if (isHeaderButton(e?.target)) return;
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      dragging = false;
+      stopDragListeners();
+      setStyleIfChanged(head, 'cursor', 'grab');
+      customPos = null;
+      if (root && root.style.display !== 'none') place();
+      else if (root) removeAttrIfSet(root, 'data-chessmate-dragged');
+      try { onPositionChange?.(null); } catch { /* ignore */ }
+    });
+    if (typeof win?.addEventListener === 'function') {
+      resizeTarget = win;
+      resizeHandler = () => {
+        if (root && root.style.display !== 'none') place();
+      };
+      resizeTarget.addEventListener('resize', resizeHandler);
+    }
 
     // Compact EN | 한국어 pill toggle placed next to collapse button via CSS order (head.children[2], 0px vertical overhead)
     els.langBtn = add(head, 'button', {
@@ -372,6 +606,7 @@ export function createPanel({
     els.coachingRow.setAttribute('data-chessmate-coaching-row', '');
     els.coachingLabel = add(els.coachingRow, 'span', {
       fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+      pointerEvents: 'auto', cursor: 'default',
     });
     els.coachingLabel.setAttribute('data-chessmate-coaching-label', '');
     els.coachingLabel.textContent = t('panel.coachingLabel', {}, activeLang);
@@ -402,21 +637,29 @@ export function createPanel({
 
     els.move = add(root, 'div', { display: 'none', alignItems: 'center', justifyContent: 'space-between', gap: '8px', margin: '4px 0 2px' });
     els.move.setAttribute('data-chessmate-move', '');
-    els.moveText = add(els.move, 'span', { fontSize: '22px', fontWeight: '700', lineHeight: '1.2' });
+    els.moveText = add(els.move, 'span', {
+      fontSize: '22px', fontWeight: '700', lineHeight: '1.2', minWidth: '0',
+      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+    });
     els.bookBadge = add(els.move, 'span', {
       display: 'none', fontSize: '10px', fontWeight: '700', letterSpacing: '0.02em',
       padding: '2px 6px', borderRadius: '999px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
       maxWidth: '165px', background: 'rgba(129,182,76,0.18)', color: '#a9df75', border: '1px solid rgba(129,182,76,0.45)',
+      pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
     });
     els.bookBadge.setAttribute('data-chessmate-book-badge', '');
 
     els.body = add(root, 'div', {});
     els.body.setAttribute('data-chessmate-body', '');
-    els.whyLabel = add(els.body, 'div', { fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7' });
+    els.whyLabel = add(els.body, 'div', {
+      fontSize: '11px', fontWeight: '700', textTransform: 'uppercase', letterSpacing: '0.04em', opacity: '0.7',
+      pointerEvents: 'auto', cursor: 'default',
+    });
     els.whyLabel.textContent = t('panel.why', {}, activeLang);
-    els.text = add(els.body, 'div', { color: '#ffffff' });
-    els.note = add(els.body, 'div', { marginTop: '4px', fontSize: '11px', fontStyle: 'italic', color: '#ffd479' });
-    els.hint = add(els.body, 'div', { marginTop: '6px', fontSize: '11px', opacity: '0.75' });
+    els.text = add(els.body, 'div', { color: '#ffffff', pointerEvents: 'auto', cursor: 'default', userSelect: 'text' });
+    els.note = add(els.body, 'div', { marginTop: '4px', fontSize: '11px', fontStyle: 'italic', color: '#ffd479', pointerEvents: 'auto', cursor: 'default', userSelect: 'text' });
+    els.hint = add(els.body, 'div', { marginTop: '6px', fontSize: '11px', opacity: '0.75', pointerEvents: 'auto', cursor: 'default', userSelect: 'text' });
     els.link = doc.createElement('a');
     Object.assign(els.link.style, { pointerEvents: 'auto', color: '#9ccc65', cursor: 'pointer', textDecoration: 'underline' });
     els.link.setAttribute('role', 'button');
@@ -433,6 +676,7 @@ export function createPanel({
       fontSize: '11px', fontWeight: '600', lineHeight: '18px', color: 'rgba(244,244,244,0.75)',
       paddingRight: '24px', boxSizing: 'border-box',
       whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+      pointerEvents: 'auto', cursor: 'default',
     });
     els.modeLabel.setAttribute('data-chessmate-mode-label', '');
     const modeLabelId = `chessmate-mode-label-${++nextModeLabelId}`;
@@ -446,13 +690,14 @@ export function createPanel({
       const b = add(els.modes, 'div', {
         flex: '1 0 30%', boxSizing: 'border-box', textAlign: 'center', cursor: 'pointer', userSelect: 'none',
         padding: '4px 4px', fontSize: '11px', fontWeight: '600', lineHeight: '1.2', borderRadius: '4px',
-        whiteSpace: 'nowrap', border: '1px solid rgba(255,255,255,0.16)',
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        border: '1px solid rgba(255,255,255,0.16)',
       });
       b.textContent = m.label;
       b.setAttribute('role', 'radio');
       b.setAttribute('tabindex', '0');
       b.setAttribute('data-chessmate-vibe', m.id);
-      if (m.title) b.setAttribute('title', m.title);
+      b.setAttribute('title', m.title || m.label);
       const pick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); onModeChange(m.id); };
       b.addEventListener('click', pick);
       b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
@@ -484,6 +729,7 @@ export function createPanel({
     els.openingRow.setAttribute('data-chessmate-opening-row', '');
     els.openingLabel = add(els.openingRow, 'span', {
       fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+      pointerEvents: 'auto', cursor: 'default',
     });
     els.openingLabel.textContent = t('controls.openingLabel', {}, activeLang);
     els.openingSelect = add(els.openingRow, 'select', {
@@ -530,6 +776,7 @@ export function createPanel({
     els.hintRow.setAttribute('data-chessmate-hint-row', '');
     els.hintRowLabel = add(els.hintRow, 'span', {
       fontSize: '11px', fontWeight: '600', color: 'rgba(244,244,244,0.75)', whiteSpace: 'nowrap', flexShrink: '0',
+      pointerEvents: 'auto', cursor: 'default',
     });
     els.hintRowLabel.textContent = t('controls.hintLabel', {}, activeLang);
     els.hintGroup = add(els.hintRow, 'div', {
@@ -545,13 +792,14 @@ export function createPanel({
       const b = add(els.hintGroup, 'div', {
         flex: '1', boxSizing: 'border-box', textAlign: 'center', cursor: 'pointer', userSelect: 'none',
         padding: '3px 4px', fontSize: '11px', fontWeight: '600', lineHeight: '1.2', borderRadius: '4px',
-        whiteSpace: 'nowrap', border: '1px solid rgba(255,255,255,0.16)',
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        border: '1px solid rgba(255,255,255,0.16)', pointerEvents: 'auto',
       });
       b.textContent = h.label;
       b.setAttribute('role', 'radio');
       b.setAttribute('tabindex', '0');
       b.setAttribute('data-chessmate-hint-level', h.id);
-      if (h.title) b.setAttribute('title', h.title);
+      b.setAttribute('title', h.title || h.label);
       const pick = (e) => { e.preventDefault?.(); e.stopPropagation?.(); onHintLevelChange(h.id); };
       b.addEventListener('click', pick);
       b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
@@ -610,8 +858,16 @@ export function createPanel({
 
   function applyWarning() {
     if (!els || !els.warn) return;
-    if (warningText && !isDisabledCoaching()) { setTextIfChanged(els.warn, `⛔ ${warningText}`); setStyleIfChanged(els.warn, 'display', 'block'); }
-    else { setStyleIfChanged(els.warn, 'display', 'none'); setTextIfChanged(els.warn, ''); }
+    if (warningText && !isDisabledCoaching()) {
+      const msg = `⛔ ${warningText}`;
+      setTextIfChanged(els.warn, msg);
+      setStyleIfChanged(els.warn, 'display', 'block');
+      syncTitle(els.warn, msg, true);
+    } else {
+      setStyleIfChanged(els.warn, 'display', 'none');
+      setTextIfChanged(els.warn, '');
+      syncTitle(els.warn, '', false);
+    }
   }
 
   function applyPointHint() {
@@ -621,6 +877,7 @@ export function createPanel({
     const label = shown ? t(loading ? 'panel.pointHintLoading' : 'panel.pointHintBtn', {}, activeLang) : '';
     setStyleIfChanged(els.pointHintBtn, 'display', shown ? 'block' : 'none');
     setTextIfChanged(els.pointHintBtn, label);
+    syncTitle(els.pointHintBtn, label, shown);
     if (els.pointHintBtn.disabled !== loading) els.pointHintBtn.disabled = loading;
     if (loading) setAttrIfChanged(els.pointHintBtn, 'disabled', '');
     else removeAttrIfSet(els.pointHintBtn, 'disabled');
@@ -648,6 +905,8 @@ export function createPanel({
     activeOpening = id || 'any';
     if (!els || !els.openingSelect) return;
     if (els.openingSelect.value !== activeOpening) els.openingSelect.value = activeOpening;
+    const showSecondary = isFullCoaching() && (hasSuggestion || !collapsed) && !controlsFolded;
+    syncTitle(els.openingSelect, selectedOpeningTitle(), openings.length && openingVisible && showSecondary);
     if (!hasSuggestion && collapsed) applyCollapsed();
   }
 
@@ -669,6 +928,8 @@ export function createPanel({
     if (root) setAttrIfChanged(root, 'data-chessmate-coaching-mode', activeCoachingMode);
     if (!els || !els.coachingSelect) return;
     if (els.coachingSelect.value !== activeCoachingMode) els.coachingSelect.value = activeCoachingMode;
+    const showSug = isHintAllowed() && hasSuggestion;
+    syncTitle(els.coachingSelect, selectedCoachingTitle(), coachingControlShown && (showSug || !collapsed));
   }
 
   function applyCollapsed() {
@@ -681,13 +942,25 @@ export function createPanel({
     const showSug = isHintMode && hasSuggestion;
     const showControls = isFull && (hasSuggestion || !collapsed);
     const showSecondary = showControls && !controlsFolded;
+    const showCoaching = coachingControlShown && (showSug || !collapsed);
     if (els.coachingRow) {
-      setStyleIfChanged(els.coachingRow, 'display', coachingControlShown && (showSug || !collapsed) ? 'flex' : 'none');
+      setStyleIfChanged(els.coachingRow, 'display', showCoaching ? 'flex' : 'none');
     }
-    setStyleIfChanged(els.body, 'display', collapsed || !showSug || bodyHidden ? 'none' : 'block');
+    syncTitle(els.coachingLabel, els.coachingLabel?.textContent, showCoaching);
+    syncTitle(els.coachingSelect, selectedCoachingTitle(), showCoaching);
+    const bodyShown = !collapsed && showSug && !bodyHidden;
+    setStyleIfChanged(els.body, 'display', bodyShown ? 'block' : 'none');
     setStyleIfChanged(els.move, 'display', showSug ? 'flex' : 'none');
+    syncTitle(els.moveText, els.moveText?.textContent, showSug);
+    syncTitle(els.bookBadge, els.bookBadge?.textContent, showSug && els.bookBadge?.style?.display !== 'none');
+    syncTitle(els.whyLabel, els.whyLabel?.textContent, bodyShown);
+    syncTitle(els.text, els.text?.textContent, bodyShown);
+    syncTitle(els.note, els.note?.textContent, bodyShown);
+    syncTitle(els.hint, els.hint?.textContent, bodyShown);
+    syncTitle(els.link, els.link?.textContent, bodyShown && !!els.hint?.textContent && !!els.link?.textContent);
     setStyleIfChanged(els.modeRow, 'display', modes.length && showControls ? 'flex' : 'none');
     setStyleIfChanged(els.modeLabel, 'display', modes.length && showControls ? 'block' : 'none');
+    syncTitle(els.modeLabel, els.modeLabel?.textContent, modes.length && showControls);
     setStyleIfChanged(els.modes, 'display', modes.length && showControls ? 'flex' : 'none');
     if (els.controlsToggle) {
       setStyleIfChanged(els.controlsToggle, 'display', modes.length && showControls ? 'block' : 'none');
@@ -697,8 +970,13 @@ export function createPanel({
       setAttrIfChanged(els.controlsToggle, 'aria-label', foldTitle);
       setAttrIfChanged(els.controlsToggle, 'title', foldTitle);
     }
-    setStyleIfChanged(els.openingRow, 'display', openings.length && openingVisible && showSecondary ? 'flex' : 'none');
-    setStyleIfChanged(els.hintRow, 'display', hintLevels.length && showSecondary ? 'flex' : 'none');
+    const openingShown = openings.length && openingVisible && showSecondary;
+    setStyleIfChanged(els.openingRow, 'display', openingShown ? 'flex' : 'none');
+    syncTitle(els.openingLabel, els.openingLabel?.textContent, openingShown);
+    syncTitle(els.openingSelect, selectedOpeningTitle(), openingShown);
+    const hintShown = hintLevels.length && showSecondary;
+    setStyleIfChanged(els.hintRow, 'display', hintShown ? 'flex' : 'none');
+    syncTitle(els.hintRowLabel, els.hintRowLabel?.textContent, hintShown);
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isHintMode && mateSeq ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isHintMode && plannedList.length > 0 ? 'flex' : 'none');
     if (els.recap) setStyleIfChanged(els.recap, 'display', !collapsed && !isDisabled && recapSpec ? 'flex' : 'none');
@@ -706,6 +984,7 @@ export function createPanel({
     if (showSug) {
       setStyleIfChanged(els.status, 'display', 'none');
       setTextIfChanged(els.status, '');
+      syncTitle(els.status, '', false);
       setStyleIfChanged(root, 'padding', '10px 12px');
       setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'suggestion');
     } else {
@@ -740,16 +1019,21 @@ export function createPanel({
       if (statusTxt) {
         setTextIfChanged(els.status, statusTxt);
         setStyleIfChanged(els.status, 'display', 'inline');
+        syncTitle(els.status, statusTxt, true);
       } else {
         setTextIfChanged(els.status, '');
         setStyleIfChanged(els.status, 'display', 'none');
+        syncTitle(els.status, '', false);
       }
       setStyleIfChanged(root, 'padding', '7px 10px');
       setAttrIfChanged(root, 'data-chessmate-state', collapsed ? 'collapsed' : 'bar');
     }
+    syncTitle(els.head, t('panel.dragTitle', {}, activeLang), true);
     setTextIfChanged(els.toggle, collapsed ? '+' : '–');
     setAttrIfChanged(els.toggle, 'aria-expanded', !collapsed);
-    setAttrIfChanged(els.toggle, 'aria-label', collapsed ? t('panel.expandAria', {}, activeLang) : t('panel.collapseAria', {}, activeLang));
+    const toggleAria = collapsed ? t('panel.expandAria', {}, activeLang) : t('panel.collapseAria', {}, activeLang);
+    setAttrIfChanged(els.toggle, 'aria-label', toggleAria);
+    syncTitle(els.toggle, toggleAria, true);
   }
   const resolveBannerVariant = (spec) => {
     if (!spec || typeof spec !== 'object') return null;
@@ -791,12 +1075,23 @@ export function createPanel({
     if (!els.banner) {
       if (!b) { applyLayout(); return; }
       els.banner = doc.createElement('div');
-      Object.assign(els.banner.style, { margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35', color: '#ffffff', order: '0' });
+      Object.assign(els.banner.style, {
+        margin: '6px 0 2px', padding: '6px 8px', borderRadius: '6px', fontWeight: '700', fontSize: '13px', lineHeight: '1.35',
+        color: '#ffffff', order: '0', pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
       root.appendChild(els.banner);
     }
     applyLayout();
-    if (!b) { setStyleIfChanged(els.banner, 'display', 'none'); setTextIfChanged(els.banner, ''); animKey = null; return; }
-    setTextIfChanged(els.banner, `${b.icon} ${bannerSpec.text}`);
+    if (!b) {
+      setStyleIfChanged(els.banner, 'display', 'none');
+      setTextIfChanged(els.banner, '');
+      syncTitle(els.banner, '', false);
+      animKey = null;
+      return;
+    }
+    const bannerFullText = `${b.icon} ${bannerSpec.text}`;
+    setTextIfChanged(els.banner, bannerFullText);
+    syncTitle(els.banner, bannerFullText, true);
     setStyleIfChanged(els.banner, 'display', 'block');
     setStyleIfChanged(els.banner, 'background', b.bg);
     setStyleIfChanged(els.banner, 'color', b.color || '#ffffff');
@@ -915,9 +1210,13 @@ export function createPanel({
         fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
         padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
         background: 'rgba(239,68,68,0.22)', color: '#fca5a5', border: '1px solid rgba(239,68,68,0.45)',
+        pointerEvents: 'auto', cursor: 'default',
       });
       els.threatText = doc.createElement('span');
-      Object.assign(els.threatText.style, { minWidth: '0', fontWeight: '600' });
+      Object.assign(els.threatText.style, {
+        minWidth: '0', fontWeight: '600',
+        pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
       els.threat.append(els.threatBadge, els.threatText);
       root.appendChild(els.threat);
     }
@@ -926,13 +1225,18 @@ export function createPanel({
       setStyleIfChanged(els.threat, 'display', 'none');
       setTextIfChanged(els.threatBadge, '');
       setTextIfChanged(els.threatText, '');
+      syncTitle(els.threatBadge, '', false);
+      syncTitle(els.threatText, '', false);
       setAttrIfChanged(els.threat, 'data-chessmate-threat', '');
       return;
     }
     const primary = threatList[0];
     const extra = threatList.length > 1 ? t('threat.more', { n: threatList.length - 1 }, activeLang) : '';
+    const fullThreatText = threatList.map((item) => item.text).join(' • ');
     setTextIfChanged(els.threatBadge, t('threat.badge', {}, activeLang));
     setTextIfChanged(els.threatText, ` ${primary.text}${extra}`);
+    syncTitle(els.threatBadge, t('threat.aria', {}, activeLang), true);
+    syncTitle(els.threatText, fullThreatText, true);
     setStyleIfChanged(els.threat, 'display', 'flex');
     setAttrIfChanged(els.threat, 'role', 'status');
     setAttrIfChanged(els.threat, 'aria-label', t('threat.aria', {}, activeLang));
@@ -976,9 +1280,13 @@ export function createPanel({
         fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
         padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
         background: 'rgba(168,85,247,0.24)', color: '#d8b4fe', border: '1px solid rgba(168,85,247,0.50)',
+        pointerEvents: 'auto', cursor: 'default',
       });
       els.plannedText = doc.createElement('span');
-      Object.assign(els.plannedText.style, { minWidth: '0', fontWeight: '600' });
+      Object.assign(els.plannedText.style, {
+        minWidth: '0', fontWeight: '600',
+        pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
       els.planned.append(els.plannedBadge, els.plannedText);
       root.appendChild(els.planned);
     }
@@ -987,14 +1295,20 @@ export function createPanel({
       setStyleIfChanged(els.planned, 'display', 'none');
       setTextIfChanged(els.plannedBadge, '');
       setTextIfChanged(els.plannedText, '');
+      syncTitle(els.plannedBadge, '', false);
+      syncTitle(els.plannedText, '', false);
       setAttrIfChanged(els.planned, 'data-chessmate-planned', '');
       return;
     }
     const primary = plannedList[0];
     const extra = plannedList.length > 1 ? t('threat.more', { n: plannedList.length - 1 }, activeLang) : '';
+    const fullPlannedText = plannedList.map((item) => item.text).join(' • ');
+    const visible = !collapsed;
     setTextIfChanged(els.plannedBadge, t('planted.badge', {}, activeLang));
     setTextIfChanged(els.plannedText, ` ${primary.text}${extra}`);
-    setStyleIfChanged(els.planned, 'display', collapsed ? 'none' : 'flex');
+    syncTitle(els.plannedBadge, t('planted.aria', {}, activeLang), visible);
+    syncTitle(els.plannedText, fullPlannedText, visible);
+    setStyleIfChanged(els.planned, 'display', visible ? 'flex' : 'none');
     setAttrIfChanged(els.planned, 'role', 'status');
     setAttrIfChanged(els.planned, 'aria-label', t('planted.aria', {}, activeLang));
     setAttrIfChanged(els.planned, 'data-chessmate-planned', primary.kind || 'threat');
@@ -1074,10 +1388,14 @@ export function createPanel({
         fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
         padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
         background: 'rgba(34,197,94,0.24)', color: '#86efac', border: '1px solid rgba(34,197,94,0.55)',
+        pointerEvents: 'auto', cursor: 'default',
       });
       els.mateBadge.setAttribute('data-chessmate-mate-badge', '');
       els.mateText = doc.createElement('span');
-      Object.assign(els.mateText.style, { minWidth: '0', fontWeight: '600', wordBreak: 'break-word' });
+      Object.assign(els.mateText.style, {
+        minWidth: '0', fontWeight: '600', wordBreak: 'break-word',
+        pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
       els.mateText.setAttribute('data-chessmate-mate-line', '');
       els.mate.append(els.mateBadge, els.mateText);
       root.appendChild(els.mate);
@@ -1087,18 +1405,24 @@ export function createPanel({
       setStyleIfChanged(els.mate, 'display', 'none');
       setTextIfChanged(els.mateBadge, '');
       setTextIfChanged(els.mateText, '');
+      syncTitle(els.mateBadge, '', false);
+      syncTitle(els.mateText, '', false);
       setStyleIfChanged(els.mateText, 'display', 'none');
       setAttrIfChanged(els.mate, 'data-chessmate-mate', '');
       return;
     }
+    const visible = !collapsed;
+    const isDefaultSummary = mateSeq.summary === `Mate in ${mateSeq.mateIn}` || mateSeq.summary === `${mateSeq.mateIn}수 메이트`;
+    const mateAria = isDefaultSummary ? t('mate.summary', { n: mateSeq.mateIn }, activeLang) : mateSeq.summary;
     setTextIfChanged(els.mateBadge, t('mate.badge', { n: mateSeq.mateIn }, activeLang));
     const showLine = mateSeq.showLine && !!mateSeq.lineText;
     setTextIfChanged(els.mateText, showLine ? ` ${mateSeq.lineText}` : '');
     setStyleIfChanged(els.mateText, 'display', showLine ? 'inline' : 'none');
-    setStyleIfChanged(els.mate, 'display', collapsed ? 'none' : 'flex');
+    syncTitle(els.mateBadge, mateAria, visible);
+    syncTitle(els.mateText, mateSeq.lineText, visible && showLine);
+    setStyleIfChanged(els.mate, 'display', visible ? 'flex' : 'none');
     setAttrIfChanged(els.mate, 'role', 'status');
-    const isDefaultSummary = mateSeq.summary === `Mate in ${mateSeq.mateIn}` || mateSeq.summary === `${mateSeq.mateIn}수 메이트`;
-    setAttrIfChanged(els.mate, 'aria-label', isDefaultSummary ? t('mate.summary', { n: mateSeq.mateIn }, activeLang) : mateSeq.summary);
+    setAttrIfChanged(els.mate, 'aria-label', mateAria);
     setAttrIfChanged(els.mate, 'data-chessmate-mate', String(mateSeq.mateIn));
   }
 
@@ -1154,12 +1478,16 @@ export function createPanel({
       ? recap.moments
           .filter((m) => m && typeof m === 'object' && typeof m.summary === 'string' && m.summary.trim())
           .slice(0, 3)
-          .map((m) => ({
-            kind: m.kind === 'blunder' || m.kind === 'missed' || m.kind === 'best' ? m.kind : 'best',
-            title: typeof m.title === 'string' ? m.title.trim() : '',
-            moveLabel: typeof m.moveLabel === 'string' ? m.moveLabel.trim() : '',
-            summary: String(m.summary).trim(),
-          }))
+          .map((m) => {
+            const fenBefore = typeof m.fenBefore === 'string' && m.fenBefore.trim() ? m.fenBefore.trim() : null;
+            return {
+              kind: m.kind === 'blunder' || m.kind === 'missed' || m.kind === 'best' ? m.kind : 'best',
+              title: typeof m.title === 'string' ? m.title.trim() : '',
+              moveLabel: typeof m.moveLabel === 'string' ? m.moveLabel.trim() : '',
+              summary: String(m.summary).trim(),
+              ...(fenBefore ? { fenBefore } : {}),
+            };
+          })
       : [];
     const title = typeof recap.title === 'string' && recap.title.trim() ? recap.title.trim() : undefined;
     const takeaway = typeof recap.takeaway === 'string' && recap.takeaway.trim() ? recap.takeaway.trim() : undefined;
@@ -1179,9 +1507,17 @@ export function createPanel({
   };
   const recapSig = (r) => (
     r
-      ? `${r.loading ? 1 : 0}|${r.progressText || ''}|${r.title || ''}|${r.takeaway || ''}|${r.takeawaySource || ''}|${r.accuracy ?? ''}|${r.estimatedRating ?? ''}|${r.moveCount}|${r.blunders}|${r.mistakes}|${r.moments.map((m) => `${m.kind}:${m.title}:${m.moveLabel}:${m.summary}`).join(';')}`
+      ? `${r.loading ? 1 : 0}|${r.progressText || ''}|${r.title || ''}|${r.takeaway || ''}|${r.takeawaySource || ''}|${r.accuracy ?? ''}|${r.estimatedRating ?? ''}|${r.moveCount}|${r.blunders}|${r.mistakes}|${r.moments.map((m) => `${m.kind}:${m.title}:${m.moveLabel}:${m.summary}:${m.fenBefore || ''}`).join(';')}`
       : ''
   );
+
+  function clearRecapCopyTimers() {
+    if (!els?.recapRows) return;
+    for (const r of els.recapRows) {
+      if (r.copyTimer != null) { try { clearTimer(r.copyTimer); } catch { /* ignore */ } r.copyTimer = null; }
+      r.copied = false;
+    }
+  }
 
   function applyRecap() {
     if (!els) return;
@@ -1206,7 +1542,8 @@ export function createPanel({
       els.recapTitle = doc.createElement('span');
       Object.assign(els.recapTitle.style, {
         fontSize: '10px', fontWeight: '800', letterSpacing: '0.04em', textTransform: 'uppercase',
-        color: '#a9df75', whiteSpace: 'nowrap',
+        color: '#a9df75', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        pointerEvents: 'auto', cursor: 'default',
       });
       els.recapTitle.textContent = 'POST-GAME RECAP';
       els.recapMeta = doc.createElement('div');
@@ -1216,7 +1553,7 @@ export function createPanel({
       Object.assign(els.recapStats.style, {
         display: 'none', fontSize: '10px', fontWeight: '700', padding: '1px 5px', borderRadius: '999px',
         background: 'rgba(129,182,76,0.20)', color: '#dcfce7', border: '1px solid rgba(129,182,76,0.45)',
-        whiteSpace: 'nowrap',
+        whiteSpace: 'nowrap', pointerEvents: 'auto', cursor: 'default',
       });
       els.recapDismiss = doc.createElement('button');
       els.recapDismiss.setAttribute('type', 'button');
@@ -1245,7 +1582,7 @@ export function createPanel({
       Object.assign(els.recapTakeaway.style, {
         display: 'none', fontSize: '11px', lineHeight: '1.35', color: '#e5e7eb',
         padding: '4px 6px', borderRadius: '4px', background: 'rgba(129,182,76,0.12)',
-        wordBreak: 'break-word',
+        wordBreak: 'break-word', pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
       });
 
       els.recapList = doc.createElement('div');
@@ -1254,63 +1591,168 @@ export function createPanel({
       for (let i = 0; i < 3; i++) {
         const wrap = doc.createElement('div');
         wrap.setAttribute('data-chessmate-recap-row', String(i));
-        Object.assign(wrap.style, { display: 'none', alignItems: 'baseline', gap: '5px', fontSize: '11px', lineHeight: '1.3' });
+        Object.assign(wrap.style, { display: 'none', flexDirection: 'column', gap: '3px', fontSize: '11px', lineHeight: '1.3' });
+        const topLine = doc.createElement('div');
+        Object.assign(topLine.style, { display: 'flex', alignItems: 'baseline', gap: '5px' });
         const badge = doc.createElement('span');
         Object.assign(badge.style, {
           fontSize: '9px', fontWeight: '800', letterSpacing: '0.03em', textTransform: 'uppercase',
           padding: '1px 4px', borderRadius: '3px', flexShrink: '0',
+          pointerEvents: 'auto', cursor: 'default',
         });
         const text = doc.createElement('span');
-        Object.assign(text.style, { minWidth: '0', color: '#f4f4f4', wordBreak: 'break-word' });
-        wrap.append(badge, text);
+        Object.assign(text.style, {
+          minWidth: '0', color: '#f4f4f4', wordBreak: 'break-word',
+          pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+        });
+        topLine.append(badge, text);
+
+        const actions = doc.createElement('div');
+        actions.setAttribute('data-chessmate-recap-actions', '');
+        Object.assign(actions.style, {
+          display: 'none', alignItems: 'center', gap: '6px', flexWrap: 'wrap',
+        });
+        const reviewLink = doc.createElement('a');
+        reviewLink.setAttribute('data-chessmate-recap-review', '');
+        reviewLink.setAttribute('target', '_blank');
+        reviewLink.setAttribute('rel', 'noopener noreferrer');
+        Object.assign(reviewLink.style, {
+          pointerEvents: 'auto', cursor: 'pointer', fontSize: '10px', fontWeight: '600',
+          color: '#a9df75', textDecoration: 'none', padding: '1px 6px', borderRadius: '4px',
+          border: '1px solid rgba(129,182,76,0.45)', background: 'rgba(129,182,76,0.12)',
+          lineHeight: '1.3', userSelect: 'none', whiteSpace: 'nowrap',
+        });
+        reviewLink.addEventListener('click', (e) => { e?.stopPropagation?.(); });
+
+        const copyBtn = doc.createElement('button');
+        copyBtn.setAttribute('type', 'button');
+        copyBtn.setAttribute('data-chessmate-recap-copy', '');
+        Object.assign(copyBtn.style, {
+          pointerEvents: 'auto', cursor: 'pointer', fontSize: '10px', fontWeight: '600',
+          color: '#e5e7eb', padding: '1px 6px', borderRadius: '4px',
+          border: '1px solid rgba(255,255,255,0.20)', background: 'rgba(255,255,255,0.08)',
+          lineHeight: '1.3', userSelect: 'none', whiteSpace: 'nowrap',
+        });
+        const rowState = { wrap, topLine, badge, text, actions, reviewLink, copyBtn, copied: false, copyTimer: null };
+        copyBtn.addEventListener('click', (e) => {
+          e?.preventDefault?.();
+          e?.stopPropagation?.();
+          const curMoment = recapSpec?.moments?.[i];
+          const fen = curMoment?.fenBefore;
+          if (!fen) return;
+          Promise.resolve(copyTextSafe(fen)).then((ok) => {
+            if (!ok || !root || !els) return;
+            if (recapSpec?.moments?.[i]?.fenBefore !== fen) return;
+            rowState.copied = true;
+            if (rowState.copyTimer != null) { try { clearTimer(rowState.copyTimer); } catch { /* ignore */ } }
+            const copiedLabel = t('recap.copied', {}, activeLang);
+            setTextIfChanged(rowState.copyBtn, copiedLabel);
+            syncTitle(rowState.copyBtn, copiedLabel, true);
+            setAttrIfChanged(rowState.copyBtn, 'data-chessmate-copied', 'true');
+            setStyleIfChanged(rowState.copyBtn, 'color', '#a9df75');
+            setStyleIfChanged(rowState.copyBtn, 'borderColor', 'rgba(129,182,76,0.55)');
+            rowState.copyTimer = setTimer(() => {
+              rowState.copyTimer = null;
+              rowState.copied = false;
+              if (!root || !els) return;
+              const visible = !isDisabledCoaching() && !collapsed && !!recapSpec && !recapSpec.loading && !!chessComAnalysisUrl(recapSpec.moments?.[i]?.fenBefore);
+              if (visible) {
+                setTextIfChanged(rowState.copyBtn, t('recap.copyFen', {}, activeLang));
+                syncTitle(rowState.copyBtn, t('recap.copyFenTitle', {}, activeLang), true);
+              } else {
+                setTextIfChanged(rowState.copyBtn, '');
+                syncTitle(rowState.copyBtn, '', false);
+              }
+              removeAttrIfSet(rowState.copyBtn, 'data-chessmate-copied');
+              setStyleIfChanged(rowState.copyBtn, 'color', '#e5e7eb');
+              setStyleIfChanged(rowState.copyBtn, 'borderColor', 'rgba(255,255,255,0.20)');
+            }, 1500);
+          }).catch(() => {});
+        });
+
+        actions.append(reviewLink, copyBtn);
+        wrap.append(topLine, actions);
         els.recapList.appendChild(wrap);
-        els.recapRows.push({ wrap, badge, text });
+        els.recapRows.push(rowState);
       }
       els.recapEmpty = doc.createElement('div');
-      Object.assign(els.recapEmpty.style, { display: 'none', fontSize: '11px', color: 'rgba(244,244,244,0.75)' });
+      Object.assign(els.recapEmpty.style, {
+        display: 'none', fontSize: '11px', color: 'rgba(244,244,244,0.75)',
+        pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
       els.recapList.appendChild(els.recapEmpty);
       els.recap.append(els.recapHead, els.recapTakeaway, els.recapList);
       root.appendChild(els.recap);
     }
     applyLayout();
+    const clearRowActions = (r) => {
+      setStyleIfChanged(r.actions, 'display', 'none');
+      setTextIfChanged(r.reviewLink, '');
+      removeAttrIfSet(r.reviewLink, 'href');
+      removeAttrIfSet(r.reviewLink, 'aria-label');
+      syncTitle(r.reviewLink, '', false);
+      setTextIfChanged(r.copyBtn, '');
+      removeAttrIfSet(r.copyBtn, 'aria-label');
+      removeAttrIfSet(r.copyBtn, 'data-chessmate-copied');
+      syncTitle(r.copyBtn, '', false);
+      setStyleIfChanged(r.copyBtn, 'color', '#e5e7eb');
+      setStyleIfChanged(r.copyBtn, 'borderColor', 'rgba(255,255,255,0.20)');
+    };
     if (!has) {
+      clearRecapCopyTimers();
       setStyleIfChanged(els.recap, 'display', 'none');
       setAttrIfChanged(els.recap, 'data-chessmate-recap-loading', '');
       setTextIfChanged(els.recapTitle, t('recap.title', {}, activeLang));
+      syncTitle(els.recapTitle, '', false);
+      syncTitle(els.recapDismiss, '', false);
       setTextIfChanged(els.recapStats, '');
       setStyleIfChanged(els.recapStats, 'display', 'none');
+      syncTitle(els.recapStats, '', false);
       setTextIfChanged(els.recapTakeaway, '');
       setStyleIfChanged(els.recapTakeaway, 'display', 'none');
+      syncTitle(els.recapTakeaway, '', false);
       setStyleIfChanged(els.recapEmpty, 'display', 'none');
       setTextIfChanged(els.recapEmpty, '');
+      syncTitle(els.recapEmpty, '', false);
       for (const r of els.recapRows) {
         setStyleIfChanged(r.wrap, 'display', 'none');
         setTextIfChanged(r.badge, '');
         setTextIfChanged(r.text, '');
+        syncTitle(r.badge, '', false);
+        syncTitle(r.text, '', false);
+        clearRowActions(r);
         setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
       }
       return;
     }
+    const visible = !collapsed;
     setAttrIfChanged(els.recap, 'aria-label', t('recap.aria', {}, activeLang));
     if (els.recapDismiss) {
       setAttrIfChanged(els.recapDismiss, 'aria-label', t('recap.dismissAria', {}, activeLang));
-      setAttrIfChanged(els.recapDismiss, 'title', t('recap.dismissTitle', {}, activeLang));
+      syncTitle(els.recapDismiss, t('recap.dismissTitle', {}, activeLang), visible);
     }
     const defaultRecapTitle = recapSpec.loading ? t('recap.feedbackTitle', {}, activeLang) : t('recap.title', {}, activeLang);
     const resolvedTitle = (recapSpec.loading && (recapSpec.title === 'POST-GAME FEEDBACK' || recapSpec.title === '경기 피드백'))
       ? t('recap.feedbackTitle', {}, activeLang)
       : (recapSpec.title || defaultRecapTitle);
     setTextIfChanged(els.recapTitle, resolvedTitle);
+    syncTitle(els.recapTitle, resolvedTitle, visible);
     if (recapSpec.loading) {
+      clearRecapCopyTimers();
       setAttrIfChanged(els.recap, 'data-chessmate-recap-loading', 'true');
       setTextIfChanged(els.recapStats, '');
       setStyleIfChanged(els.recapStats, 'display', 'none');
+      syncTitle(els.recapStats, '', false);
       setTextIfChanged(els.recapTakeaway, '');
       setStyleIfChanged(els.recapTakeaway, 'display', 'none');
+      syncTitle(els.recapTakeaway, '', false);
       for (const r of els.recapRows) {
         setStyleIfChanged(r.wrap, 'display', 'none');
         setTextIfChanged(r.badge, '');
         setTextIfChanged(r.text, '');
+        syncTitle(r.badge, '', false);
+        syncTitle(r.text, '', false);
+        clearRowActions(r);
         setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
       }
       const progTxt = (!recapSpec.progressText || recapSpec.progressText === 'Analyzing game…')
@@ -1318,7 +1760,8 @@ export function createPanel({
         : recapSpec.progressText;
       setTextIfChanged(els.recapEmpty, progTxt);
       setStyleIfChanged(els.recapEmpty, 'display', 'block');
-      setStyleIfChanged(els.recap, 'display', collapsed ? 'none' : 'flex');
+      syncTitle(els.recapEmpty, progTxt, visible);
+      setStyleIfChanged(els.recap, 'display', visible ? 'flex' : 'none');
       return;
     }
     setAttrIfChanged(els.recap, 'data-chessmate-recap-loading', '');
@@ -1327,12 +1770,15 @@ export function createPanel({
     const statsTxt = [accTxt, ratTxt].filter(Boolean).join(' · ');
     setTextIfChanged(els.recapStats, statsTxt);
     setStyleIfChanged(els.recapStats, 'display', statsTxt ? 'inline-block' : 'none');
+    syncTitle(els.recapStats, statsTxt, visible && !!statsTxt);
     if (recapSpec.takeaway) {
       setTextIfChanged(els.recapTakeaway, recapSpec.takeaway);
       setStyleIfChanged(els.recapTakeaway, 'display', 'block');
+      syncTitle(els.recapTakeaway, recapSpec.takeaway, visible);
     } else {
       setTextIfChanged(els.recapTakeaway, '');
       setStyleIfChanged(els.recapTakeaway, 'display', 'none');
+      syncTitle(els.recapTakeaway, '', false);
     }
     for (let i = 0; i < els.recapRows.length; i++) {
       const r = els.recapRows[i];
@@ -1341,26 +1787,61 @@ export function createPanel({
         setStyleIfChanged(r.wrap, 'display', 'none');
         setTextIfChanged(r.badge, '');
         setTextIfChanged(r.text, '');
+        syncTitle(r.badge, '', false);
+        syncTitle(r.text, '', false);
+        clearRowActions(r);
         setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', '');
         continue;
       }
       const st = RECAP_BADGES[m.kind] || RECAP_BADGES.best;
-      setTextIfChanged(r.badge, t(`recap.badge.${m.kind === 'blunder' || m.kind === 'missed' ? m.kind : 'best'}`, {}, activeLang));
+      const badgeLabel = t(`recap.badge.${m.kind === 'blunder' || m.kind === 'missed' ? m.kind : 'best'}`, {}, activeLang);
+      setTextIfChanged(r.badge, badgeLabel);
       setStyleIfChanged(r.badge, 'background', st.bg);
       setStyleIfChanged(r.badge, 'color', st.color);
       setStyleIfChanged(r.badge, 'border', `1px solid ${st.border}`);
+      syncTitle(r.badge, m.title || badgeLabel, visible);
       setTextIfChanged(r.text, m.summary);
+      syncTitle(r.text, m.summary, visible);
+      const reviewUrl = chessComAnalysisUrl(m.fenBefore);
+      if (reviewUrl) {
+        const revLabel = t('recap.review', {}, activeLang);
+        const revTitle = t('recap.reviewTitle', {}, activeLang);
+        const copyLabel = t(r.copied ? 'recap.copied' : 'recap.copyFen', {}, activeLang);
+        const copyTitle = t(r.copied ? 'recap.copied' : 'recap.copyFenTitle', {}, activeLang);
+        setStyleIfChanged(r.actions, 'display', 'flex');
+        setTextIfChanged(r.reviewLink, revLabel);
+        setAttrIfChanged(r.reviewLink, 'href', reviewUrl);
+        setAttrIfChanged(r.reviewLink, 'aria-label', `${revLabel}: ${m.moveLabel || m.summary}`);
+        syncTitle(r.reviewLink, revTitle, visible);
+        setTextIfChanged(r.copyBtn, copyLabel);
+        setAttrIfChanged(r.copyBtn, 'aria-label', t('recap.copyFenTitle', {}, activeLang));
+        syncTitle(r.copyBtn, copyTitle, visible);
+        if (r.copied) {
+          setAttrIfChanged(r.copyBtn, 'data-chessmate-copied', 'true');
+          setStyleIfChanged(r.copyBtn, 'color', '#a9df75');
+          setStyleIfChanged(r.copyBtn, 'borderColor', 'rgba(129,182,76,0.55)');
+        } else {
+          removeAttrIfSet(r.copyBtn, 'data-chessmate-copied');
+          setStyleIfChanged(r.copyBtn, 'color', '#e5e7eb');
+          setStyleIfChanged(r.copyBtn, 'borderColor', 'rgba(255,255,255,0.20)');
+        }
+      } else {
+        clearRowActions(r);
+      }
       setStyleIfChanged(r.wrap, 'display', 'flex');
       setAttrIfChanged(r.wrap, 'data-chessmate-recap-kind', m.kind);
     }
     if (recapSpec.moments.length === 0 && !recapSpec.takeaway) {
-      setTextIfChanged(els.recapEmpty, t('recap.cleanEmpty', {}, activeLang));
+      const cleanTxt = t('recap.cleanEmpty', {}, activeLang);
+      setTextIfChanged(els.recapEmpty, cleanTxt);
       setStyleIfChanged(els.recapEmpty, 'display', 'block');
+      syncTitle(els.recapEmpty, cleanTxt, visible);
     } else {
       setStyleIfChanged(els.recapEmpty, 'display', 'none');
       setTextIfChanged(els.recapEmpty, '');
+      syncTitle(els.recapEmpty, '', false);
     }
-    setStyleIfChanged(els.recap, 'display', collapsed ? 'none' : 'flex');
+    setStyleIfChanged(els.recap, 'display', visible ? 'flex' : 'none');
   }
 
   function setRecap(recap) {
@@ -1370,6 +1851,7 @@ export function createPanel({
     const showSug = isHintAllowed() && hasSuggestion;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
     if (nextSig === curSig && ((!next || isDisabledCoaching()) ? (!root || root.style.display === expectedDisp) : (root && root.style.display !== 'none'))) return;
+    clearRecapCopyTimers();
     recapSpec = next;
     if (recapSpec && !isDisabledCoaching() && !root) build();
     if (!root) return;
@@ -1381,7 +1863,16 @@ export function createPanel({
     if (root.style.display !== 'none') place();
   }
 
-  function setCollapsed(v) { collapsed = !!v; if (els) { applyCollapsed(); if (root.style.display !== 'none') place(); } }
+  function setCollapsed(v) {
+    collapsed = !!v;
+    if (els) {
+      applyCollapsed();
+      applyMate();
+      applyPlanned();
+      applyRecap();
+      if (root.style.display !== 'none') place();
+    }
+  }
 
   function setOpeningVisible(visible) {
     const next = !!visible;
@@ -1517,8 +2008,10 @@ export function createPanel({
         const d = dynModes?.find((x) => x.id === m.id);
         const lbl = d?.label ?? (ko ? t(`mode.${m.id}.label`, {}, l) : m.label);
         const ttl = d?.title ?? (ko ? t(`mode.${m.id}.title`, {}, l) : m.title);
-        setTextIfChanged(b, lbl && lbl !== `mode.${m.id}.label` ? lbl : m.label);
-        if (ttl && ttl !== `mode.${m.id}.title`) setAttrIfChanged(b, 'title', ttl);
+        const resolvedLbl = lbl && lbl !== `mode.${m.id}.label` ? lbl : m.label;
+        const resolvedTtl = ttl && ttl !== `mode.${m.id}.title` ? ttl : (m.title || resolvedLbl);
+        setTextIfChanged(b, resolvedLbl);
+        if (resolvedTtl) setAttrIfChanged(b, 'title', resolvedTtl);
       }
     }
 
@@ -1552,8 +2045,10 @@ export function createPanel({
         const d = dynHints?.find((x) => x.id === h.id);
         const lbl = d?.label ?? (ko ? t(`hint.${h.id}.label`, {}, l) : h.label);
         const ttl = d?.title ?? (ko ? t(`hint.${h.id}.title`, {}, l) : h.title);
-        setTextIfChanged(b, lbl && lbl !== `hint.${h.id}.label` ? lbl : h.label);
-        if (ttl && ttl !== `hint.${h.id}.title`) setAttrIfChanged(b, 'title', ttl);
+        const resolvedLbl = lbl && lbl !== `hint.${h.id}.label` ? lbl : h.label;
+        const resolvedTtl = ttl && ttl !== `hint.${h.id}.title` ? ttl : (h.title || resolvedLbl);
+        setTextIfChanged(b, resolvedLbl);
+        if (resolvedTtl) setAttrIfChanged(b, 'title', resolvedTtl);
       }
     }
 
@@ -1602,10 +2097,7 @@ export function createPanel({
     applyCollapsed();
   }
 
-  function place() {
-    const b = getBoard();
-    const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
-    const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
+  function computeEstimatedHeight() {
     const isFull = isFullCoaching();
     const isHintMode = isHintAllowed();
     const isDisabled = isDisabledCoaching();
@@ -1628,10 +2120,13 @@ export function createPanel({
           + (showSecondary && hintLevels.length ? HINT_ROW_HEIGHT : 0)
           - (openings.length && (!openingVisible || controlsFolded) ? OPENING_ROW_HEIGHT : 0))
       : (EST_HEIGHT - BAR_BASE_HEIGHT + 42 + coachingH + pointHintH);
+    const actionRows = !isDisabled && recapSpec && !collapsed && !recapSpec.loading
+      ? recapSpec.moments.filter((m) => !!chessComAnalysisUrl(m.fenBefore)).length
+      : 0;
     const recapHeight = !isDisabled && recapSpec && !collapsed
       ? (recapSpec.loading
           ? RECAP_BASE_HEIGHT + RECAP_ROW_HEIGHT
-          : RECAP_BASE_HEIGHT + Math.max(1, recapSpec.moments.length) * RECAP_ROW_HEIGHT + (recapSpec.takeaway ? 34 : 0))
+          : RECAP_BASE_HEIGHT + Math.max(1, recapSpec.moments.length) * RECAP_ROW_HEIGHT + actionRows * RECAP_ACTION_HEIGHT + (recapSpec.takeaway ? 34 : 0))
       : 0;
     const stickyExtra = isDisabled
       ? 0
@@ -1642,7 +2137,35 @@ export function createPanel({
         + (isHintMode && plannedList.length && !collapsed ? PLANNED_EST_HEIGHT : 0)
         + recapHeight);
     const showSuggestion = isHintMode && hasSuggestion;
-    const estHeight = (showSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
+    return (showSuggestion ? sugHeight : baseBarHeight) + stickyExtra;
+  }
+
+  function clampPosition(pos) {
+    const norm = normalizePanelPos(pos);
+    if (!norm) return null;
+    const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
+    const estHeight = computeEstimatedHeight();
+    const actualH = Number.isFinite(root?.offsetHeight) && root.offsetHeight > 0 ? root.offsetHeight : estHeight;
+    return clampPanelPos(norm, { vw, vh, width: PANEL_WIDTH, height: actualH });
+  }
+
+  function place() {
+    if (customPos) {
+      const p = clampPosition(customPos);
+      if (p) {
+        setStyleIfChanged(root, 'left', `${p.left}px`);
+        setStyleIfChanged(root, 'top', `${p.top}px`);
+        setStyleIfChanged(root, 'width', `${p.width}px`);
+        setAttrIfChanged(root, 'data-chessmate-dragged', 'true');
+        return;
+      }
+    }
+    removeAttrIfSet(root, 'data-chessmate-dragged');
+    const b = getBoard();
+    const rect = b?.getBoundingClientRect ? b.getBoundingClientRect() : null;
+    const vw = win?.innerWidth || 1280, vh = win?.innerHeight || 800;
+    const estHeight = computeEstimatedHeight();
+    const showSuggestion = isHintAllowed() && hasSuggestion;
     const avoidRects = !showSuggestion ? findAvoidRects(doc) : [];
     const p = avoidRects.length || !showSuggestion
       ? choosePanelPosition({ boardRect: rect, vw, vh, width: PANEL_WIDTH, estHeight, anchorTop: findMoveListBottom(doc), avoidRects })
@@ -1659,13 +2182,30 @@ export function createPanel({
     lastReason = reason;
     const { text, link } = reasonLine(source, reason, activeLang);
     const nextKey = `${text}|${link || ''}`;
-    if (els._hintKey === nextKey) return;
-    els._hintKey = nextKey;
-    els.hint.textContent = '';
-    els.hint.append(doc.createTextNode(text));
-    if (link) { els.link.textContent = link; els.hint.append(els.link); }
+    const bodyShown = !collapsed && isHintAllowed() && hasSuggestion && !bodyHidden;
+    if (els._hintKey !== nextKey) {
+      els._hintKey = nextKey;
+      els.hint.textContent = '';
+      els.hint.append(doc.createTextNode(text));
+      if (link) { els.link.textContent = link; els.hint.append(els.link); }
+    }
+    syncTitle(els.hint, `${text}${link || ''}`, bodyShown);
+    syncTitle(els.link, link || '', bodyShown && !!link);
   }
   const heading = (best, san, customHeading) => customHeading || san || moveLabel(best);
+
+  const syncSuggestionTitles = () => {
+    if (!els) return;
+    const showSug = isHintAllowed() && hasSuggestion;
+    const bodyShown = !collapsed && showSug && !bodyHidden;
+    syncTitle(els.moveText, els.moveText?.textContent, showSug);
+    syncTitle(els.bookBadge, els.bookBadge?.textContent, showSug && els.bookBadge?.style?.display !== 'none');
+    syncTitle(els.whyLabel, els.whyLabel?.textContent, bodyShown);
+    syncTitle(els.text, els.text?.textContent, bodyShown);
+    syncTitle(els.note, els.note?.textContent, bodyShown);
+    syncTitle(els.hint, els.hint?.textContent, bodyShown);
+    syncTitle(els.link, els.link?.textContent, bodyShown && !!els.hint?.textContent && !!els.link?.textContent);
+  };
 
   return {
     thinking(best, san, note) {
@@ -1688,6 +2228,7 @@ export function createPanel({
       setTextIfChanged(els.note, note || '');
       els._hintKey = '';
       setTextIfChanged(els.hint, '');
+      syncSuggestionTitles();
     },
     result(best, { text, source, reason, san, note, badge, heading: customHeading, hideBody = false, hideBadge = false } = {}) {
       hasSuggestion = true;
@@ -1712,6 +2253,7 @@ export function createPanel({
       } else {
         setHint(source, reason);
       }
+      syncSuggestionTitles();
     },
     setCoachingMode,
     getCoachingMode: () => activeCoachingMode,
@@ -1745,6 +2287,24 @@ export function createPanel({
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,
     isCollapsed: () => collapsed,
+    setCustomPosition(pos) {
+      const next = normalizePanelPos(pos);
+      if (next?.left === customPos?.left && next?.top === customPos?.top) return customPos ? { ...customPos } : null;
+      customPos = next;
+      if (root) {
+        if (root.style.display !== 'none') place();
+        else if (!customPos) removeAttrIfSet(root, 'data-chessmate-dragged');
+      }
+      return customPos ? { ...customPos } : null;
+    },
+    getCustomPosition: () => (customPos ? { ...customPos } : null),
+    resetPosition() {
+      customPos = null;
+      if (root) {
+        if (root.style.display !== 'none') place();
+        else removeAttrIfSet(root, 'data-chessmate-dragged');
+      }
+    },
     reposition() { if (root && root.style.display !== 'none') place(); },
     clear() {
       hasSuggestion = false;
@@ -1767,10 +2327,21 @@ export function createPanel({
         setStyleIfChanged(els.bookBadge, 'display', 'none');
         els._hintKey = '';
         for (const k of ['text', 'note', 'hint']) setTextIfChanged(els[k], '');
+        syncSuggestionTitles();
         if (root.style.display !== 'none') place();
       }
     },
-    destroy() { if (root) { root.remove(); root = null; els = null; } },
+    destroy() {
+      dragging = false;
+      stopDragListeners();
+      clearRecapCopyTimers();
+      if (resizeTarget && resizeHandler && typeof resizeTarget.removeEventListener === 'function') {
+        try { resizeTarget.removeEventListener('resize', resizeHandler); } catch { /* ignore */ }
+      }
+      resizeTarget = null;
+      resizeHandler = null;
+      if (root) { root.remove(); root = null; els = null; }
+    },
   };
 }
 

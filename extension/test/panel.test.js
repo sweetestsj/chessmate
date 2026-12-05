@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   panelPosition, choosePanelPosition, moveLabel, reasonLine, createPanel, requestRationale, createPanelFlow, findPanel,
-  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, COACHING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT,
+  PANEL_POS_KEY, PANEL_WIDTH, normalizePanelPos, clampPanelPos, loadPanelPos, savePanelPos, clearPanelPos, chessComAnalysisUrl,
+  MODE_LABEL_HEIGHT, OPENING_ROW_HEIGHT, HINT_ROW_HEIGHT, COACHING_ROW_HEIGHT, BAR_HEIGHT, RECAP_BASE_HEIGHT, RECAP_ROW_HEIGHT, RECAP_ACTION_HEIGHT,
 } from '../src/panel.js';
-import { createDom } from './fakedom.js';
+import { createDom, createClock, tick } from './fakedom.js';
 import { handleMessage } from '../src/background.js';
 
 function fakeDoc() {
@@ -1444,6 +1445,444 @@ test('panel: 6-Vibe symmetric 3x2 grid (incl. Dominate / 압도) inside 260px wi
   assert.equal(spy.queue.length, 0, 'repeated setMode("dominate") and setLang("ko") queue 0 DOM mutations');
 });
 
+test('panel: draggable header with viewport clamping, button exclusion, double-click reset, resize re-clamp, storage helpers, and MO idempotency (issue #78)', async () => {
+  // 1. Pure position normalization, clamping & storage helpers
+  assert.equal(PANEL_POS_KEY, 'chessmate.panelPos');
+  assert.equal(normalizePanelPos(null), null);
+  assert.equal(normalizePanelPos({ left: NaN, top: 10 }), null);
+  assert.deepEqual(normalizePanelPos({ left: 100.6, top: 200.2 }), { left: 101, top: 200 });
+  assert.deepEqual(clampPanelPos({ left: -200, top: 9999 }, { vw: 800, vh: 600, width: 260, height: 100 }), {
+    left: 8,
+    top: 600 - 100 - 8,
+    width: 260,
+  });
 
+  const store = {};
+  const storage = {
+    get: async (k) => (k in store ? { [k]: store[k] } : {}),
+    set: async (o) => Object.assign(store, o),
+    remove: async (k) => { delete store[k]; },
+  };
+  assert.equal(await loadPanelPos(storage), null);
+  await savePanelPos({ left: 320, top: 140 }, storage);
+  assert.deepEqual(await loadPanelPos(storage), { left: 320, top: 140 });
+  await clearPanelPos(storage);
+  assert.equal(await loadPanelPos(storage), null);
+  assert.equal(await loadPanelPos(null), null);
 
+  // 2. Interactive pointer drag, button exclusion, clamping, double-click reset, window resize
+  const dom = createDom();
+  dom.doc.defaultView.innerWidth = 1000;
+  dom.doc.defaultView.innerHeight = 700;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 40, right: 540, top: 40, bottom: 540, width: 500, height: 500 });
+  dom.body.appendChild(board);
 
+  const posEvents = [];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    modes: [{ id: 'orthodox', label: 'Orthodox' }],
+    getMode: () => 'orthodox',
+    onPositionChange: (pos) => { posEvents.push(pos); },
+  });
+
+  panel.setBarVisible(true, 'Ready');
+  const root = findPanel(dom.doc);
+  const head = root.querySelector('[data-chessmate-header]');
+  const toggleBtn = root.children[0].children[1];
+  const langBtn = root.querySelector('[data-chessmate-lang-toggle]');
+  assert.ok(head);
+  assert.equal(root.style.pointerEvents, 'none');
+  assert.equal(head.style.pointerEvents, 'auto');
+  assert.equal(head.style.cursor, 'grab');
+  assert.equal(head.getAttribute('title'), 'Drag to move · Double-click to reset position');
+
+  const autoLeft = parseFloat(root.style.left);
+  const autoTop = parseFloat(root.style.top);
+
+  // Dragging starting on header buttons (toggle, langBtn or its inner span) does NOT drag
+  head.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 600, clientY: 200, target: langBtn.children[0], preventDefault() {}, stopPropagation() {} });
+  assert.equal(head.style.cursor, 'grab', 'click on EN|한국어 inner span does not start drag');
+  head.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 600, clientY: 200, target: toggleBtn, preventDefault() {}, stopPropagation() {} });
+  assert.equal(head.style.cursor, 'grab', 'click on collapse toggle does not start drag');
+  head.dispatchEvent({ type: 'pointerdown', button: 2, clientX: 600, clientY: 200, target: head, preventDefault() {}, stopPropagation() {} });
+  assert.equal(head.style.cursor, 'grab', 'right click does not start drag');
+
+  // Pointer drag moves smoothly, sets cursor=grabbing, clamps inside viewport, persists on pointerup
+  head.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, clientX: 600, clientY: 250, target: head, preventDefault() {}, stopPropagation() {} });
+  assert.equal(head.style.cursor, 'grabbing');
+  dom.doc.defaultView.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 500, clientY: 180 });
+  assert.equal(parseFloat(root.style.left), autoLeft - 100);
+  assert.equal(parseFloat(root.style.top), autoTop - 70);
+  assert.equal(root.getAttribute('data-chessmate-dragged'), 'true');
+  // Dragging past viewport edges clamps safely
+  dom.doc.defaultView.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 5000, clientY: -2000 });
+  assert.equal(parseFloat(root.style.left), 1000 - PANEL_WIDTH - 8);
+  assert.equal(parseFloat(root.style.top), 8);
+  dom.doc.defaultView.dispatchEvent({ type: 'pointerup', pointerId: 1 });
+  assert.equal(head.style.cursor, 'grab');
+  assert.deepEqual(posEvents, [{ left: 1000 - PANEL_WIDTH - 8, top: 8 }]);
+
+  // Mouse drag fallback works too
+  head.dispatchEvent({ type: 'mousedown', button: 0, clientX: 700, clientY: 100, target: root.querySelector('[data-chessmate-status]'), preventDefault() {}, stopPropagation() {} });
+  assert.equal(head.style.cursor, 'grabbing');
+  dom.doc.defaultView.dispatchEvent({ type: 'mousemove', clientX: 650, clientY: 160 });
+  dom.doc.defaultView.dispatchEvent({ type: 'mouseup' });
+  assert.equal(head.style.cursor, 'grab');
+  assert.equal(parseFloat(root.style.top), 68);
+  assert.equal(posEvents.length, 2);
+
+  // Window resize re-clamps custom position inside smaller viewport
+  panel.setCustomPosition({ left: 700, top: 550 });
+  dom.doc.defaultView.innerWidth = 600;
+  dom.doc.defaultView.innerHeight = 400;
+  dom.doc.defaultView.dispatchEvent({ type: 'resize' });
+  assert.ok(parseFloat(root.style.left) + PANEL_WIDTH <= 600 - 8);
+  assert.ok(parseFloat(root.style.top) < 400 - 8);
+
+  // Double-clicking a header button does NOT reset custom position
+  head.dispatchEvent({ type: 'dblclick', target: langBtn, preventDefault() {}, stopPropagation() {} });
+  assert.ok(panel.getCustomPosition() !== null);
+
+  // Double-clicking header clears saved offset and snaps back to auto-placement
+  dom.doc.defaultView.innerWidth = 1000;
+  dom.doc.defaultView.innerHeight = 700;
+  head.dispatchEvent({ type: 'dblclick', target: head, preventDefault() {}, stopPropagation() {} });
+  assert.equal(panel.getCustomPosition(), null);
+  assert.equal(root.getAttribute('data-chessmate-dragged'), null);
+  assert.equal(parseFloat(root.style.left), autoLeft);
+  assert.equal(parseFloat(root.style.top), autoTop);
+  assert.equal(posEvents.at(-1), null);
+
+  // EN/KO tooltip updates on header & MO idempotency
+  panel.setLang('ko');
+  assert.equal(head.getAttribute('title'), '드래그하여 이동 · 더블클릭하여 위치 초기화');
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 30; i++) {
+    panel.setCustomPosition(null);
+    dom.doc.defaultView.dispatchEvent({ type: 'resize' });
+  }
+  assert.equal(spy.queue.length, 0, 'repeated resize / setCustomPosition queues 0 DOM mutations');
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});
+
+test('content.js integration: loads saved chessmate.panelPos, syncs via storage.onChanged, and clears on header double-click (issue #78)', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const store = { [PANEL_POS_KEY]: { left: 180, top: 120 } };
+  const listeners = [];
+  const storage = {
+    get: async (k) => (typeof k === 'string' && k in store ? { [k]: store[k] } : {}),
+    set: async (o) => Object.assign(store, o),
+    remove: async (k) => { delete store[k]; },
+  };
+  const api = {
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: { local: storage, onChanged: { addListener: (fn) => listeners.push(fn) } },
+  };
+  globalThis.chrome = api;
+
+  const content = await import('../src/content.js');
+  const dom = createDom();
+  const clock = createClock();
+  globalThis.MutationObserver = dom.MutationObserver;
+
+  try {
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    dom.body.appendChild(Object.assign(dom.createElement('div'), { className: 'new-game-index-component', textContent: 'Start' }));
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+      now: clock.now,
+      loc: { pathname: '/play/online' },
+      chromeApi: api,
+      storage,
+    });
+    for (let t = 0; t < 400; t += 40) { clock.advance(40); await tick(); }
+
+    const root = findPanel(dom.doc);
+    assert.ok(root);
+    assert.equal(root.style.left, '180px');
+    assert.equal(root.style.top, '120px');
+    assert.equal(root.getAttribute('data-chessmate-dragged'), 'true');
+
+    // Cross-tab storage.onChanged updates position
+    store[PANEL_POS_KEY] = { left: 420, top: 240 };
+    for (const fn of listeners) fn({ [PANEL_POS_KEY]: { newValue: { left: 420, top: 240 } } }, 'local');
+    await tick();
+    assert.equal(root.style.left, '420px');
+    assert.equal(root.style.top, '240px');
+
+    // Double-click header resets position & removes key from storage
+    const head = root.querySelector('[data-chessmate-header]');
+    head.dispatchEvent({ type: 'dblclick', target: head, preventDefault() {}, stopPropagation() {} });
+    await tick();
+    assert.equal(store[PANEL_POS_KEY], undefined);
+    assert.equal(root.getAttribute('data-chessmate-dragged'), null);
+    assert.notEqual(root.style.left, '420px');
+    assert.equal(dom.runaway, false);
+    w.stop();
+    void page;
+  } finally {
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('panel: recap Review link, Copy FEN clipboard fallback, Copied! confirmation, EN/KO labels, place() height, and MO idempotency (issue #79)', async () => {
+  const fen1 = 'r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const fen2 = 'rnb1kbnr/pppp1ppp/8/4p1q1/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 3';
+  assert.equal(chessComAnalysisUrl(''), null);
+  assert.equal(chessComAnalysisUrl(fen1), `https://www.chess.com/analysis?fen=${encodeURIComponent(fen1)}`);
+
+  const dom = createDom();
+  const clock = createClock();
+  dom.doc.defaultView.innerWidth = 500;
+  dom.doc.defaultView.innerHeight = 680;
+  const board = dom.makeBoard();
+  dom.rect = () => ({ left: 20, right: 460, top: 40, bottom: 320, width: 440, height: 280 });
+  dom.body.appendChild(board);
+
+  // Mock execCommand fallback when navigator.clipboard is unavailable/fails
+  const execCopied = [];
+  dom.doc.execCommand = (cmd) => {
+    if (cmd === 'copy') {
+      const ta = dom.body.querySelector('textarea');
+      execCopied.push(ta?.value || '');
+      return true;
+    }
+    return false;
+  };
+  const prevNav = globalThis.navigator;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { clipboard: { writeText: async () => { throw new Error('clipboard denied'); } } },
+  });
+
+  try {
+    const panel = createPanel({
+      doc: dom.doc,
+      getBoard: () => board,
+      coachingModes: [{ id: 'full', label: 'Full overlay' }],
+      modes: [{ id: 'orthodox', label: 'Orthodox' }],
+      openings: [{ id: 'any', label: 'Any (Engine)', group: null }],
+      hintLevels: [{ id: 'full', label: 'Arrow' }],
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+
+    panel.setBarVisible(true, 'Ready');
+    const root = findPanel(dom.doc);
+
+    // Compare place() height with fenBefore vs without fenBefore
+    const momentsNoFen = [
+      { kind: 'blunder', title: 'Biggest blunder', moveLabel: 'Move 4: Qg5??', summary: 'Move 4: Qg5?? lost ~5.0 pawns.' },
+      { kind: 'missed', title: 'Missed opportunity', moveLabel: 'Move 6: h3', summary: 'Move 6: Missed Bxg5.' },
+    ];
+    panel.setRecap({ accuracy: 80, estimatedRating: 1500, moveCount: 10, blunders: 1, mistakes: 0, moments: momentsNoFen });
+    const topNoFen = parseFloat(root.style.top);
+
+    const momentsWithFen = [
+      { ...momentsNoFen[0], fenBefore: fen1 },
+      { ...momentsNoFen[1], fenBefore: fen2 },
+    ];
+    panel.setRecap({ accuracy: 80, estimatedRating: 1500, moveCount: 10, blunders: 1, mistakes: 0, moments: momentsWithFen });
+    const topWithFen = parseFloat(root.style.top);
+    assert.equal(topNoFen - topWithFen, 2 * RECAP_ACTION_HEIGHT, 'place() accounts for RECAP_ACTION_HEIGHT per moment with fenBefore');
+
+    const reviewLinks = root.querySelectorAll('[data-chessmate-recap-review]');
+    const copyBtns = root.querySelectorAll('[data-chessmate-recap-copy]');
+    assert.equal(reviewLinks[0].style.pointerEvents, 'auto');
+    assert.equal(copyBtns[0].style.pointerEvents, 'auto');
+    assert.equal(reviewLinks[0].getAttribute('href'), `https://www.chess.com/analysis?fen=${encodeURIComponent(fen1)}`);
+    assert.equal(reviewLinks[0].getAttribute('target'), '_blank');
+    assert.equal(reviewLinks[0].getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(reviewLinks[0].textContent, 'Review');
+    assert.equal(copyBtns[0].textContent, 'Copy FEN');
+
+    // Graceful execCommand fallback + Copied! confirmation + auto-reset + KO translation while copied
+    copyBtns[0].click();
+    await tick();
+    assert.deepEqual(execCopied, [fen1]);
+    assert.equal(copyBtns[0].textContent, 'Copied!');
+    assert.equal(copyBtns[0].getAttribute('data-chessmate-copied'), 'true');
+    panel.setLang('ko');
+    assert.equal(reviewLinks[0].textContent, '분석');
+    assert.equal(copyBtns[0].textContent, '복사됨!');
+    clock.advance(1600);
+    await tick();
+    assert.equal(copyBtns[0].textContent, 'FEN 복사');
+    assert.equal(copyBtns[0].getAttribute('data-chessmate-copied'), null);
+
+    // MO idempotency
+    const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+    dom.observers.add(spy);
+    for (let i = 0; i < 30; i++) {
+      panel.setRecap({ accuracy: 80, estimatedRating: 1500, moveCount: 10, blunders: 1, mistakes: 0, moments: momentsWithFen });
+      panel.setLang('ko');
+    }
+    assert.equal(spy.queue.length, 0, 'repeated setRecap with fenBefore and setLang queues 0 DOM mutations');
+    panel.destroy();
+  } finally {
+    if (prevNav === undefined) delete globalThis.navigator;
+    else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
+  }
+});
+
+test('panel: hover tooltips (title) cover all truncatable/hoverable text elements across EN/KO, clear when empty/hidden, have pointer-events auto, and stay MO-idempotent (issue #80)', () => {
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    coachingModes: [
+      { id: 'full', label: 'Full overlay', title: 'Full guidance for every move' },
+      { id: 'point', label: 'Point coaching', title: 'Per-move feedback' },
+    ],
+    getCoachingMode: () => 'full',
+    modes: [
+      { id: 'orthodox', label: 'Orthodox', title: 'Engine top move' },
+      { id: 'dominate', label: 'Dominate', title: 'Maximize material advantage' },
+    ],
+    getMode: () => 'orthodox',
+    openings: [
+      { id: 'any', label: 'Any (Engine)', title: 'Engine chooses', group: null },
+      { id: 'fried-liver', label: 'Fried Liver / Knight Attack', title: '1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5', group: 'White' },
+    ],
+    getOpening: () => 'fried-liver',
+    hintLevels: [
+      { id: 'piece', label: 'Piece', title: 'Step 1' },
+      { id: 'full', label: 'Arrow', title: 'Step 3' },
+    ],
+    getHintLevel: () => 'full',
+  });
+
+  panel.setBarVisible(true, 'Waiting for opponent…');
+  const root = findPanel(dom.doc);
+  assert.equal(root.style.pointerEvents, 'none', 'outer root stays pointer-events: none for board pass-through');
+
+  const statusEl = root.querySelector('[data-chessmate-status]');
+  const openingSelect = root.querySelector('[data-chessmate-opening]');
+  const coachingSelect = root.querySelector('[data-chessmate-coaching]');
+  const modeLabel = root.querySelector('[data-chessmate-mode-label]');
+  assert.equal(statusEl.style.pointerEvents, 'auto');
+  assert.equal(statusEl.getAttribute('title'), 'Waiting for opponent…');
+  assert.ok(openingSelect.getAttribute('title').includes('Fried Liver / Knight Attack'));
+  assert.ok(coachingSelect.getAttribute('title').includes('Full overlay'));
+  assert.equal(modeLabel.getAttribute('title'), 'Play mode');
+
+  // Suggestion mode: status clears title, bookBadge/moveText/body/threat/planned/mate/banner/recap set full titles
+  const badgeFull = 'Book · Fried Liver / Knight Attack';
+  const explainTxt = 'Target f7 directly with knight and bishop to spark tactics.';
+  const noteTxt = 'No sound offbeat alternative here — showing the best move.';
+  panel.result('f3g5', { san: 'Ng5', badge: badgeFull, text: explainTxt, note: noteTxt, source: 'engine' });
+  const moveText = root.querySelector('[data-chessmate-move]').children[0];
+  const bookBadge = root.querySelector('[data-chessmate-book-badge]');
+  const bodyEl = root.querySelector('[data-chessmate-body]');
+  const whyText = bodyEl.children[1];
+  const noteEl = bodyEl.children[2];
+  const hintEl = bodyEl.children[3];
+
+  assert.equal(statusEl.getAttribute('title'), null, 'hidden status clears title');
+  assert.equal(moveText.style.pointerEvents, 'auto');
+  assert.equal(moveText.getAttribute('title'), 'Ng5');
+  assert.equal(bookBadge.style.pointerEvents, 'auto');
+  assert.equal(bookBadge.getAttribute('title'), badgeFull);
+  assert.equal(whyText.style.pointerEvents, 'auto');
+  assert.equal(whyText.getAttribute('title'), explainTxt);
+  assert.equal(noteEl.style.pointerEvents, 'auto');
+  assert.equal(noteEl.getAttribute('title'), noteTxt);
+  assert.equal(hintEl.style.pointerEvents, 'auto');
+  assert.equal(hintEl.getAttribute('title'), 'Source: Engine');
+
+  // Threats, planned threats, mate sequence, banner, warning, recap
+  panel.setThreats([
+    { kind: 'mate', from: 'h5', to: 'f7', text: 'Threat: mate on f7 with Qxf7#.' },
+    { kind: 'hanging', from: 'b4', to: 'c3', text: 'Threat: bishop attacks knight on c3.' },
+  ]);
+  panel.setPlannedThreats([
+    { kind: 'fork', from: 'g5', to: 'f7', text: 'Plants a fork on queen and rook.' },
+    { kind: 'capture', from: 'g5', to: 'e4', text: 'Threatens pawn on e4.' },
+  ]);
+  panel.setMateSequence({
+    mateIn: 3,
+    summary: 'Mate in 3',
+    lineText: '1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#',
+    steps: [{ ply: 1, side: 'user', from: 'd1', to: 'd8', san: 'Qxd8+', uci: 'd1d8' }],
+  });
+  panel.setBanner({ variant: 'alt_good', text: 'Alternative (Nf3): strong choice — on par with e4!' });
+  panel.setWarning('Live game vs a person');
+  panel.setRecap({
+    accuracy: 84,
+    estimatedRating: 1600,
+    moveCount: 12,
+    blunders: 1,
+    mistakes: 0,
+    takeaway: 'Verify piece safety on sharp turns.',
+    moments: [{ kind: 'blunder', title: 'Biggest blunder', moveLabel: 'Move 5: Qh5??', summary: 'Move 5: Qh5?? lost ~3.0 pawns.', fenBefore: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1' }],
+  });
+
+  const threatText = root.querySelector('[data-chessmate-threat]').children[1];
+  const plannedText = root.querySelector('[data-chessmate-planned]').children[1];
+  const mateLine = root.querySelector('[data-chessmate-mate-line]');
+  const banner = root.querySelector('[data-chessmate-banner]');
+  const warn = root.querySelector('[data-chessmate-warning]');
+  const recapTakeaway = root.querySelector('[data-chessmate-recap-takeaway]');
+  const recapRowText = root.querySelector('[data-chessmate-recap-row="0"]').children[0].children[1];
+
+  assert.equal(threatText.style.pointerEvents, 'auto');
+  assert.equal(threatText.getAttribute('title'), 'Threat: mate on f7 with Qxf7#. • Threat: bishop attacks knight on c3.');
+  assert.equal(plannedText.style.pointerEvents, 'auto');
+  assert.equal(plannedText.getAttribute('title'), 'Plants a fork on queen and rook. • Threatens pawn on e4.');
+  assert.equal(mateLine.style.pointerEvents, 'auto');
+  assert.equal(mateLine.getAttribute('title'), '1. Qxd8+ Qxd8 2. Re8+ Qxe8 3. Rxe8#');
+  assert.equal(banner.style.pointerEvents, 'auto');
+  assert.equal(banner.getAttribute('title'), '✓ Alternative (Nf3): strong choice — on par with e4!');
+  assert.equal(warn.style.pointerEvents, 'none');
+  assert.equal(warn.getAttribute('title'), '⛔ Live game vs a person');
+  assert.equal(recapTakeaway.style.pointerEvents, 'auto');
+  assert.equal(recapTakeaway.getAttribute('title'), 'Verify piece safety on sharp turns.');
+  assert.equal(recapRowText.style.pointerEvents, 'auto');
+  assert.equal(recapRowText.getAttribute('title'), 'Move 5: Qh5?? lost ~3.0 pawns.');
+
+  // Language switch updates all titles cleanly
+  panel.setLang('ko');
+  assert.equal(modeLabel.getAttribute('title'), '플레이 모드');
+  assert.ok(openingSelect.getAttribute('title').includes('프라이드 리버'));
+  assert.equal(hintEl.getAttribute('title'), '출처: 엔진');
+
+  // MO idempotency on repeated updates
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 30; i++) {
+    panel.setLang('ko');
+    panel.result('f3g5', { san: 'Ng5', badge: badgeFull, text: explainTxt, note: noteTxt, source: 'engine' });
+  }
+  assert.equal(spy.queue.length, 0, 'repeated updates with hover tooltips queue 0 DOM mutations');
+
+  // Clearing / hiding removes title attributes cleanly
+  panel.clear();
+  panel.setThreats([]);
+  panel.setBanner(null);
+  panel.setWarning(null);
+  panel.setRecap(null);
+  assert.equal(moveText.getAttribute('title'), null);
+  assert.equal(bookBadge.getAttribute('title'), null);
+  assert.equal(whyText.getAttribute('title'), null);
+  assert.equal(noteEl.getAttribute('title'), null);
+  assert.equal(hintEl.getAttribute('title'), null);
+  assert.equal(threatText.getAttribute('title'), null);
+  assert.equal(plannedText.getAttribute('title'), null);
+  assert.equal(mateLine.getAttribute('title'), null);
+  assert.equal(banner.getAttribute('title'), null);
+  assert.equal(warn.getAttribute('title'), null);
+  assert.equal(recapTakeaway.getAttribute('title'), null);
+  assert.equal(recapRowText.getAttribute('title'), null);
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});

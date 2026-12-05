@@ -105,6 +105,7 @@ const DICT = Object.freeze({
     'panel.collapseAria': 'Collapse ChessMate panel',
     'panel.langAria': 'Toggle language (EN / 한국어)',
     'panel.langTitle': 'Switch language: English / 한국어',
+    'panel.dragTitle': 'Drag to move · Double-click to reset position',
     'panel.liveWarning': 'Live game vs a person: engine help violates chess.com fair-play policy',
     'evalbar.aria': 'Position evaluation bar',
 
@@ -253,6 +254,11 @@ const DICT = Object.freeze({
     'recap.badge.blunder': 'BLUNDER',
     'recap.badge.missed': 'MISSED',
     'recap.badge.best': 'BEST',
+    'recap.review': 'Review',
+    'recap.reviewTitle': 'Open position on Chess.com Analysis Board',
+    'recap.copyFen': 'Copy FEN',
+    'recap.copyFenTitle': 'Copy FEN to clipboard',
+    'recap.copied': 'Copied!',
 
     // Fair-play & watchdog notices
     'fairplay.title': 'Fair-play reminder',
@@ -333,6 +339,7 @@ const DICT = Object.freeze({
     'panel.collapseAria': 'ChessMate 패널 접기',
     'panel.langAria': '언어 전환 (EN / 한국어)',
     'panel.langTitle': '언어 전환: English / 한국어',
+    'panel.dragTitle': '드래그하여 이동 · 더블클릭하여 위치 초기화',
     'panel.liveWarning': '사람과의 실시간 대국: 엔진 도움은 chess.com 페어플레이 규정에 위배됩니다',
     'evalbar.aria': '형세 평가 막대',
 
@@ -481,6 +488,11 @@ const DICT = Object.freeze({
     'recap.badge.blunder': '블런더',
     'recap.badge.missed': '놓침',
     'recap.badge.best': '최선',
+    'recap.review': '분석',
+    'recap.reviewTitle': 'Chess.com 분석 보드에서 이 국면 열기',
+    'recap.copyFen': 'FEN 복사',
+    'recap.copyFenTitle': '클립보드에 FEN 복사',
+    'recap.copied': '복사됨!',
 
     // Fair-play & watchdog notices
     'fairplay.title': '페어플레이 안내',

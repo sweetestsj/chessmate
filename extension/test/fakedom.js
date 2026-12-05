@@ -89,7 +89,13 @@ export class Element {
     if (old.length || added.length) this.dom._record({ type: 'childList', target: this, addedNodes: added, removedNodes: old });
   }
   addEventListener(t, fn) { if (typeof fn === 'function') (this._listeners[t] ||= []).push(fn); }
-  dispatchEvent(ev) { for (const fn of this._listeners[ev?.type] || []) fn(ev); }
+  removeEventListener(t, fn) {
+    const arr = this._listeners[t];
+    if (!arr) return;
+    const idx = arr.indexOf(fn);
+    if (idx >= 0) arr.splice(idx, 1);
+  }
+  dispatchEvent(ev) { for (const fn of [...(this._listeners[ev?.type] || [])]) fn(ev); }
   click() { this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} }); }
   getBoundingClientRect() { return this.dom.rect(this); }
   contains(n) { for (let p = n; p; p = p.parentNode) if (p === this) return true; return false; }
@@ -125,6 +131,20 @@ export class Element {
   get ownerDocument() { return this.dom.doc; }
 }
 
+function makeEmitter(extra = {}) {
+  const listeners = {};
+  return Object.assign(extra, {
+    addEventListener(t, fn) { if (typeof fn === 'function') (listeners[t] ||= []).push(fn); },
+    removeEventListener(t, fn) {
+      const arr = listeners[t];
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(ev) { for (const fn of [...(listeners[ev?.type] || [])]) fn(ev); },
+  });
+}
+
 export function createDom({ maxDeliveries = 5000, onQuery = () => {} } = {}) {
   const dom = {
     runaway: false, deliveries: 0, recordsSeen: 0, queries: 0, onQuery, observers: new Set(),
@@ -133,11 +153,12 @@ export function createDom({ maxDeliveries = 5000, onQuery = () => {} } = {}) {
   };
   const html = new Element(dom, 'html'), body = new Element(dom, 'body');
   html.childNodes.push(body); body.parentNode = html;
-  const doc = Object.assign(Object.create(null), {
-    documentElement: html, body, defaultView: { innerWidth: 1400, innerHeight: 900 },
+  const defaultView = makeEmitter({ innerWidth: 1400, innerHeight: 900 });
+  const doc = Object.assign(Object.create(null), makeEmitter({
+    documentElement: html, body, defaultView,
     createElement: dom.createElement, createElementNS: dom.createElementNS, createTextNode: dom.createTextNode,
     querySelector: (s) => html.querySelector(s), querySelectorAll: (s) => html.querySelectorAll(s),
-  });
+  }));
   dom.doc = doc; dom.html = html; dom.body = body;
   let scheduled = false;
   const deliver = () => {
