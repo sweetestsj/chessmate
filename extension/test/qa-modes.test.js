@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
-import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
-  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, hasDominationTargets } from '../src/modes.js';
+import { gimmickScore, aggressiveScore, defensiveScore, chaoticScore, dominateScore, selectGimmicky, applyMode, normalizeMode, loadMode, saveMode, createSuggestionController,
+  MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, CHAOTIC, DOMINATE, MAX_MULTIPV, hasDominationTargets } from '../src/modes.js';
 import { legalMoves } from '../src/san.js';
 import { IDEAS } from '../src/explainer.js';
 import { createEngine } from '../src/engine.js';
@@ -408,11 +408,13 @@ test('QA (issue #24): gimmicky prompt few-shot examples & real gimmickScore IDEA
   assert.match(fallbackText({ fen: START, best: 'a2a4', mode: 'gimmicky', idea: 'flank-pawn', evalCp: -350 }), /under pressure/);
 });
 
-test('QA (#35/#67): aggressive, defensive, solid, and dominate prompt examples & real scored IDEAS produce concise <=25w copy', () => {
+test('QA (#35/#67/#76): aggressive, defensive (merged), chaotic, and dominate prompt examples & real scored IDEAS produce concise <=25w copy', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
   const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
   const attackedQ = 'r1bqkbnr/pppp1ppp/2n5/8/3QP3/8/PPPP1PPP/RNB1KBNR w KQkq - 0 4';
   const defendN = '4k3/8/8/4r3/4N3/8/3P4/4K3 w - - 0 20';
+  const forkFen = 'r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1';
+  const pinFen = '4k3/4n3/8/8/8/8/3R4/4K3 w - - 0 1';
   const promoFen = '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1';
   const passed7Fen = '4k3/8/P7/8/8/8/8/4K3 w - - 0 1';
   const capFree = '4k3/8/8/3b4/8/8/3R4/4K3 w - - 0 1';
@@ -420,7 +422,8 @@ test('QA (#35/#67): aggressive, defensive, solid, and dominate prompt examples &
   for (const [mode, fen, best, idea] of [
     ['aggressive', italian, 'f3g5', 'king-attack'],
     ['defensive', castlePos, 'e1g1', 'castle-safety'],
-    ['solid', italian, 'b1c3', 'safe-development'],
+    ['defensive', italian, 'b1c3', 'safe-development'],
+    ['chaotic', forkFen, 'b5c7', 'chaotic-fork'],
     ['dominate', promoFen, 'e7e8q', 'queen-promotion'],
   ]) {
     const { system, user } = buildPrompt({ fen, best, mode, idea, evalCp: 20 });
@@ -435,6 +438,15 @@ test('QA (#35/#67): aggressive, defensive, solid, and dominate prompt examples &
     }
   }
 
+  // Defensive + Chaotic garbage/prototype-pollution resilience & legacy solid->defensive normalization
+  assert.equal(normalizeMode('solid'), 'defensive');
+  assert.equal(chaoticScore(null, 'e2e4'), null);
+  assert.equal(chaoticScore('garbage', 'e2e4'), null);
+  assert.equal(chaoticScore(italian, { toString: () => 'e2e4' }), null);
+  assert.equal(chaoticScore('__proto__', 'e2e4'), null);
+  assert.equal(chaoticScore(START, 'e1g1'), null); // illegal castling when f1/g1 occupied
+  assert.ok(chaoticScore(italian, 'e1g1').score < 0); // quiet castling penalized in Chaotic
+
   const scoredMoves = [
     ['aggressive', aggressiveScore(italian, 'c4f7'), italian, 'c4f7'],
     ['aggressive', aggressiveScore(italian, 'f3g5'), italian, 'f3g5'],
@@ -442,9 +454,11 @@ test('QA (#35/#67): aggressive, defensive, solid, and dominate prompt examples &
     ['defensive', defensiveScore(attackedQ, 'd4d1'), attackedQ, 'd4d1'],
     ['defensive', defensiveScore(defendN, 'd2d3'), defendN, 'd2d3'],
     ['defensive', defensiveScore(castlePos, 'a2a3'), castlePos, 'a2a3'],
-    ['solid', solidScore(italian, 'b1c3'), italian, 'b1c3'],
-    ['solid', solidScore(castlePos, 'e1g1'), castlePos, 'e1g1'],
-    ['solid', solidScore(italian, 'd2d3'), italian, 'd2d3'],
+    ['defensive', defensiveScore(italian, 'b1c3'), italian, 'b1c3'],
+    ['defensive', defensiveScore(italian, 'd2d3'), italian, 'd2d3'],
+    ['chaotic', chaoticScore(forkFen, 'b5c7'), forkFen, 'b5c7'],
+    ['chaotic', chaoticScore(pinFen, 'd2e2'), pinFen, 'd2e2'],
+    ['chaotic', chaoticScore(italian, 'f3g5'), italian, 'f3g5'],
     ['dominate', dominateScore(promoFen, 'e7e8q'), promoFen, 'e7e8q'],
     ['dominate', dominateScore(passed7Fen, 'a6a7'), passed7Fen, 'a6a7'],
     ['dominate', dominateScore('4k3/8/8/3P4/8/8/8/4K3 w - - 0 1', 'd5d6'), '4k3/8/8/3P4/8/8/8/4K3 w - - 0 1', 'd5d6'],
@@ -460,7 +474,7 @@ test('QA (#35/#67): aggressive, defensive, solid, and dominate prompt examples &
   }
 });
 
-test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails across fixtures and differentiate selections', { timeout: 240000 }, async () => {
+test('QA real Stockfish (#35/#67/#76): all 6 vibes respect soundness guardrails across fixtures and differentiate selections', { timeout: 240000 }, async () => {
   const VIBE_FIXTURES = {
     italian: 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
     sicilian_open: 'rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2',
@@ -472,7 +486,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
     mate_cleared: '6k1/8/6K1/8/8/8/8/R7 w - - 0 1',
     single_legal_move: '8/8/8/8/8/Pk6/3n4/K7 w - - 0 1',
   };
-  const cfgMap = { gimmicky: GIMMICKY, aggressive: AGGRESSIVE, defensive: DEFENSIVE, solid: SOLID, dominate: DOMINATE };
+  const cfgMap = { gimmicky: GIMMICKY, aggressive: AGGRESSIVE, defensive: DEFENSIVE, chaotic: CHAOTIC, dominate: DOMINATE };
   const e = createEngine({ workerFactory: realFactory() });
   const distinctModes = new Set();
   const report = [];
@@ -485,7 +499,7 @@ test('QA real Stockfish (#35/#67): all 6 vibes respect soundness guardrails acro
       const bestUci = uci({ move: r.best });
       const row = [`${name} (top=${bestUci} ${top.mate != null ? `M${top.mate}` : `${top.evalCp}cp`})`];
 
-      for (const mode of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']) {
+      for (const mode of ['orthodox', 'defensive', 'aggressive', 'chaotic', 'gimmicky', 'dominate']) {
         const s = applyMode(mode, r, fen);
         assert.ok(s && s.move, `${name}/${mode}`);
         const chosen = uci(s);

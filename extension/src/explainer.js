@@ -150,6 +150,27 @@ export const IDEAS = {
     aim: 'coordinates pieces calmly along safe central lines',
     tip: 'Coordinate your pieces calmly along safe central squares without overextending.',
   },
+  // Chaotic vibe ideas
+  'multi-threat': {
+    aim: 'plants multiple concurrent threats to overwhelm the defense',
+    tip: 'Plant multiple threats at once so your opponent cannot answer everything cleanly.',
+  },
+  'chaotic-fork': {
+    aim: 'unleashes a tactical fork attacking two targets simultaneously',
+    tip: 'Launch a double attack to hit two targets at once and force tactical chaos.',
+  },
+  'chaotic-pin': {
+    aim: 'creates a sharp pin or skewer to tie down enemy defenders',
+    tip: 'Pin or skewer enemy pieces along open lines to tangle up their defense.',
+  },
+  'king-chaos': {
+    aim: 'piles forcing pressure onto the enemy king ring',
+    tip: 'Swarm the enemy king zone with forcing pressure to spark sharp tactical complications.',
+  },
+  'sharp-tension': {
+    aim: 'injects sharp tactical tension across the board without blundering',
+    tip: 'Inject sharp tension into the position so every reply carries tactical danger.',
+  },
   // Dominate vibe ideas
   'queen-promotion': {
     aim: 'promotes a pawn into a commanding extra queen',
@@ -293,6 +314,26 @@ export const IDEAS_KO = {
   coordination: {
     aim: '안전한 중앙 라인을 따라 기물 조화를 높입니다',
     tip: '무리한 전진 없이 안전한 중앙 칸에서 기물 간 협력을 높입니다.',
+  },
+  'multi-threat': {
+    aim: '여러 위협을 동시에 심어 상대의 수비를 흔듭니다',
+    tip: '한 번에 여러 위협을 걸어 상대가 모든 공격을 깔끔히 막지 못하게 합니다.',
+  },
+  'chaotic-fork': {
+    aim: '두 표적을 동시에 노리는 날카로운 양수 포크를 둡니다',
+    tip: '두 기물을 동시에 겨냥하는 양수 포크로 복잡한 전술 혼전을 일으킵니다.',
+  },
+  'chaotic-pin': {
+    aim: '열린 줄에서 핀이나 스큐어로 상대 수비를 묶습니다',
+    tip: '열린 라인에 핀이나 스큐어를 걸어 상대 수비 진형을 엉키게 만듭니다.',
+  },
+  'king-chaos': {
+    aim: '상대 킹 주변에 강제 압박을 쏟아 전술 혼전을 만듭니다',
+    tip: '적 킹 주변을 강하게 압박해 날카로운 전술 변수를 쏟아냅니다.',
+  },
+  'sharp-tension': {
+    aim: '악수 없이 판 전체에 날카로운 전술 긴장감을 불어넣습니다',
+    tip: '판 전체에 날카로운 긴장을 불어넣어 상대의 모든 응수에 전술 변수를 둡니다.',
   },
   'queen-promotion': {
     aim: '폰을 강력한 퀸으로 승진시켜 압도적인 기물 우위를 만듭니다',
@@ -983,18 +1024,19 @@ export function explainMove(input, opts = {}) {
         : 'Only sound move—alternatives lose significant ground.';
     }
 
-    // n. Vibe-aware explanations (gimmicky, aggressive, defensive, solid, dominate)
+    // n. Vibe-aware explanations (gimmicky, aggressive, defensive, chaotic, dominate)
+    const vibeMode = mode === 'solid' ? 'defensive' : mode;
     const underPressure = cp != null && cp <= -300 && !f.captured && !f.check;
     const g = getIdea(idea, lang);
-    if (!t && mode === 'gimmicky' && !underPressure) {
+    if (!t && vibeMode === 'gimmicky' && !underPressure) {
       t = g ? g.tip : (ko
         ? `상대의 허를 찌르면서도 건전한 ${movKo} 변칙 수를 둡니다.`
         : `Play an offbeat ${f.piece} line that surprises your opponent while staying sound.`);
-    } else if (!t && mode === 'aggressive' && !underPressure) {
+    } else if (!t && vibeMode === 'aggressive' && !underPressure) {
       t = g ? g.tip : (ko
         ? `${movKo}${josa(movKo, '으로/로')} 적극 전진해 공격 압박을 높입니다.`
         : `Press forward actively with your ${f.piece} to build attacking pressure.`);
-    } else if (!t && mode === 'defensive') {
+    } else if (!t && vibeMode === 'defensive') {
       if (g) t = g.tip;
       else if (f.castle) t = ko
         ? '캐슬링으로 킹을 상대 위협에서 안전하게 피신시킵니다.'
@@ -1002,21 +1044,21 @@ export function explainMove(input, opts = {}) {
       else if (underPressure) t = ko
         ? `압박 속에서도 약한 칸을 가리고 ${movKo}${josa(movKo, '으로/로')} 탄탄히 수비합니다.`
         : `Stay solid under pressure by shielding weak squares and defending with your ${f.piece}.`;
-      else t = ko
-        ? `${movKo}${josa(movKo, '으로/로')} 핵심 칸을 지키며 킹을 보호합니다.`
-        : `Keep your ${f.piece} guarding key squares and protect your king.`;
-    } else if (!t && mode === 'solid' && !underPressure) {
-      if (g) t = g.tip;
-      else if (f.castle) t = ko
-        ? '부드럽게 캐슬링해 킹을 보호하고 양 룩을 연결합니다.'
-        : 'Castle smoothly to safeguard your king and connect your rooks.';
       else if (f.develops) t = ko
-        ? `무리 없이 ${movKo}${josa(movKo, '을/를')} 안전한 칸으로 전개합니다.`
-        : `Develop your ${f.piece} smoothly onto a safe square without taking risks.`;
+        ? `무리 없이 ${movKo}${josa(movKo, '을/를')} 안전한 칸으로 전개해 수비를 굳힙니다.`
+        : `Develop your ${f.piece} smoothly onto a safe square to reinforce your defense.`;
       else t = ko
-        ? `균형을 지키며 리스크 없이 ${movKo}${josa(movKo, '을/를')} 안정적으로 배치합니다.`
-        : `Position your ${f.piece} calmly to keep your structure balanced and low risk.`;
-    } else if (!t && (mode === 'dominate' || suppressMate) && !underPressure) {
+        ? `${movKo}${josa(movKo, '으로/로')} 핵심 칸을 지키며 킹과 진영을 보호합니다.`
+        : `Keep your ${f.piece} guarding key squares to protect your king and structure.`;
+    } else if (!t && vibeMode === 'chaotic' && !underPressure) {
+      if (g) t = g.tip;
+      else if (f.check) t = ko
+        ? `${movKo} 체크로 판을 흔들어 복합적인 전술 변수를 만듭니다.`
+        : `Deliver check with your ${f.piece} to spark sharp tactical complications.`;
+      else t = ko
+        ? `${movKo}${josa(movKo, '으로/로')} 다중 위협을 걸어 치열한 혼전을 만듭니다.`
+        : `Create overlapping threats with your ${f.piece} to drive sharp tactical chaos.`;
+    } else if (!t && (vibeMode === 'dominate' || suppressMate) && !underPressure) {
       if (f.type !== 'p' && idea === 'passed-pawn-push') t = ko
         ? '패스트 폰의 승진 경로를 열어 새 퀸 승진을 준비합니다.'
         : 'Clear the promotion path so your passed pawn can race toward a new queen.';
@@ -1105,29 +1147,30 @@ export function explainMove(input, opts = {}) {
     }
   } else {
     // No valid moveFacts (missing/invalid FEN or move)
+    const vibeMode = mode === 'solid' ? 'defensive' : mode;
     const g = getIdea(idea, lang);
     if (isTopLine && lineList.length >= 2 && typeof lineList[0]?.evalCp === 'number' && typeof lineList[1]?.evalCp === 'number' &&
       lineList[0].evalCp - lineList[1].evalCp >= 150) {
       t = ko
         ? '유일하게 건전한 수입니다—다른 수는 큰 손실을 봅니다.'
         : 'Only sound move—alternatives lose significant ground.';
-    } else if (mode === 'gimmicky' && !(cp != null && cp <= -300)) {
+    } else if (vibeMode === 'gimmicky' && !(cp != null && cp <= -300)) {
       t = g ? g.tip : (ko
         ? '건전함을 유지하면서 상대의 허를 찌르는 변칙적인 수를 둡니다.'
         : 'Play an offbeat line that surprises your opponent while staying sound.');
-    } else if (mode === 'aggressive' && !(cp != null && cp <= -300)) {
+    } else if (vibeMode === 'aggressive' && !(cp != null && cp <= -300)) {
       t = g ? g.tip : (ko
         ? '적극적으로 전진해 주도권을 쥐고 상대 킹을 압박합니다.'
         : 'Press forward actively to seize the initiative and challenge the enemy king.');
-    } else if (mode === 'defensive') {
+    } else if (vibeMode === 'defensive') {
       t = g ? g.tip : (ko
-        ? '약한 칸을 보호하고 상대 위협으로부터 킹을 안전하게 지킵니다.'
-        : 'Protect weak squares and keep your king shielded from enemy threats.');
-    } else if (mode === 'solid' && !(cp != null && cp <= -300)) {
+        ? '약한 칸과 킹을 보호하고 기물 조화를 탄탄히 유지합니다.'
+        : 'Protect weak squares, shield your king, and keep pieces solidly coordinated.');
+    } else if (vibeMode === 'chaotic' && !(cp != null && cp <= -300)) {
       t = g ? g.tip : (ko
-        ? '포지션 리스크를 최소화하며 안전한 칸에 기물 조화를 유지합니다.'
-        : 'Keep your pieces coordinated on safe squares with minimal positional risk.');
-    } else if ((mode === 'dominate' || suppressMate) && !(cp != null && cp <= -300)) {
+        ? '건전한 범위에서 다중 위협을 심어 치열한 전술 혼전을 엽니다.'
+        : 'Plant overlapping threats to spark sharp tactical chaos while staying sound.');
+    } else if ((vibeMode === 'dominate' || suppressMate) && !(cp != null && cp <= -300)) {
       t = g ? g.tip : (ko
         ? '기물 차이를 최대한 벌리고 폰을 퀸으로 승진시켜 압도합니다.'
         : 'Widen your material lead and push pawns toward extra queens.');

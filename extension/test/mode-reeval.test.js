@@ -649,7 +649,7 @@ test('Issue #72 invariants: pre-game lobby, game-over, opponent turn, disabled, 
     await settle(clock, 600);
     const baselineOpp = calls.length; // may be 0 or 1 from blunder tracker baseline
     dom.doc.querySelector('[data-chessmate-vibe="defensive"]').click();
-    dom.doc.querySelector('[data-chessmate-vibe="solid"]').click();
+    dom.doc.querySelector('[data-chessmate-vibe="chaotic"]').click();
     await settle(clock, 200);
     assert.equal(calls.length, baselineOpp, 'opponent turn Play mode switch triggers 0 extra Stockfish calls');
 
@@ -992,4 +992,105 @@ test('Issue #72 MV3 storage.onChanged self-echo preserves in-flight MultiPV=10 u
     globalThis.MutationObserver = prevMO;
   }
 });
+
+test('Issue #76 E2E: Chaotic upgrades via MultiPV=10 and legacy "solid" in storage migrates to Defensive on startup & storage.onChanged', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  try {
+    // 1. Chaotic same-turn switch triggers MultiPV=10 upgrade and finds rank-8 Qh5 tactical chaos (with PLANTS mate threat)
+    const calls = [];
+    const pendingWide = [];
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        calls.push({ fen, multipv: opts.multipv, movetime: opts.movetime });
+        if (opts.multipv <= MAX_MULTIPV) return Promise.resolve(mkRes(SCHOLAR_LINES_10.slice(0, 5)));
+        return new Promise((resolve) => { pendingWide.push(() => resolve(mkRes(SCHOLAR_LINES_10))); });
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const { store, storage, api } = makeStorage({
+      [SETTINGS_KEY]: { useAi: false },
+      [MODE_KEY]: 'orthodox',
+      [THREAT_PLANNER_KEY]: true,
+      [LIVE_WARNING_KEY]: false,
+    });
+    globalThis.chrome = api;
+
+    const { page } = setupLiveGame(dom, SCHOLAR_UCIS);
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/7601' }, chromeApi: api, storage,
+    });
+    await settle(clock, 600);
+    assert.equal(arrowMoveOf(page.board), 'c2c3');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vibe="solid"]'), null, 'no solid pill in DOM');
+    assert.ok(dom.doc.querySelector('[data-chessmate-vibe="chaotic"]'), 'chaotic pill present in DOM');
+
+    dom.doc.querySelector('[data-chessmate-vibe="chaotic"]').click();
+    assert.equal(store[MODE_KEY], 'chaotic');
+    await tick();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].multipv, WIDE_MULTIPV);
+    pendingWide.shift()();
+    await tick(); await tick();
+    assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^Qh5\b/);
+    assert.equal(arrowMoveOf(page.board), 'd1h5');
+    assert.equal(dom.doc.querySelector('[data-chessmate-planned]').style.display, 'flex');
+    w.stop();
+
+    // 2. Stored 'solid' migrates transparently to 'defensive' on startup & storage.onChanged
+    calls.length = 0;
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        calls.push({ fen, multipv: opts.multipv });
+        return Promise.resolve(mkRes(opts.multipv <= MAX_MULTIPV ? ITALIAN_LINES_10.slice(0, 5) : ITALIAN_LINES_10));
+      },
+      stop() {},
+      dispose() {},
+    }));
+    const domMig = createDom();
+    const clockMig = createClock();
+    globalThis.MutationObserver = domMig.MutationObserver;
+    const listeners = [];
+    const migApi = makeStorage({
+      [SETTINGS_KEY]: { useAi: false },
+      [MODE_KEY]: 'solid',
+      [BLUNDER_KEY]: false,
+      [LIVE_WARNING_KEY]: false,
+    });
+    migApi.api.storage.onChanged = { addListener: (fn) => listeners.push(fn), removeListener: () => {} };
+    globalThis.chrome = migApi.api;
+
+    const { page: pageMig } = setupLiveGame(domMig, ITALIAN_5_UCIS);
+    const wMig = content.start(domMig.doc, {
+      setTimer: clockMig.setTimer, clearTimer: clockMig.clearTimer, now: clockMig.now,
+      loc: { pathname: '/game/live/7602' }, chromeApi: migApi.api, storage: migApi.storage,
+    });
+    await settle(clockMig, 600);
+    const defPill = domMig.doc.querySelector('[data-chessmate-vibe="defensive"]');
+    assert.equal(defPill.getAttribute('aria-checked'), 'true', 'stored solid highlights merged defensive pill');
+    assert.match(domMig.doc.querySelector('[data-chessmate-move]').textContent, /^h3\b|O-O/);
+
+    // Switch to chaotic, then receive cross-tab onChanged legacy 'solid' -> falls back into 'defensive' cleanly
+    domMig.doc.querySelector('[data-chessmate-vibe="chaotic"]').click();
+    await settle(clockMig, 100);
+    for (const fn of listeners) fn({ [MODE_KEY]: { oldValue: 'chaotic', newValue: 'solid' } }, 'local');
+    await tick();
+    assert.equal(defPill.getAttribute('aria-checked'), 'true', 'onChanged legacy solid activates defensive pill');
+    assert.equal(arrowMoveOf(pageMig.board), 'e1g1', 'cached MultiPV=10 picks O-O under migrated defensive');
+    wMig.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
 

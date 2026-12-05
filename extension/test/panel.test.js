@@ -1409,12 +1409,18 @@ test('panel: 6-Vibe symmetric 3x2 grid (incl. Dominate / 압도) inside 260px wi
   assert.equal(group6.style.display, 'flex');
   assert.equal(group6.style.flexWrap, 'wrap');
   assert.equal(pills6.length, 6);
-  assert.deepEqual(pills6.map((p) => p.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+  assert.deepEqual(pills6.map((p) => p.textContent), ['Orthodox', 'Defensive', 'Aggressive', 'Chaotic', 'Gimmicky', 'Dominate']);
   assert.deepEqual(pills6.map((p) => p.getAttribute('aria-checked')), ['false', 'false', 'false', 'false', 'false', 'true']);
   for (const pill of pills6) {
     assert.equal(pill.style.flex, '1 0 30%', 'each pill uses 1 0 30% for symmetric 3x2 wrapping inside 260px');
     assert.equal(pill.style.whiteSpace, 'nowrap');
   }
+
+  // Legacy 'solid' mode migrates seamlessly to checked 'defensive' pill
+  p6.setMode('solid');
+  assert.equal(pills6[1].getAttribute('aria-checked'), 'true', 'legacy solid selects merged defensive pill');
+  assert.equal(pills6[5].getAttribute('aria-checked'), 'false');
+  p6.setMode('dominate');
 
   // Collapsed status uses localized Dominate label
   p6.setCollapsed(true);
@@ -1424,7 +1430,8 @@ test('panel: 6-Vibe symmetric 3x2 grid (incl. Dominate / 압도) inside 260px wi
   p6.setBarVisible(true, '준비됨');
   assert.equal(root6.querySelector('[data-chessmate-status]').textContent, '준비됨 · 압도');
   p6.setCollapsed(false);
-  assert.deepEqual(pills6.map((p) => p.textContent), ['정석', '변칙', '공격적', '수비적', '견고함', '압도']);
+  assert.deepEqual(pills6.map((p) => p.textContent), ['정석', '수비적', '공격적', '혼돈', '변칙', '압도']);
+  assert.equal(pills6[3].getAttribute('title'), '혼돈: 동시 다발 위협, 포크, 핀, 체크 및 날카로운 긴장으로 상대를 흔듭니다');
   assert.equal(pills6[5].getAttribute('title'), '압도: 기물 차이를 극대화하고 폰을 퀸으로 승진시켜 완승을 노립니다');
 
   // MO idempotency for repeated setMode('dominate') and setLang('ko')

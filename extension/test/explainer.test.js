@@ -539,8 +539,13 @@ test('6-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) ac
     { mode: 'aggressive', fen: italian, best: 'c4f7', idea: 'check', evalCp: 10 },
     { mode: 'defensive', fen: castlePos, best: 'e1g1', idea: 'castle-safety', evalCp: 25 },
     { mode: 'defensive', fen: castlePos, best: 'a2a3', idea: 'prophylaxis', evalCp: 15 },
-    { mode: 'solid', fen: italian, best: 'b1c3', idea: 'safe-development', evalCp: 25 },
-    { mode: 'solid', fen: italian, best: 'd2d3', idea: 'solid-structure', evalCp: 20 },
+    { mode: 'defensive', fen: italian, best: 'b1c3', idea: 'safe-development', evalCp: 25 },
+    { mode: 'defensive', fen: italian, best: 'd2d3', idea: 'solid-structure', evalCp: 20 },
+    { mode: 'chaotic', fen: italian, best: 'f3g5', idea: 'multi-threat', evalCp: 15 },
+    { mode: 'chaotic', fen: italian, best: 'f3g5', idea: 'chaotic-fork', evalCp: 15 },
+    { mode: 'chaotic', fen: italian, best: 'f1b5', idea: 'chaotic-pin', evalCp: 15 },
+    { mode: 'chaotic', fen: italian, best: 'f3g5', idea: 'king-chaos', evalCp: 15 },
+    { mode: 'chaotic', fen: italian, best: 'd2d4', idea: 'sharp-tension', evalCp: 15 },
     { mode: 'dominate', fen: promoPos, best: 'e7e8q', idea: 'queen-promotion', evalCp: 950 },
     { mode: 'dominate', fen: passedPos, best: 'd5d6', idea: 'passed-pawn-push', evalCp: 350 },
     { mode: 'dominate', fen: italian, best: 'a2a4', idea: 'pawn-queening', evalCp: 20 },
@@ -560,7 +565,12 @@ test('6-vibe explainMove & buildPrompt stay crisp (<=25w, <=180c, 1 sentence) ac
     assert.ok(prompt.system.includes(`<= ${MAX_WORDS} words`));
     assert.equal(prompt.system.split('Examples (match this direct tone):\n')[1].split('\n').filter(Boolean).length, 3);
   }
+  // Chaotic & Defensive no-moveFacts fallbacks + legacy 'solid' compat remain concise EN/KO
+  checkFormat(explainMove({ fen: 'bad', best: '', mode: 'chaotic', evalCp: 10 }), 'chaotic/bad-fen');
+  checkFormat(explainMove({ fen: 'bad', best: '', mode: 'solid', evalCp: 10 }), 'solid-compat/bad-fen');
+  assert.ok(words(explainMove({ fen: italian, best: 'b1c3', mode: 'solid', evalCp: 20 }, { lang: 'ko' })) <= MAX_WORDS);
   assert.ok(IDEAS['castle-safety'] && IDEAS['king-attack'] && IDEAS['safe-development']);
+  assert.ok(IDEAS['multi-threat'] && IDEAS['chaotic-fork'] && IDEAS['chaotic-pin'] && IDEAS['king-chaos'] && IDEAS['sharp-tension']);
   assert.ok(IDEAS['queen-promotion'] && IDEAS['pawn-queening'] && IDEAS['passed-pawn-push'] && IDEAS['material-crush']);
 });
 

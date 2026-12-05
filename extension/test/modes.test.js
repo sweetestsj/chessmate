@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gimmickScore, aggressiveScore, defensiveScore, solidScore, dominateScore, selectGimmicky, selectAggressive, selectDefensive, selectSolid, selectDominate,
-  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, SOLID, DOMINATE, MAX_MULTIPV, WIDE_MULTIPV, modeList,
+import { gimmickScore, aggressiveScore, defensiveScore, chaoticScore, dominateScore, selectGimmicky, selectAggressive, selectDefensive, selectChaotic, selectDominate,
+  applyMode, normalizeMode, MODES, MODE_KEY, DEFAULT_MODE, GIMMICKY, AGGRESSIVE, DEFENSIVE, CHAOTIC, DOMINATE, MAX_MULTIPV, WIDE_MULTIPV, modeList,
   loadMode, saveMode, createSuggestionController, hasDominationTargets, seeOnSquare } from '../src/modes.js';
 import { createEngine, collectLines } from '../src/engine.js';
 import { createPanel, createPanelFlow } from '../src/panel.js';
@@ -242,14 +242,14 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   panel.thinking('e2e4', 'e4');
   const root = doc.body.children[0];
   const radios = findAll(root, (e) => e.attrs.role === 'radio');
-  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
+  assert.deepEqual(radios.map((r) => r.textContent), ['Orthodox', 'Defensive', 'Aggressive', 'Chaotic', 'Gimmicky', 'Dominate']);
   assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['true', 'false', 'false', 'false', 'false', 'false']);
   radios[1].listeners.click({});
-  radios[2].listeners.click({});
-  assert.deepEqual(picked, ['gimmicky', 'aggressive']);
-  panel.setMode('gimmicky');
-  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false', 'false']);
-  assert.equal(radios[1].style.pointerEvents, undefined);
+  radios[3].listeners.click({});
+  assert.deepEqual(picked, ['defensive', 'chaotic']);
+  panel.setMode('chaotic');
+  assert.deepEqual(radios.map((r) => r.attrs['aria-checked']), ['false', 'false', 'false', 'true', 'false', 'false']);
+  assert.equal(radios[3].style.pointerEvents, undefined);
   const group = findAll(root, (e) => e.attrs.role === 'radiogroup')[0];
   assert.equal(group.style.pointerEvents, 'auto'); assert.ok(group.style.display === 'flex');
   panel.setCollapsed(true);
@@ -257,7 +257,7 @@ test('panel: segmented control lists every mode, reflects selection, stays visib
   assert.equal(body.style.display, 'none');
   assert.ok(!findAll(body, (e) => e === group).length, 'control is outside the collapsible body');
   radios[0].listeners.keydown({ key: 'Enter' });
-  assert.deepEqual(picked, ['gimmicky', 'aggressive', 'orthodox']);
+  assert.deepEqual(picked, ['defensive', 'chaotic', 'orthodox']);
 });
 
 test('panel: no modes -> control hidden (backwards compatible); setMode before build is remembered', () => {
@@ -267,7 +267,7 @@ test('panel: no modes -> control hidden (backwards compatible); setMode before b
   assert.equal(findAll(doc.body.children[0], (e) => e.attrs.role === 'radiogroup')[0].style.display, 'none');
   const doc2 = fakeDoc(); const p2 = createPanel({ doc: doc2, modes: modeList(), getMode: () => 'orthodox' });
   p2.setMode('gimmicky'); p2.thinking('e2e4');
-  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'true', 'false', 'false', 'false', 'false']);
+  assert.deepEqual(findAll(doc2.body.children[0], (e) => e.attrs.role === 'radio').map((r) => r.attrs['aria-checked']), ['false', 'false', 'false', 'false', 'true', 'false']);
 });
 
 test('panelFlow: heading is the selected move, note shown, mode/idea go to the explainer, stale result dropped', async () => {
@@ -326,22 +326,32 @@ test('rationale: gimmicky fallback text is mode-aware, grammatical, prefix-free,
 });
 
 // ---------- 6-Vibe registry, scoring, guardrails, fallbacks, tie-breaks ----------
-test('mode registry lists all 6 vibes and normalizes cleanly', () => {
-  assert.deepEqual(modeList().map((m) => m.id), ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']);
-  assert.deepEqual(modeList().map((m) => m.label), ['Orthodox', 'Gimmicky', 'Aggressive', 'Defensive', 'Solid', 'Dominate']);
-  for (const id of ['orthodox', 'gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']) {
+test('mode registry lists all 6 vibes in clean 3x2 order and migrates legacy "solid" to "defensive"', async () => {
+  assert.deepEqual(modeList().map((m) => m.id), ['orthodox', 'defensive', 'aggressive', 'chaotic', 'gimmicky', 'dominate']);
+  assert.deepEqual(modeList().map((m) => m.label), ['Orthodox', 'Defensive', 'Aggressive', 'Chaotic', 'Gimmicky', 'Dominate']);
+  for (const id of ['orthodox', 'defensive', 'aggressive', 'chaotic', 'gimmicky', 'dominate']) {
     assert.equal(normalizeMode(id), id);
   }
+  assert.equal(normalizeMode('solid'), 'defensive');
   assert.equal(normalizeMode('unknown'), DEFAULT_MODE);
   assert.equal(AGGRESSIVE.maxLossCp, 50);
   assert.equal(DEFENSIVE.maxLossCp, 50);
-  assert.equal(SOLID.maxLossCp, 40);
+  assert.equal(CHAOTIC.maxLossCp, 65);
   assert.equal(DOMINATE.maxLossCp, 50);
   assert.equal(DOMINATE.dominateWinFloorCp, 350);
   assert.equal(DOMINATE.dominateCandFloorCp, 300);
+
+  // Storage & controller backwards-compatible migration: 'solid' -> 'defensive'
+  assert.equal(await loadMode({ get: async () => ({ [MODE_KEY]: 'solid' }) }), 'defensive');
+  const ctrl = createSuggestionController({ mode: 'solid' });
+  assert.equal(ctrl.getMode(), 'defensive');
+  ctrl.setMode('chaotic');
+  assert.equal(ctrl.getMode(), 'chaotic');
+  ctrl.setMode('solid');
+  assert.equal(ctrl.getMode(), 'defensive');
 });
 
-test('aggressiveScore, defensiveScore, and solidScore reward their respective themes and penalize antitheses', () => {
+test('aggressiveScore, merged defensiveScore, and chaoticScore reward their respective themes and penalize antitheses', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
   const italianBlk = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 4 4';
   const castlePos = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
@@ -355,7 +365,7 @@ test('aggressiveScore, defensiveScore, and solidScore reward their respective th
   assert.ok(aggressiveScore(italianBlk, 'c5f2').score > aggressiveScore(italianBlk, 'h7h6').score);
   assert.equal(aggressiveScore(italian, 'zz'), null);
 
-  // Defensive: castling, saving attacked piece, defending attacked knight, prophylaxis, avoiding weak f4
+  // Merged Defensive (king safety + Solid safe development, simplification when ahead, avoiding rim/weak lunges)
   assert.equal(defensiveScore(italian, 'e1g1').idea, 'castle-safety');
   assert.ok(defensiveScore(italian, 'e1g1').score > defensiveScore(italian, 'f3g5').score);
   assert.ok(defensiveScore(attackedQ, 'd4d1').tags.includes('save-piece'));
@@ -363,60 +373,99 @@ test('aggressiveScore, defensiveScore, and solidScore reward their respective th
   assert.ok(defensiveScore(defendN, 'd2d3').tags.includes('defend-piece'));
   assert.ok(defensiveScore(castlePos, 'a2a3').tags.includes('prophylaxis'));
   assert.ok(defensiveScore(castlePos, 'f2f4').score < defensiveScore(castlePos, 'e1g1').score);
-  assert.equal(defensiveScore(italian, 'zz'), null);
-
-  // Solid: safe minor dev, castling, simplification bonus only when >= -30cp, rim knight penalized
-  assert.ok(solidScore(italian, 'b1c3').score > solidScore(italian, 'b1a3').score);
-  assert.ok(solidScore(italian, 'e1g1').score > solidScore(italian, 'h2h4').score);
-  const simpAhead = solidScore(tradePos, 'c4d5', { topEvalCp: 150 });
-  const simpBehind = solidScore(tradePos, 'c4d5', { topEvalCp: -150 });
+  assert.ok(defensiveScore(italian, 'b1c3').tags.includes('safe-development'));
+  assert.ok(defensiveScore(italian, 'b1c3').score > defensiveScore(italian, 'b1a3').score);
+  const simpAhead = defensiveScore(tradePos, 'c4d5', { topEvalCp: 150 });
+  const simpBehind = defensiveScore(tradePos, 'c4d5', { topEvalCp: -150 });
   assert.ok(simpAhead.tags.includes('simplify'));
   assert.ok(!simpBehind.tags.includes('simplify'));
   assert.ok(simpAhead.score > simpBehind.score);
-  assert.equal(solidScore('badfen', 'e2e4'), null);
+  assert.equal(defensiveScore(italian, 'zz'), null);
+
+  // Chaotic: multi-threats, forks, pins, discovered checks, planted mate, tension, White/Black symmetry; penalize dull equal queen trade
+  const forkW = 'r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1';
+  const forkB = '4k3/8/8/8/1n6/8/8/R3K3 b - - 0 1';
+  const pinPos = '4k3/4n3/8/8/8/8/3R4/4K3 w - - 0 1';
+  const discCheckPos = '4k3/8/8/8/4B3/4R3/8/4K3 w - - 0 1';
+  const scholarMateThreatPos = 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 2 3';
+  const dullQTradePos = '3qk3/8/8/8/8/8/8/3QK3 w - - 0 1';
+  const freeQPos = '3q2k1/8/8/8/8/8/8/3QK3 w - - 0 1';
+
+  const sForkW = chaoticScore(forkW, 'b5c7');
+  const sForkB = chaoticScore(forkB, 'b4c2');
+  assert.ok(sForkW.tags.includes('chaotic-fork') && sForkW.tags.includes('multi-threat'));
+  assert.equal(sForkB.score, sForkW.score, 'Chaotic maintains exact White/Black symmetry');
+  assert.ok(sForkW.score > chaoticScore(forkW, 'b5a3').score);
+
+  const sPin = chaoticScore(pinPos, 'd2e2');
+  assert.ok(sPin.tags.includes('chaotic-pin') && sPin.score > chaoticScore(pinPos, 'e1d1').score);
+
+  const sDisc = chaoticScore(discCheckPos, 'e4d5');
+  assert.ok(sDisc.tags.includes('king-chaos') && sDisc.score >= 5);
+
+  const sMateThreat = chaoticScore(scholarMateThreatPos, 'd1h5');
+  assert.ok(sMateThreat.tags.includes('king-chaos') && sMateThreat.score >= 4);
+
+  const sDullQ = chaoticScore(dullQTradePos, 'd1d8');
+  const sFreeQ = chaoticScore(freeQPos, 'd1d8');
+  assert.ok(sDullQ.score < 0, `dull equal queen trade penalized (${sDullQ.score})`);
+  assert.ok(sFreeQ.score > 0 && sFreeQ.score > sDullQ.score);
+
+  assert.equal(chaoticScore('badfen', 'e2e4'), null);
+  assert.equal(chaoticScore(START, 'e1g1'), null); // illegal move -> null
+  assert.ok(chaoticScore(italian, 'e1g1').score < 0);
 });
 
-test('6-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary, mate & single-move fallbacks, tie-breaks', () => {
+test('6-vibe selection guardrails: 65cp Chaotic / 50cp budgets, +-300 cp decisive boundary, mate & single-move fallbacks, tie-breaks', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
+  const forkW = 'r3k3/8/8/1N6/8/8/8/4K3 w - - 0 1';
 
-  // 45cp loss allowed by aggressive/defensive/gimmicky (<=50), rejected by solid (<=40)
+  // 60cp loss rejected by aggressive/defensive/gimmicky (<=50) & accepted by chaotic (<=65); 66cp rejected by chaotic
+  const r60 = res([line('e1d1', 60, 1), line('b5c7', 0, 2)], forkW);
+  const ch60 = selectChaotic(r60, forkW);
+  assert.equal(ch60.fallback, false);
+  assert.equal(ch60.effectiveMode, 'chaotic');
+  assert.equal(uci(ch60), 'b5c7');
+  assert.equal(ch60.lossCp, 60);
+
+  assert.equal(uci(selectChaotic(res([line('e1d1', 65, 1), line('b5c7', 0, 2)], forkW), forkW)), 'b5c7');
+  const ch66 = selectChaotic(res([line('e1d1', 66, 1), line('b5c7', 0, 2)], forkW), forkW);
+  assert.equal(ch66.fallback, true);
+  assert.equal(ch66.fallbackReason, 'no-sound-alternative');
+  assert.equal(ch66.effectiveMode, 'orthodox');
+  assert.equal(uci(ch66), 'e1d1');
+
+  // 45cp loss allowed by aggressive/defensive/gimmicky (<=50)
   const r45 = res([
     line('d2d3', 30, 1),
-    line('f3g5', -15, 2), // loss 45 (aggressive)
-    line('e1g1', -15, 3), // loss 45 (defensive & solid!)
+    line('f3g5', -15, 2), // loss 45 (aggressive & chaotic)
+    line('e1g1', -15, 3), // loss 45 (defensive)
     line('a2a4', -15, 4), // loss 45 (gimmicky)
   ], italian);
   assert.equal(uci(selectAggressive(r45, italian)), 'f3g5');
   assert.equal(uci(selectDefensive(r45, italian)), 'e1g1');
   assert.equal(uci(selectGimmicky(r45, italian)), 'a2a4');
-  const solid45 = selectSolid(r45, italian);
-  assert.equal(solid45.fallback, true);
-  assert.equal(solid45.fallbackReason, 'no-sound-alternative');
-  assert.equal(solid45.effectiveMode, 'orthodox');
-  assert.equal(uci(solid45), 'd2d3');
-  assert.equal(solid45.line.multipv, 1);
 
-  // Within 40cp loss, Solid picks e1g1 when it outscores rank-1 quiet edge/weakening move
-  const solidFen = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
-  const r35 = res([line('h2h3', 35, 1), line('e1g1', 5, 2)], solidFen);
-  const solidPick = selectSolid(r35, solidFen);
-  assert.equal(solidPick.fallback, false);
-  assert.equal(solidPick.effectiveMode, 'solid');
-  assert.equal(uci(solidPick), 'e1g1');
+  // Merged Defensive picks solid/castle within budget over edge push
+  const r35 = res([line('h2h3', 35, 1), line('e1g1', 5, 2)], italian);
+  const defPick = selectDefensive(r35, italian);
+  assert.equal(defPick.fallback, false);
+  assert.equal(defPick.effectiveMode, 'defensive');
+  assert.equal(uci(defPick), 'e1g1');
 
-  // Never cross +300cp winning or -300cp losing decisive boundaries
+  // Never cross +300cp winning or -300cp losing decisive boundaries (incl. Chaotic!)
   const rWin = res([line('d2d3', 320, 1), line('f3g5', 285, 2), line('e1g1', 285, 3)], italian);
   assert.equal(selectAggressive(rWin, italian).fallback, true);
   assert.equal(selectDefensive(rWin, italian).fallbackReason, 'no-sound-alternative');
-  assert.equal(selectSolid(rWin, italian).fallbackReason, 'no-sound-alternative');
+  assert.equal(selectChaotic(rWin, italian).fallbackReason, 'no-sound-alternative');
 
-  const rHold = res([line('d2d3', -280, 1), line('e1g1', -310, 2)], italian);
+  const rHold = res([line('d2d3', -280, 1), line('f3g5', -310, 2), line('e1g1', -310, 3)], italian);
   assert.equal(selectDefensive(rHold, italian).fallback, true);
-  assert.equal(selectDefensive(rHold, italian).fallbackReason, 'no-sound-alternative');
+  assert.equal(selectChaotic(rHold, italian).fallbackReason, 'no-sound-alternative');
 
   // Forced mate (with no queen-promo/passed-pawn candidate) -> fallbackReason 'forced-mate' for all non-orthodox vibes
   const rMate = res([{ best: mv('c4f7'), evalCp: null, mate: 2, pv: ['c4f7'], multipv: 1 }, line('d2d3', 50, 2)], italian);
-  for (const mode of ['gimmicky', 'aggressive', 'defensive', 'solid', 'dominate']) {
+  for (const mode of ['defensive', 'aggressive', 'chaotic', 'gimmicky', 'dominate']) {
     const s = applyMode(mode, rMate, italian);
     assert.equal(s.fallback, true);
     assert.equal(s.fallbackReason, 'forced-mate');
@@ -427,7 +476,7 @@ test('6-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   // Single legal move -> fallbackReason 'single-move'
   const oneLegal = 'k7/8/1K6/2R5/8/8/8/8 b - - 0 1';
   const rOne = res([line('a8a7', -900, 1)], oneLegal);
-  for (const mode of ['aggressive', 'defensive', 'solid', 'dominate']) {
+  for (const mode of ['defensive', 'aggressive', 'chaotic', 'gimmicky', 'dominate']) {
     const s = applyMode(mode, rOne, oneLegal);
     assert.equal(s.fallback, true);
     assert.equal(s.fallbackReason, 'single-move');
@@ -435,36 +484,39 @@ test('6-vibe selection guardrails: 50/40 cp budgets, +-300 cp decisive boundary,
   }
 
   // Deterministic tie-breaks: smaller lossCp beats larger lossCp; equal score & equal lossCp -> lexicographic uci
-  const sym = '4k3/8/8/8/8/8/2P2P2/R3K3 w - - 0 30';
-  assert.equal(solidScore(sym, 'c2c3').score, solidScore(sym, 'f2f3').score);
-  assert.ok(solidScore(sym, 'c2c3').score >= SOLID.minScore);
-  const rTieLoss = res([line('a1a3', 10, 1), line('c2c3', -10, 2), line('f2f3', -5, 3)], sym);
-  assert.equal(uci(selectSolid(rTieLoss, sym)), 'f2f3', 'smaller lossCp breaks score tie');
-  const rTieLex = res([line('a1a3', 10, 1), line('f2f3', -5, 2), line('c2c3', -5, 3)], sym);
-  assert.equal(uci(selectSolid(rTieLex, sym)), 'c2c3', 'lexicographic UCI breaks equal score+loss tie');
+  const sym = '4k3/8/8/8/8/8/P6P/4K3 w - - 0 30';
+  assert.equal(defensiveScore(sym, 'a2a3').score, defensiveScore(sym, 'h2h3').score);
+  assert.ok(defensiveScore(sym, 'a2a3').score >= DEFENSIVE.minScore);
+  const rTieLoss = res([line('e1d1', 10, 1), line('a2a3', -10, 2), line('h2h3', -5, 3)], sym);
+  assert.equal(uci(selectDefensive(rTieLoss, sym)), 'h2h3', 'smaller lossCp breaks score tie');
+  const rTieLex = res([line('e1d1', 10, 1), line('h2h3', -5, 2), line('a2a3', -5, 3)], sym);
+  assert.equal(uci(selectDefensive(rTieLex, sym)), 'a2a3', 'lexicographic UCI breaks equal score+loss tie');
 });
 
-test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and solidScore/dominateScore handle null opts', () => {
+test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guardrails and defensiveScore/chaoticScore/dominateScore handle invalid opts', () => {
   const italian = 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4';
-  assert.doesNotThrow(() => solidScore(italian, 'b1c3', null));
-  assert.ok(solidScore(italian, 'b1c3', null).score > 0);
-  assert.doesNotThrow(() => solidScore(italian, 'b1c3', { topEvalCp: NaN }));
+  assert.doesNotThrow(() => defensiveScore(italian, 'b1c3', null));
+  assert.ok(defensiveScore(italian, 'b1c3', null).score > 0);
+  assert.doesNotThrow(() => defensiveScore(italian, 'b1c3', { topEvalCp: NaN }));
+  assert.doesNotThrow(() => chaoticScore(italian, null));
+  assert.equal(chaoticScore(italian, null), null);
   assert.doesNotThrow(() => dominateScore(italian, 'b1c3', null));
   assert.doesNotThrow(() => dominateScore(null, 'e2e4'));
   assert.equal(dominateScore(null, 'e2e4'), null);
   assert.equal(dominateScore('garbage', 'e2e4'), null);
 
   // 1) Candidate with NaN evalCp is skipped, never selected
-  const candNan = res([line('d2d3', 30, 1), line('a2a4', NaN, 2)], italian);
+  const candNan = res([line('d2d3', 30, 1), line('f3g5', NaN, 2), line('a2a4', NaN, 3)], italian);
   const s1 = applyMode('gimmicky', candNan, italian);
   assert.equal(s1.fallback, true);
   assert.equal(s1.effectiveMode, 'orthodox');
   assert.equal(uci(s1), 'd2d3');
+  assert.equal(applyMode('chaotic', candNan, italian).fallback, true);
   assert.equal(applyMode('dominate', res([line('d2d3', 600, 1), line('e7e8q', NaN, 2)], '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1'), '8/4P1k1/8/8/8/8/6K1/8 w - - 0 1').fallback, true);
 
   // 2) Top line with NaN evalCp must not promote a -900cp blunder line
-  const topNan = res([line('d2d3', NaN, 1), line('a2a4', -900, 2)], italian);
-  const s2 = applyMode('gimmicky', topNan, italian);
+  const topNan = res([line('d2d3', NaN, 1), line('f3g5', -900, 2)], italian);
+  const s2 = applyMode('chaotic', topNan, italian);
   assert.equal(s2.fallback, true);
   assert.equal(s2.fallbackReason, 'no-alternatives');
   assert.equal(s2.effectiveMode, 'orthodox');
@@ -475,6 +527,7 @@ test('regression: non-finite evalCp (NaN/Infinity/-Infinity) never bypasses guar
   const candInf = res([line('d2d3', 30, 1), line('f3g5', Infinity, 2), line('e1g1', -Infinity, 3)], italian);
   assert.equal(applyMode('aggressive', candInf, italian).fallback, true);
   assert.equal(applyMode('defensive', candInf, italian).fallback, true);
+  assert.equal(applyMode('chaotic', candInf, italian).fallback, true);
   assert.equal(applyMode('dominate', candInf, italian).fallback, true);
 });
 
@@ -1263,15 +1316,18 @@ test('WIDE_MULTIPV === 10 (with MAX_MULTIPV === 5); non-orthodox selectors inspe
   assert.equal(def10.fallback, false);
   assert.equal(uci(def10), 'e1g1');
 
-  // 4. Solid finds rank-8 O-O solid castling when lines 1-5 are loose/flank moves
-  const solRes = res([
-    line('a2a4', 30, 1), line('h2h3', 26, 2), line('a2a3', 22, 3), line('h2h4', 18, 4), line('b2b3', 16, 5),
-    line('g2g3', 14, 6), line('c2c3', 10, 7), line('e1g1', 12, 8), line('f3h4', 5, 9), line('g2g4', -90, 10),
+  // 4. Chaotic finds rank-8 Bg5 pin/tension in MultiPV=10 when lines 1-5 lack sharp threats (and legacy 'solid' routes to 'defensive')
+  const chRes = res([
+    line('a2a4', 30, 1), line('h2h3', 26, 2), line('a2a3', 22, 3), line('b2b3', 18, 4), line('c2c3', 16, 5),
+    line('g2g3', 14, 6), line('e1g1', 12, 7), line('c1g5', -25, 8), line('b1a3', 5, 9), line('g2g4', -90, 10),
   ], italianFen);
-  assert.equal(applyMode('solid', res(solRes.lines.slice(0, 5), italianFen), italianFen).fallback, true);
-  const sol10 = applyMode('solid', solRes, italianFen);
-  assert.equal(sol10.fallback, false);
-  assert.equal(uci(sol10), 'e1g1');
+  assert.equal(applyMode('chaotic', res(chRes.lines.slice(0, 5), italianFen), italianFen).fallback, true);
+  const ch10 = applyMode('chaotic', chRes, italianFen);
+  assert.equal(ch10.fallback, false);
+  assert.equal(ch10.effectiveMode, 'chaotic');
+  assert.equal(uci(ch10), 'c1g5');
+  assert.equal(applyMode('solid', chRes, italianFen).mode, 'defensive');
+  assert.equal(uci(applyMode('solid', chRes, italianFen)), 'e1g1');
 
   // 5. Dominate finds rank-8 queen promotion in < 350 cp evals when lines 1-5 are non-promoting moves
   const promoFen = '2b3k1/Ppp2ppp/3P4/8/8/8/4Q3/6K1 w - - 0 1';
@@ -1285,7 +1341,7 @@ test('WIDE_MULTIPV === 10 (with MAX_MULTIPV === 5); non-orthodox selectors inspe
   assert.equal(uci(dom10), 'a7a8q');
 });
 
-test('real Stockfish WASM (#72): MultiPV=10 surfaces sound non-orthodox move in ranks 6-10 where MultiPV=5 falls back', async () => {
+test('real Stockfish WASM (#72/#76): MultiPV=10 surfaces sound non-orthodox move in ranks 6-10 where MultiPV=5 falls back', async () => {
   const e = await realEngine();
   try {
     const italian5 = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
@@ -1301,6 +1357,10 @@ test('real Stockfish WASM (#72): MultiPV=10 surfaces sound non-orthodox move in 
     const top5Moves = new Set(r10.lines.slice(0, 5).map((l) => l.best.from + l.best.to + (l.best.promotion || '')));
     assert.equal(top5Moves.has(uci(s10)), false, `selected ${uci(s10)} must come from ranks 6-10`);
     assert.ok(s10.lossCp <= AGGRESSIVE.maxLossCp, `loss ${s10.lossCp}cp stays within soundness cap`);
+
+    const sCh10 = applyMode('chaotic', r10, italian5);
+    assert.ok(sCh10 && sCh10.move);
+    if (!sCh10.fallback) assert.ok(sCh10.lossCp <= CHAOTIC.maxLossCp, `chaotic loss ${sCh10.lossCp}cp stays <= ${CHAOTIC.maxLossCp}`);
 
     // Also verify movetime: 1000 wide search on START explores 10 lines cleanly
     const rStart10 = await e.analyze(START, { depth: 10, multipv: WIDE_MULTIPV });
@@ -1498,4 +1558,36 @@ test('PR #82 regressions: linear LVA SEE (<10ms 6v6, root promoDelta), safe pawn
     e.dispose();
   }
 });
+
+test('real Stockfish WASM (#76): Chaotic and merged Defensive stay sound and legacy "solid" resolves to "defensive"', { timeout: 120000 }, async () => {
+  const e = realEngine();
+  try {
+    const attackKside = 'r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 2 7';
+    const rAtk = await e.analyze(attackKside, { depth: 10, multipv: WIDE_MULTIPV });
+    const sCha = applyMode('chaotic', rAtk, attackKside);
+    assert.ok(sCha && sCha.move);
+    assert.equal(sCha.mode, 'chaotic');
+    if (!sCha.fallback) {
+      assert.ok(sCha.lossCp <= CHAOTIC.maxLossCp, `chaotic lossCp ${sCha.lossCp} <= ${CHAOTIC.maxLossCp}`);
+      assert.ok(chaoticScore(attackKside, uci(sCha)).score >= CHAOTIC.minScore);
+    }
+
+    const rIt = await e.analyze('r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4', { depth: 10, multipv: MAX_MULTIPV });
+    const sDef = applyMode('defensive', rIt, 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4');
+    const sSolCompat = applyMode('solid', rIt, 'r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4');
+    assert.equal(sSolCompat.mode, 'defensive');
+    assert.equal(uci(sSolCompat), uci(sDef), 'legacy "solid" produces identical selection to merged "defensive"');
+    if (!sDef.fallback) assert.ok(sDef.lossCp <= DEFENSIVE.maxLossCp);
+
+    const balancedMiddlegame = '3qk3/5ppp/2n2b2/8/8/2N2B2/5PPP/3QK3 w - - 0 1';
+    const rMid = await e.analyze(balancedMiddlegame, { depth: 10, multipv: WIDE_MULTIPV });
+    const sMidCha = applyMode('chaotic', rMid, balancedMiddlegame);
+    assert.ok(sMidCha && sMidCha.move);
+    assert.notEqual(uci(sMidCha), 'd1d8', 'Chaotic avoids dull equal queen trade when sharp play is within 65cp');
+    if (!sMidCha.fallback) assert.ok(sMidCha.lossCp <= CHAOTIC.maxLossCp);
+  } finally {
+    e.dispose();
+  }
+});
+
 
