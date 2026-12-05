@@ -427,6 +427,7 @@ test('content.js integration (#70): Dominate hides MATE IN X while targets remai
   try {
     let phase = 'targets';
     let analyzeCalls = 0;
+    const multipvOpts = [];
     const targetsRes = {
       best: { from: 'e2', to: 'e8', promotion: null },
       evalCp: null,
@@ -458,7 +459,11 @@ test('content.js integration (#70): Dominate hides MATE IN X while targets remai
     globalThis.chrome = api;
 
     content.__resetEngine(Promise.resolve({
-      analyze: async () => { analyzeCalls += 1; return phase === 'targets' ? targetsRes : clearedRes; },
+      analyze: async (_fen, opts) => {
+        analyzeCalls += 1;
+        multipvOpts.push(opts?.multipv ?? null);
+        return phase === 'targets' ? targetsRes : clearedRes;
+      },
       stop() {},
       dispose() {},
     }));
@@ -484,10 +489,13 @@ test('content.js integration (#70): Dominate hides MATE IN X while targets remai
     assert.equal(dom.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]'), 'Orthodox draws mate-seq');
 
-    // Switch to Dominate mid-turn (0 extra engine calls): promotes a8=Q and hides MATE IN X + mate-seq overlay
+    // Switch to Dominate mid-turn: immediately (0 ms) promotes a8=Q & hides MATE IN X, and upgrades search to MultiPV=10 once
     dom.doc.querySelector('[data-chessmate-vibe="dominate"]').click();
+    assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^a8=Q\b/);
+    assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'none', 'Dominate hides MATE IN X badge');
     await tick();
-    assert.equal(analyzeCalls, 1, 'Dominate switch re-renders from cache with 0 extra engine calls');
+    assert.equal(analyzeCalls, 2, 'Dominate switch upgrades cached MultiPV=5 position to MultiPV=10 once');
+    assert.deepEqual(multipvOpts, [5, 10]);
     assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^a8=Q\b/);
     assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'none', 'Dominate hides MATE IN X badge');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-mate-seq]'), null, 'Dominate hides mate-seq arrows');
@@ -508,10 +516,10 @@ test('content.js integration (#70): Dominate hides MATE IN X while targets remai
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
 
-    // Switching back to Orthodox immediately restores MATE IN 1 + mate-seq overlay
+    // Switching back to Orthodox immediately restores MATE IN 1 + mate-seq overlay with 0 extra engine calls
     dom.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
     await tick();
-    assert.equal(analyzeCalls, 1);
+    assert.equal(analyzeCalls, 2);
     assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^Qe8#/);
     assert.equal(dom.doc.querySelector('[data-chessmate-mate]').style.display, 'flex');
     assert.equal(dom.doc.querySelector('[data-chessmate-mate-badge]').textContent, 'MATE IN 1');

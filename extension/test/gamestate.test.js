@@ -826,6 +826,7 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
     set: async (obj) => { Object.assign(store, obj); },
   };
   let goCalls = 0;
+  const multipvOpts = [];
   const OrigWorker = globalThis.Worker;
   globalThis.Worker = class {
     constructor() { workersCreated++; }
@@ -834,7 +835,9 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
       if (s === 'uci') say('uciok');
       else if (s === 'isready') say('readyok');
       else if (s === 'stop') { workerStops++; say('bestmove b1c3'); }
-      else if (s.startsWith('go')) {
+      else if (s.startsWith('setoption name MultiPV value ')) {
+        multipvOpts.push(Number(s.slice('setoption name MultiPV value '.length).trim()));
+      } else if (s.startsWith('go')) {
         goCalls++;
         say('info depth 12 multipv 1 score cp 35 pv b1c3 d7d6');
         say('info depth 12 multipv 2 score cp 28 pv f3g5 g8h6');
@@ -901,13 +904,21 @@ test('lobby Vibe selector persists choice with zero engine/LLM/arrows and applie
     assert.equal(goCalls, 1);
     assert.match(moveOf(dom).textContent, /Ng5/, 'pre-selected Aggressive vibe recommends Ng5');
 
-    // Switching to Defensive during user turn re-renders immediately from cached MultiPV (no new engine search)
+    // Switching to Defensive during user turn re-renders immediately (0 ms) AND triggers MultiPV=10 upgrade search
     radios[3].click();
-    await tick();
-    assert.equal(goCalls, 1, 'vibe switch during user turn re-uses cached MultiPV');
     assert.equal(store['chessmate.mode'], 'defensive');
     assert.equal(radios[3].getAttribute('aria-checked'), 'true');
-    assert.match(moveOf(dom).textContent, /O-O/, 'Defensive vibe re-renders O-O from cache');
+    assert.match(moveOf(dom).textContent, /O-O/, 'Defensive vibe re-renders O-O immediately from cache');
+    await settle(clock, 100);
+    assert.equal(goCalls, 2, 'non-Orthodox switch on same turn upgrades search to MultiPV=10 once');
+    assert.deepEqual(multipvOpts, [5, 10]);
+
+    // Switching back to Orthodox or another non-Orthodox Vibe on the same turn triggers ZERO extra searches
+    radios[0].click();
+    await settle(clock, 100);
+    radios[4].click();
+    await settle(clock, 100);
+    assert.equal(goCalls, 2, 'subsequent same-turn switches reuse cached MultiPV=10 with 0 extra engine calls');
 
     watcher.stop();
   } finally {

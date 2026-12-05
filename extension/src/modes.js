@@ -1009,6 +1009,8 @@ export const MODES = {
 
 /** MultiPV the engine must run so every mode can be served from one cached analysis. */
 export const MAX_MULTIPV = Math.max(...Object.values(MODES).map((m) => m.multipv));
+/** Wider MultiPV used when re-evaluating on a same-turn Play mode switch. */
+export const WIDE_MULTIPV = 10;
 export const modeList = (lang = 'en') => {
   const l = normalizeLang(lang);
   return Object.values(MODES).map(({ id, label, title }) => ({
