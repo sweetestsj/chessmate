@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { COACHING_MODE_KEY } from '../src/feedback.js';
 import { SETTINGS_KEY } from '../src/rationale.js';
 import { LIVE_WARNING_KEY } from '../src/fairplay.js';
+import { HINT_LEVEL_KEY } from '../src/hints.js';
 import { MAX_MULTIPV } from '../src/modes.js';
 import { applyMove, legalMoves, positionKey, sanOf } from '../src/san.js';
 import { findOverlay } from '../src/overlay.js';
@@ -835,6 +836,348 @@ test('6. Real Stockfish WASM E2E: opponent turn predicts top-3 + ponders predict
   } finally {
     content.__resetEngine(null);
     try { eng.dispose(); } catch { /* ignore */ }
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('7. QA Regression 1A: toggling point -> mastermind on opponent turn while fen2 ponder is in-flight preserves fen2 without abort or restart', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on('unhandledRejection', onUnhandled);
+
+  const oppKey = positionKey(AFTER_E4_FEN);
+  const k1 = positionKey(FEN_AFTER_E5);
+  const k2 = positionKey(FEN_AFTER_C5);
+  const k3 = positionKey(FEN_AFTER_D5);
+
+  try {
+    const env = createTestEnv({ [COACHING_MODE_KEY]: 'point', [SETTINGS_KEY]: { useAi: false } });
+    globalThis.chrome = env.api;
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+
+    const calls = [];
+    let resolveFen2 = null;
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        const key = positionKey(fen);
+        calls.push({ key, multipv: opts?.multipv ?? 1 });
+        if (key === oppKey) return Promise.resolve(makeOppRes(['e7e5', 'c7c5', 'd7d5']));
+        if (key === k1) return Promise.resolve(makeReplyRes('g1f3', 30));
+        if (key === k2) {
+          return new Promise((resolve) => {
+            resolveFen2 = () => resolve(makeReplyRes('d2d4', 35));
+          });
+        }
+        return Promise.resolve(makeReplyRes('e4d5', 45));
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    dom.movePiece('e2', 'e4');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/9501' }, chromeApi: env.api, storage: env.storage,
+    });
+
+    await settle(clock, 300);
+    assert.equal(calls.filter((c) => c.key === k2).length, 1, 'fen2 ponder started once');
+    assert.equal(calls.some((c) => c.key === k3), false, 'fen3 waiting behind fen2');
+    assert.ok(typeof resolveFen2 === 'function');
+
+    // Toggle point -> mastermind while fen2 is still in-flight!
+    const sel = dom.doc.querySelector('[data-chessmate-coaching]');
+    sel.value = 'mastermind';
+    sel.dispatchEvent({ type: 'change', stopPropagation() {} });
+    await settle(clock, 200);
+
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-vision]'), 'mastermind Vision SVG rendered immediately');
+    assert.equal(calls.filter((c) => c.key === oppKey).length, 1, 'opp MultiPV=3 not re-run');
+    assert.equal(calls.filter((c) => c.key === k2).length, 1, 'fen2 analyze count stays 1 (no abort/restart)');
+    assert.equal(calls.some((c) => c.key === k3), false, 'fen3 waits for original fen2 completion');
+
+    resolveFen2();
+    await settle(clock, 200);
+    assert.equal(calls.filter((c) => c.key === k2).length, 1, 'fen2 total analyze count === 1');
+    assert.equal(calls.filter((c) => c.key === k3).length, 1, 'fen3 finishes cleanly afterwards');
+    assert.equal(unhandled.length, 0);
+    w.stop();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('8. QA Regression 1B: unrelated DOM highlight mutations inside wc-chess-board on same opp turn do NOT abort/restart in-flight ponder, while real oppKey/orient change DOES cancel', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const oppKey = positionKey(AFTER_E4_FEN);
+  const k1 = positionKey(FEN_AFTER_E5);
+  const k2 = positionKey(FEN_AFTER_C5);
+  const k3 = positionKey(FEN_AFTER_D5);
+
+  try {
+    const env = createTestEnv({ [COACHING_MODE_KEY]: 'full', [SETTINGS_KEY]: { useAi: false } });
+    globalThis.chrome = env.api;
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+
+    const calls = [];
+    let resolveFen2 = null;
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        const key = positionKey(fen);
+        calls.push({ key, multipv: opts?.multipv ?? 1 });
+        if (key === oppKey) return Promise.resolve(makeOppRes(['e7e5', 'c7c5', 'd7d5']));
+        if (key === k1) return Promise.resolve(makeReplyRes('g1f3', 30));
+        if (key === k2) {
+          return new Promise((resolve) => {
+            resolveFen2 = () => resolve(makeReplyRes('d2d4', 35));
+          });
+        }
+        return Promise.resolve(makeReplyRes('e4d5', 45));
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    dom.movePiece('e2', 'e4');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/9502' }, chromeApi: env.api, storage: env.storage,
+    });
+
+    await settle(clock, 300);
+    assert.equal(calls.filter((c) => c.key === k2).length, 1, 'fen2 started once');
+
+    // Append and remove chess.com highlight elements across multiple 120ms debounce cycles
+    const hl1 = el(dom, 'div', 'highlight square-52');
+    page.board.appendChild(hl1);
+    await settle(clock, 200);
+    page.board.removeChild(hl1);
+    await settle(clock, 200);
+    const hl2 = el(dom, 'div', 'highlight square-63');
+    page.board.appendChild(hl2);
+    await settle(clock, 200);
+
+    assert.equal(calls.filter((c) => c.key === k2).length, 1, 'fen2 analyze count === 1 after multiple highlight mutations');
+    assert.equal(calls.filter((c) => c.key === oppKey).length, 1, 'oppKey not re-analyzed');
+    assert.equal(calls.some((c) => c.key === k3), false);
+
+    resolveFen2();
+    await settle(clock, 200);
+    assert.equal(calls.filter((c) => c.key === k2).length, 1);
+    assert.equal(calls.filter((c) => c.key === k3).length, 1);
+
+    // Also verify actual oppKey change (undo + different move, staying !userTurn) cancels old ponder cleanly
+    page.board.removeChild(hl2);
+    dom.movePiece('e4', 'e2');
+    // Set to 1. d4 instead -> completely different oppFEN!
+    const d4Fen = applyMove(START_FEN, 'd2d4');
+    const d4Key = positionKey(d4Fen);
+    dom.movePiece('d2', 'd4');
+    // Update move list to just 'd4'
+    const moveNodes = [...dom.doc.querySelectorAll('.move .node-highlight-content')];
+    if (moveNodes[0]) moveNodes[0].textContent = 'd4';
+    await settle(clock, 200);
+    assert.ok(calls.some((c) => c.key === d4Key && c.multipv === 3), 'real oppKey change triggers new opp prediction');
+    w.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('9. QA Regression 2: mounting .game-over-modal-component inside 120ms debounce window while fen1 settles stops ponder & LLM prewarm immediately', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const oppKey = positionKey(AFTER_E4_FEN);
+  const k1 = positionKey(FEN_AFTER_E5);
+  const k2 = positionKey(FEN_AFTER_C5);
+  const k3 = positionKey(FEN_AFTER_D5);
+
+  try {
+    const env = createTestEnv({ [COACHING_MODE_KEY]: 'full', [SETTINGS_KEY]: { useAi: true, apiKey: 'sk-test' } });
+    globalThis.chrome = env.api;
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+
+    const calls = [];
+    let resolveFen1 = null;
+    content.__resetEngine(Promise.resolve({
+      analyze: (fen, opts) => {
+        const key = positionKey(fen);
+        calls.push({ key, multipv: opts?.multipv ?? 1 });
+        if (key === oppKey) return Promise.resolve(makeOppRes(['e7e5', 'c7c5', 'd7d5']));
+        if (key === k1) {
+          return new Promise((resolve) => {
+            resolveFen1 = () => resolve(makeReplyRes('g1f3', 30));
+          });
+        }
+        return Promise.resolve(makeReplyRes('d2d4', 35));
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const page = dom.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    dom.movePiece('e2', 'e4');
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: '/game/live/9503' }, chromeApi: env.api, storage: env.storage,
+    });
+
+    await settle(clock, 200);
+    assert.equal(calls.filter((c) => c.key === k1).length, 1, 'fen1 ponder in flight');
+    assert.ok(typeof resolveFen1 === 'function');
+
+    // Mount .game-over-modal-component BEFORE advancing 120ms (inside watchBoard debounce window!)
+    // and settle fen1 immediately while watcher.notify() has NOT yet fired.
+    dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Checkmate'));
+    resolveFen1();
+    await tick(); await tick();
+    await settle(clock, 40); // still < 120ms debounce window
+
+    assert.equal(calls.filter((c) => c.key === k2).length, 0, 'pre-debounce: fen2 must NOT start');
+    assert.equal(calls.filter((c) => c.key === k3).length, 0, 'pre-debounce: fen3 must NOT start');
+    assert.equal(env.llmExplainCalls, 0, 'pre-debounce: 0 LLM calls');
+
+    // Advance past 120ms debounce as well
+    await settle(clock, 250);
+    assert.equal(calls.filter((c) => c.key === k2).length, 0, 'post-debounce: fen2 count === 0');
+    assert.equal(calls.filter((c) => c.key === k3).length, 0, 'post-debounce: fen3 count === 0');
+    assert.equal(env.llmExplainCalls, 0, 'post-debounce: llmCalls === 0');
+    assert.equal(findOverlay(page.board), null);
+    w.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('10. QA Minor Notes: hintLevel === piece skips AI prewarm calls, and preempted bg-opp resets bgOppKey cleanly', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const oppKey = positionKey(AFTER_E4_FEN);
+  const k1 = positionKey(FEN_AFTER_E5);
+  const k2 = positionKey(FEN_AFTER_C5);
+  const k3 = positionKey(FEN_AFTER_D5);
+
+  try {
+    // A. hintLevel === 'piece' with useAi: true fires 0 LLM calls during ponder pre-warm and user-turn piece hint
+    const envPiece = createTestEnv({
+      [COACHING_MODE_KEY]: 'full',
+      [HINT_LEVEL_KEY]: 'piece',
+      [SETTINGS_KEY]: { useAi: true, apiKey: 'sk-test' },
+    });
+    globalThis.chrome = envPiece.api;
+    const domPiece = createDom();
+    const clockPiece = createClock();
+    globalThis.MutationObserver = domPiece.MutationObserver;
+
+    const callsPiece = [];
+    content.__resetEngine(Promise.resolve({
+      analyze: async (fen, opts) => {
+        const key = positionKey(fen);
+        callsPiece.push({ key, multipv: opts?.multipv ?? 1 });
+        if (key === oppKey) return makeOppRes(['e7e5', 'c7c5', 'd7d5']);
+        return makeReplyRes('g1f3', 30);
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const pagePiece = domPiece.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    domPiece.movePiece('e2', 'e4');
+    domPiece.body.appendChild(el(domPiece, 'button', 'abort-button', 'Abort'));
+
+    const wPiece = content.start(domPiece.doc, {
+      setTimer: clockPiece.setTimer, clearTimer: clockPiece.clearTimer, now: clockPiece.now,
+      loc: { pathname: '/game/live/9504' }, chromeApi: envPiece.api, storage: envPiece.storage,
+    });
+
+    await settle(clockPiece, 600);
+    assert.equal(callsPiece.length, 4, 'Stockfish still ponders all 3 branches');
+    assert.equal(envPiece.llmExplainCalls, 0, 'hintLevel === piece: 0 LLM calls during ponder pre-warm');
+
+    // Also test opp move -> user turn renders piece hint with 0 LLM calls & 0 extra SF calls
+    domPiece.movePiece('e7', 'e5');
+    pagePiece.addMove('e5');
+    await settle(clockPiece, 200);
+    assert.equal(callsPiece.length, 4, '0 extra Stockfish calls on predicted move');
+    assert.equal(envPiece.llmExplainCalls, 0, '0 LLM calls on piece hint user turn');
+    wPiece.stop();
+
+    // B. External preemption / rejection of low-priority bg-opp resets bgOppKey so later notify can retry cleanly
+    const envRetry = createTestEnv({ [COACHING_MODE_KEY]: 'point', [SETTINGS_KEY]: { useAi: false } });
+    globalThis.chrome = envRetry.api;
+    const domRetry = createDom();
+    const clockRetry = createClock();
+    globalThis.MutationObserver = domRetry.MutationObserver;
+
+    let oppAttempts = 0;
+    content.__resetEngine(Promise.resolve({
+      analyze: async (fen, opts) => {
+        const key = positionKey(fen);
+        if (key === oppKey && (opts?.multipv ?? 1) === 3) {
+          oppAttempts++;
+          if (oppAttempts === 1) {
+            throw Object.assign(new Error('preempted'), { name: 'DroppedError' });
+          }
+          return makeOppRes(['e7e5', 'c7c5', 'd7d5']);
+        }
+        return makeReplyRes('g1f3', 30);
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const pageRetry = domRetry.makeLivePage({ moveListEmpty: false, moves: ['e4'] });
+    domRetry.movePiece('e2', 'e4');
+    domRetry.body.appendChild(el(domRetry, 'button', 'abort-button', 'Abort'));
+
+    const wRetry = content.start(domRetry.doc, {
+      setTimer: clockRetry.setTimer, clearTimer: clockRetry.clearTimer, now: clockRetry.now,
+      loc: { pathname: '/game/live/9505' }, chromeApi: envRetry.api, storage: envRetry.storage,
+    });
+
+    await settle(clockRetry, 250);
+    assert.equal(oppAttempts, 1, 'initial bg-opp dropped');
+
+    // Trigger same-turn watcher notify (e.g. DOM highlight) -> must NOT get stuck with stale bgOppKey!
+    pageRetry.board.appendChild(el(domRetry, 'div', 'highlight square-52'));
+    await settle(clockRetry, 300);
+    assert.equal(oppAttempts, 2, 'bgOppKey was cleared on DroppedError so bg-opp retried cleanly');
+    wRetry.stop();
+  } finally {
+    content.__resetEngine();
     globalThis.chrome = prevChrome;
     globalThis.MutationObserver = prevMO;
   }

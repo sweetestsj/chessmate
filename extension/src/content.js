@@ -473,6 +473,8 @@ export function start(doc = document, opts = {}) {
         refreshBlunderBanner();
         if (isSuggestionAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
       }
+      if (next === 'piece') aiPrewarmEpoch++;
+      else prewarmCachedBgAi(lastState);
       saveHintLevel(id, storage);
     },
     onControlsFoldChange: (folded) => {
@@ -555,41 +557,80 @@ export function start(doc = document, opts = {}) {
   let blunderReady = typeof storage?.get !== 'function';
   let blunderTouched = false;
   const isPointCoaching = () => !disabled && active && coachingModeReady && coachingMode === 'point';
-  const isBgPrecomputeAllowed = () => !disabled && active && coachingModeReady && coachingMode !== 'disabled';
+  const isLiveGameActive = () => Boolean(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
+  const isBgPrecomputeAllowed = () => !disabled && active && coachingModeReady && coachingMode !== 'disabled' && isLiveGameActive();
   const canRunEngine = () => !disabled && coachingModeReady && (
-    (active && coachingMode !== 'disabled')
+    (active && coachingMode !== 'disabled' && isLiveGameActive())
     || (postGameActive && coachingMode === 'post_game')
   );
   engineGuard = canRunEngine;
 
+  let bgUserGen = 0;
   let bgUserKey = null;
+  let bgUserOrient = null;
+  let bgUserPath = null;
+  let bgOppGen = 0;
   let bgOppKey = null;
+  let bgOppOrient = null;
+  let bgOppPath = null;
   let bgOppInFlightKey = null;
   let ponderGen = 0;
   let ponderKey = null;
+  let ponderOrient = null;
+  let ponderPath = null;
   let aiPrewarmEpoch = 0;
+
+  const stateOrient = (state = lastState) => (state ? orientation(state.className || board?.className || '') : null);
+  const hasOppScopeChanged = (state) => {
+    const key = curPosKey(state);
+    const orient = stateOrient(state);
+    const path = safePathname(loc);
+    if (!key) return true;
+    if (bgOppKey && (bgOppKey !== key || (bgOppOrient && bgOppOrient !== orient) || (bgOppPath && bgOppPath !== path))) return true;
+    if (ponderKey && (ponderKey !== key || (ponderOrient && ponderOrient !== orient) || (ponderPath && ponderPath !== path))) return true;
+    if (visionInFlightPhase === 'vision' && visionInFlightKey && visionInFlightKey !== key) return true;
+    return false;
+  };
+  const hasUserScopeChanged = (state) => {
+    const key = curPosKey(state);
+    const orient = stateOrient(state);
+    const path = safePathname(loc);
+    if (!key) return true;
+    if (bgUserKey && (bgUserKey !== key || (bgUserOrient && bgUserOrient !== orient) || (bgUserPath && bgUserPath !== path))) return true;
+    return false;
+  };
 
   function cancelPonder() {
     ponderGen++;
     ponderKey = null;
+    ponderOrient = null;
+    ponderPath = null;
     try { scheduler.cancelTag?.('ponder'); } catch { /* ignore */ }
   }
 
-  function cancelBgPrecompute({ dropUser = true, dropOpp = true, clearAi = false } = {}) {
+  function cancelBgPrecompute({ dropUser = true, dropOpp = true, dropPonder = dropOpp, clearAi = false } = {}) {
     if (clearAi) {
       aiPrewarmEpoch++;
       try { aiCache.clear(); } catch { /* ignore */ }
     }
     if (dropUser) {
+      bgUserGen++;
       bgUserKey = null;
+      bgUserOrient = null;
+      bgUserPath = null;
       try { scheduler.cancelTag?.('bg-user'); } catch { /* ignore */ }
     }
     if (dropOpp) {
+      bgOppGen++;
       bgOppKey = null;
+      bgOppOrient = null;
+      bgOppPath = null;
       bgOppInFlightKey = null;
       try { scheduler.cancelTag?.('bg-opp'); } catch { /* ignore */ }
     }
-    cancelPonder();
+    if (dropPonder) {
+      cancelPonder();
+    }
   }
 
   function computeExplainContext(res, fen) {
@@ -615,7 +656,7 @@ export function start(doc = document, opts = {}) {
   }
 
   function prewarmAiForResult(res, fen) {
-    if (!useAi || !isBgPrecomputeAllowed() || !res?.best || !fen) return;
+    if (!useAi || !hintLevelReady || hintLevel === 'piece' || !isBgPrecomputeAllowed() || !res?.best || !fen) return;
     const ctx = computeExplainContext(res, fen);
     if (!ctx || ctx.isBook || !ctx.moveKey) return;
     if (aiCache.has(ctx.moveKey)) return;
@@ -626,7 +667,7 @@ export function start(doc = document, opts = {}) {
     const p = requestRationale(input, { sendMessage: send, fallback: fallbackText });
     cachePendingAi(ctx.moveKey, p);
     p.then((r) => {
-      if (epoch !== aiPrewarmEpoch || !isBgPrecomputeAllowed()) {
+      if (epoch !== aiPrewarmEpoch || hintLevel === 'piece' || !isBgPrecomputeAllowed()) {
         if (aiCache.get(ctx.moveKey)?.promise === p) aiCache.delete(ctx.moveKey);
         return;
       }
@@ -638,50 +679,10 @@ export function start(doc = document, opts = {}) {
     });
   }
 
-  function precomputeUserTurn(state = lastState) {
-    if (!isBgPrecomputeAllowed() || !board || !state || !state.userTurn || !state.fen) return;
-    const fen = state.fen;
-    const key = positionKey(fen) || fen;
-    if (!key) return;
-    const cached = scheduler.lookup(fen, MAX_MULTIPV);
-    if (cached?.res && cached.res.best) {
-      bgUserKey = key;
-      if (scoreOf(cached.res) && coachingMode !== 'post_game') {
-        lastEvalSnapshot = { fen, key, res: cached.res };
-        syncEvalBar(state);
-      }
-      if (useAi) prewarmAiForResult(cached.res, fen);
-      return;
-    }
-    if (bgUserKey === key) return;
-    bgUserKey = key;
-    scheduler.get(fen, { movetime: 800, multipv: MAX_MULTIPV, priority: 'low', tag: 'bg-user', dropOnPreempt: true })
-      .then((res) => {
-        const freshState = board ? safe(() => readState(board, doc)) : null;
-        const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
-        if (!isBgPrecomputeAllowed() || !freshActive || !freshState?.userTurn || curPosKey(freshState) !== key) return;
-        if (!res || !res.best) return;
-        if (scoreOf(res) && coachingMode !== 'post_game') {
-          lastEvalSnapshot = { fen, key, res };
-          syncEvalBar(freshState);
-        }
-        if (useAi) prewarmAiForResult(res, fen);
-      })
-      .catch(() => {
-        if (bgUserKey === key) bgUserKey = null;
-      });
-  }
-
-  async function runSpeculativePonder(oppFen, oppRes, myOppKey) {
-    if (!isBgPrecomputeAllowed() || !board || !oppFen || !oppRes || !myOppKey) return;
-    const curState = safe(() => readState(board, doc)) || lastState;
-    if (!curState || curState.userTurn || curPosKey(curState) !== myOppKey) return;
-    if (ponderKey === myOppKey) return;
-    const myPonderGen = ++ponderGen;
-    ponderKey = myOppKey;
-    const lines = Array.isArray(oppRes.lines) && oppRes.lines.length
+  function extractPonderTargets(oppFen, oppRes) {
+    const lines = Array.isArray(oppRes?.lines) && oppRes.lines.length
       ? oppRes.lines.slice(0, 3)
-      : (oppRes.best ? [{ best: oppRes.best }] : []);
+      : (oppRes?.best ? [{ best: oppRes.best }] : []);
     const targets = [];
     const seenKeys = new Set();
     for (const line of lines) {
@@ -699,13 +700,111 @@ export function start(doc = document, opts = {}) {
       targets.push({ fen: nextFen, key: nextKey });
       if (targets.length >= 3) break;
     }
+    return targets;
+  }
+
+  function prewarmCachedBgAi(state = lastState) {
+    if (!useAi || !hintLevelReady || hintLevel === 'piece' || !isBgPrecomputeAllowed() || !state?.fen) return;
+    if (state.userTurn) {
+      if (!isSuggestionAllowed()) {
+        const hit = scheduler.lookup(state.fen, MAX_MULTIPV)?.res;
+        if (hit?.best) prewarmAiForResult(hit, state.fen);
+      }
+      return;
+    }
+    const oppHit = (visionResult?.key === curPosKey(state) ? visionResult.res : null)
+      || scheduler.lookup(state.fen, 3)?.res;
+    if (!oppHit) return;
+    for (const target of extractPonderTargets(state.fen, oppHit)) {
+      const hit = scheduler.lookup(target.fen, MAX_MULTIPV)?.res;
+      if (hit?.best) prewarmAiForResult(hit, target.fen);
+    }
+  }
+
+  function precomputeUserTurn(state = lastState) {
+    if (!isBgPrecomputeAllowed() || !board || !state || !state.userTurn || !state.fen) return;
+    const fen = state.fen;
+    const key = positionKey(fen) || fen;
+    const orient = stateOrient(state);
+    const path = safePathname(loc);
+    if (!key) return;
+    const cached = scheduler.lookup(fen, MAX_MULTIPV);
+    if (cached?.res && cached.res.best) {
+      bgUserGen++;
+      bgUserKey = key;
+      bgUserOrient = orient;
+      bgUserPath = path;
+      if (scoreOf(cached.res) && coachingMode !== 'post_game') {
+        lastEvalSnapshot = { fen, key, res: cached.res };
+        syncEvalBar(state);
+      }
+      if (useAi) prewarmAiForResult(cached.res, fen);
+      return;
+    }
+    if (bgUserKey === key && bgUserOrient === orient && bgUserPath === path) return;
+    const myUserGen = ++bgUserGen;
+    bgUserKey = key;
+    bgUserOrient = orient;
+    bgUserPath = path;
+    scheduler.get(fen, { movetime: 800, multipv: MAX_MULTIPV, priority: 'low', tag: 'bg-user', dropOnPreempt: true })
+      .then((res) => {
+        if (myUserGen !== bgUserGen) return;
+        const freshState = board ? safe(() => readState(board, doc)) : null;
+        const freshActive = isLiveGameActive();
+        if (!isBgPrecomputeAllowed() || !freshActive || !freshState?.userTurn || curPosKey(freshState) !== key || stateOrient(freshState) !== orient || safePathname(loc) !== path) {
+          bgUserKey = null;
+          bgUserOrient = null;
+          bgUserPath = null;
+          return;
+        }
+        if (!res || !res.best) {
+          bgUserKey = null;
+          bgUserOrient = null;
+          bgUserPath = null;
+          return;
+        }
+        if (scoreOf(res) && coachingMode !== 'post_game') {
+          lastEvalSnapshot = { fen, key, res };
+          syncEvalBar(freshState);
+        }
+        if (useAi) prewarmAiForResult(res, fen);
+      })
+      .catch(() => {
+        if (myUserGen !== bgUserGen) return;
+        bgUserKey = null;
+        bgUserOrient = null;
+        bgUserPath = null;
+      });
+  }
+
+  async function runSpeculativePonder(oppFen, oppRes, myOppKey) {
+    if (!isBgPrecomputeAllowed() || !board || !oppFen || !oppRes || !myOppKey) return;
+    const curState = safe(() => readState(board, doc)) || lastState;
+    const myOppOrient = stateOrient(curState);
+    const myOppPath = safePathname(loc);
+    if (!curState || curState.userTurn || curPosKey(curState) !== myOppKey) return;
+    if (ponderKey === myOppKey && ponderOrient === myOppOrient && ponderPath === myOppPath) return;
+    cancelPonder();
+    const myPonderGen = ++ponderGen;
+    ponderKey = myOppKey;
+    ponderOrient = myOppOrient;
+    ponderPath = myOppPath;
+    const targets = extractPonderTargets(oppFen, oppRes);
     for (const target of targets) {
       const stillValid = () => {
         if (myPonderGen !== ponderGen || !isBgPrecomputeAllowed() || !board) return false;
+        if (safePathname(loc) !== myOppPath) return false;
         const cur = safe(() => readState(board, doc)) || lastState;
-        return Boolean(cur && !cur.userTurn && curPosKey(cur) === myOppKey);
+        return Boolean(cur && !cur.userTurn && curPosKey(cur) === myOppKey && stateOrient(cur) === myOppOrient);
       };
-      if (!stillValid()) return;
+      if (!stillValid()) {
+        if (myPonderGen === ponderGen) {
+          ponderKey = null;
+          ponderOrient = null;
+          ponderPath = null;
+        }
+        return;
+      }
       const cached = scheduler.lookup(target.fen, MAX_MULTIPV);
       if (cached?.res && cached.res.best) {
         if (useAi) prewarmAiForResult(cached.res, target.fen);
@@ -719,9 +818,21 @@ export function start(doc = document, opts = {}) {
           tag: 'ponder',
           dropOnPreempt: true,
         });
-        if (!stillValid()) return;
+        if (!stillValid()) {
+          if (myPonderGen === ponderGen) {
+            ponderKey = null;
+            ponderOrient = null;
+            ponderPath = null;
+          }
+          return;
+        }
         if (useAi && res?.best) prewarmAiForResult(res, target.fen);
       } catch (e) {
+        if (myPonderGen === ponderGen) {
+          ponderKey = null;
+          ponderOrient = null;
+          ponderPath = null;
+        }
         if (!stillValid()) return;
         if (e && (e.name === 'AbortError' || e.name === 'DroppedError')) return;
       }
@@ -732,10 +843,15 @@ export function start(doc = document, opts = {}) {
     if (!isBgPrecomputeAllowed() || !board || !state || state.userTurn || !state.fen) return;
     const fen = state.fen;
     const oppKey = curPosKey(state);
+    const orient = stateOrient(state);
+    const path = safePathname(loc);
     if (!oppKey) return;
     const cached = scheduler.lookup(fen, 3);
     if (cached?.res && (cached.res.best || cached.res.lines?.length)) {
+      bgOppGen++;
       bgOppKey = oppKey;
+      bgOppOrient = orient;
+      bgOppPath = path;
       bgOppInFlightKey = null;
       if (scoreOf(cached.res) && coachingMode !== 'post_game') {
         lastEvalSnapshot = { fen, key: oppKey, res: cached.res };
@@ -744,25 +860,42 @@ export function start(doc = document, opts = {}) {
       runSpeculativePonder(fen, cached.res, oppKey);
       return;
     }
-    if (bgOppKey === oppKey) return;
+    if (bgOppKey === oppKey && bgOppOrient === orient && bgOppPath === path) return;
+    const myOppGen = ++bgOppGen;
     bgOppKey = oppKey;
+    bgOppOrient = orient;
+    bgOppPath = path;
     bgOppInFlightKey = oppKey;
     scheduler.get(fen, { movetime: 700, multipv: 3, priority: 'low', tag: 'bg-opp', dropOnPreempt: true })
       .then((res) => {
+        if (myOppGen !== bgOppGen) return;
         if (bgOppInFlightKey === oppKey) bgOppInFlightKey = null;
         const freshState = board ? safe(() => readState(board, doc)) : null;
-        const freshActive = !!(board && safe(() => evaluateGameState(doc, loc, { board, win, now }).active));
-        if (!isBgPrecomputeAllowed() || !freshActive || !freshState || freshState.userTurn || curPosKey(freshState) !== oppKey) return;
-        if (!res || (!res.best && !res.lines?.length)) return;
+        const freshActive = isLiveGameActive();
+        if (!isBgPrecomputeAllowed() || !freshActive || !freshState || freshState.userTurn || curPosKey(freshState) !== oppKey || stateOrient(freshState) !== orient || safePathname(loc) !== path) {
+          bgOppKey = null;
+          bgOppOrient = null;
+          bgOppPath = null;
+          return;
+        }
+        if (!res || (!res.best && !res.lines?.length)) {
+          bgOppKey = null;
+          bgOppOrient = null;
+          bgOppPath = null;
+          return;
+        }
         if (scoreOf(res) && coachingMode !== 'post_game') {
           lastEvalSnapshot = { fen, key: oppKey, res };
           syncEvalBar(freshState);
         }
         runSpeculativePonder(fen, res, oppKey);
       })
-      .catch((e) => {
+      .catch(() => {
+        if (myOppGen !== bgOppGen) return;
         if (bgOppInFlightKey === oppKey) bgOppInFlightKey = null;
-        if (bgOppKey === oppKey && e && e.name !== 'AbortError' && e.name !== 'DroppedError') bgOppKey = null;
+        bgOppKey = null;
+        bgOppOrient = null;
+        bgOppPath = null;
       });
   }
 
@@ -1472,11 +1605,13 @@ export function start(doc = document, opts = {}) {
     hintLevelReady = true;
     if (disabled) return;
     if (!hintLevelTouched && lvl) setHintLevel(lvl, { redraw: false });
+    if (hintLevel === 'piece') aiPrewarmEpoch++;
     if (!wasReady || hintLevel !== prev) refreshBlunderBanner();
     if (isSuggestionAllowed() && (!lastState || lastState.userTurn) && (!wasReady || hintLevel !== prev)) {
       suggestions?.redraw();
       if (suggestions.hasResult) updateBar(true, computeBarStatus());
     }
+    if (hintLevel !== 'piece') prewarmCachedBgAi(lastState);
   }).catch(() => {
     const wasReady = hintLevelReady;
     hintLevelReady = true;
@@ -1485,21 +1620,18 @@ export function start(doc = document, opts = {}) {
       suggestions?.redraw();
       if (suggestions.hasResult) updateBar(true, computeBarStatus());
     }
+    if (!disabled) prewarmCachedBgAi(lastState);
   });
   try {
     getSettings(storage).then((s) => {
       if (!s || disabled) return;
+      const prevUseAi = useAi;
       useAi = Boolean(s.useAi);
-      if (useAi && isBgPrecomputeAllowed() && lastState?.fen) {
-        if (lastState.userTurn) {
-          if (!isSuggestionAllowed()) {
-            const hit = scheduler.lookup(lastState.fen, MAX_MULTIPV)?.res;
-            if (hit?.best) prewarmAiForResult(hit, lastState.fen);
-          }
-        } else if (ponderKey === curPosKey(lastState)) {
-          ponderKey = null;
+      if (useAi && !prevUseAi && isBgPrecomputeAllowed() && lastState?.fen) {
+        prewarmCachedBgAi(lastState);
+        if (!lastState.userTurn && ponderKey !== curPosKey(lastState)) {
           if (isMastermind()) syncVision(lastState);
-          else { bgOppKey = null; scheduleOppPredictionAndPonder(lastState); }
+          else scheduleOppPredictionAndPonder(lastState);
         }
       }
     }).catch(() => {});
@@ -1534,21 +1666,18 @@ export function start(doc = document, opts = {}) {
         refreshBlunderBanner();
         if (isSuggestionAllowed() && (!lastState || lastState.userTurn)) suggestions?.redraw();
       }
+      if (next === 'piece') aiPrewarmEpoch++;
+      else prewarmCachedBgAi(lastState);
     });
     if (ch?.[SETTINGS_KEY]) safe(() => {
       useAi = Boolean(ch[SETTINGS_KEY].newValue?.useAi);
       aiPrewarmEpoch++;
       aiCache.clear();
       if (useAi && isBgPrecomputeAllowed() && lastState?.fen) {
-        if (lastState.userTurn) {
-          if (!isSuggestionAllowed()) {
-            const hit = scheduler.lookup(lastState.fen, MAX_MULTIPV)?.res;
-            if (hit?.best) prewarmAiForResult(hit, lastState.fen);
-          }
-        } else {
-          ponderKey = null;
+        prewarmCachedBgAi(lastState);
+        if (!lastState.userTurn && ponderKey !== curPosKey(lastState)) {
           if (isMastermind()) syncVision(lastState);
-          else { bgOppKey = null; scheduleOppPredictionAndPonder(lastState); }
+          else scheduleOppPredictionAndPonder(lastState);
         }
       }
     });
@@ -2188,11 +2317,13 @@ export function start(doc = document, opts = {}) {
           recordedOrient = orientation(lastState.className || '');
         }
         if (lastState?.userTurn) {
-          cancelBgPrecompute({ dropUser: false, dropOpp: true });
+          cancelBgPrecompute({ dropUser: hasUserScopeChanged(lastState), dropOpp: true });
           precomputeUserTurn(lastState);
         } else if (lastState && !lastState.userTurn) {
-          cancelBgPrecompute({ dropUser: true, dropOpp: false });
+          cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(lastState) });
           scheduleOppPredictionAndPonder(lastState);
+        } else {
+          cancelBgPrecompute({ dropUser: true, dropOpp: true });
         }
       } else {
         cancelBgPrecompute({ clearAi: !postGameActive });
@@ -2229,22 +2360,26 @@ export function start(doc = document, opts = {}) {
         syncLive(true);
         if (lastState) {
           if (lastState.userTurn) {
-            cancelBgPrecompute({ dropUser: false, dropOpp: true });
+            cancelBgPrecompute({ dropUser: hasUserScopeChanged(lastState), dropOpp: true });
             precomputeUserTurn(lastState);
           } else {
-            cancelBgPrecompute({ dropUser: true, dropOpp: false });
+            cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(lastState) });
             scheduleOppPredictionAndPonder(lastState);
           }
           tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
+        } else {
+          cancelBgPrecompute({ dropUser: true, dropOpp: true });
         }
         syncPointHintButton(lastState);
         syncEvalBar(lastState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
+        cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else {
+        cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
       }
@@ -2257,9 +2392,11 @@ export function start(doc = document, opts = {}) {
       const cur = safe(() => readState(board, doc)) || lastState;
       if (cur) lastState = cur;
       if (lastState?.userTurn) {
-        cancelBgPrecompute({ dropUser: false, dropOpp: true });
+        cancelBgPrecompute({ dropUser: hasUserScopeChanged(lastState), dropOpp: true });
       } else if (lastState) {
-        cancelBgPrecompute({ dropUser: true, dropOpp: false });
+        cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(lastState) });
+      } else {
+        cancelBgPrecompute({ dropUser: true, dropOpp: true });
       }
       refreshBlunderBanner();
       syncBanner(true);
@@ -2682,10 +2819,10 @@ export function start(doc = document, opts = {}) {
           }
           clearAssistUiOnly({ clearRecap: false });
           if (lastState?.userTurn) {
-            cancelBgPrecompute({ dropUser: false, dropOpp: true });
+            cancelBgPrecompute({ dropUser: hasUserScopeChanged(lastState), dropOpp: true });
             precomputeUserTurn(lastState);
           } else if (lastState && !lastState.userTurn) {
-            cancelBgPrecompute({ dropUser: true, dropOpp: false });
+            cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(lastState) });
             scheduleOppPredictionAndPonder(lastState);
           } else {
             cancelBgPrecompute({ dropUser: true, dropOpp: true });
@@ -2709,10 +2846,10 @@ export function start(doc = document, opts = {}) {
           }
           if (lastState) {
             if (lastState.userTurn) {
-              cancelBgPrecompute({ dropUser: false, dropOpp: true });
+              cancelBgPrecompute({ dropUser: hasUserScopeChanged(lastState), dropOpp: true });
               precomputeUserTurn(lastState);
             } else {
-              cancelBgPrecompute({ dropUser: true, dropOpp: false });
+              cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(lastState) });
               scheduleOppPredictionAndPonder(lastState);
             }
             tracker.observe({ fen: lastState.fen, moves: lastState.moves, orient: orientation(lastState.className) });
@@ -2727,9 +2864,9 @@ export function start(doc = document, opts = {}) {
         }
         const preState = safe(() => readState(board, doc)) || null;
         if (preState?.userTurn) {
-          cancelBgPrecompute({ dropUser: false, dropOpp: true });
+          cancelBgPrecompute({ dropUser: hasUserScopeChanged(preState), dropOpp: true });
         } else if (preState) {
-          cancelBgPrecompute({ dropUser: true, dropOpp: false });
+          cancelBgPrecompute({ dropUser: true, dropOpp: hasOppScopeChanged(preState) });
         } else {
           cancelBgPrecompute({ dropUser: true, dropOpp: true });
         }
