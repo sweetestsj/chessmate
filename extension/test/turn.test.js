@@ -164,3 +164,30 @@ test('moveText ignores HTML comment nodes, avoids doubling figurine letters, and
   assert.equal(moveText(mkEl('div', {}, [fig('R', [txt('axb8')])])), 'Raxb8');
   assert.equal(moveText(mkEl('div', {}, [txt('e8='), fig('Q'), txt('+')])), 'e8=Q+');
 });
+
+test('createTurnController renders immediately via peek without scheduling timer or calling analyze', () => {
+  let state = { fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1', userTurn: true };
+  let analyzeCalls = 0;
+  let scheduledTimers = 0;
+  const shown = [];
+  let clears = 0;
+  const cachedRes = { best: { from: 'e7', to: 'e5' }, evalCp: 20, lines: [{ best: { from: 'e7', to: 'e5' }, evalCp: 20 }] };
+
+  const ctrl = createTurnController({
+    getState: () => state,
+    peek: (fen) => (fen === state.fen ? cachedRes : null),
+    analyze: async () => { analyzeCalls++; return cachedRes; },
+    onArrow: (best, res, fen) => shown.push({ best, res, fen }),
+    onClear: () => clears++,
+    setTimer: () => { scheduledTimers++; return 1; },
+    clearTimer: () => {},
+  });
+
+  ctrl.notify();
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].best.to, 'e5');
+  assert.equal(scheduledTimers, 0);
+  assert.equal(analyzeCalls, 0);
+  assert.equal(clears, 0);
+});
+

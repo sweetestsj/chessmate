@@ -428,27 +428,29 @@ test('Issue #72 Point Coaching revealed hint: Play mode switch re-renders immedi
     });
     await settle(clock, 400);
 
-    // Before revealing Hint next move: switching Play mode must make ZERO Stockfish calls
-    assert.equal(calls.length, 0);
+    // Before revealing Hint next move: background MultiPV=5 precomputed, switching Play mode triggers 0 Stockfish calls and displays 0 UI!
+    assert.equal(calls.filter((c) => c.multipv === 5).length, 1, 'Point mode precomputes MultiPV=5 in background');
+    const callsBeforeVibeSwitch = calls.length;
     dom.doc.querySelector('[data-chessmate-vibe="gimmicky"]').click();
     await settle(clock, 200);
-    assert.equal(calls.length, 0, 'unrevealed Point mode mode-switch makes 0 engine calls');
+    assert.equal(calls.length, callsBeforeVibeSwitch, 'unrevealed Point mode mode-switch makes 0 engine calls');
+    assert.equal(arrowMoveOf(page.board), null, 'unrevealed Point mode renders 0 suggestion arrows');
     dom.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
     await tick();
 
-    // Reveal one-shot hint -> runs MultiPV=5 Orthodox c3
+    // Reveal one-shot hint -> renders immediately from cached MultiPV=5 (0 extra Stockfish calls!)
+    const callsBeforeHintReveal = calls.length;
     findPanel(dom.doc).querySelector('[data-chessmate-point-hint]').click();
     await tick(); await tick();
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].multipv, MAX_MULTIPV);
+    assert.equal(calls.length, callsBeforeHintReveal, 'cached Hint next move hits 0ms cache with 0 extra Stockfish calls');
     assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^c3\b/);
     assert.equal(arrowMoveOf(page.board), 'c2c3');
 
     // Switch to Aggressive -> instant re-render (0 ms), launches MultiPV=10, updates to rank-8 Qh5!
     dom.doc.querySelector('[data-chessmate-vibe="aggressive"]').click();
     await tick();
-    assert.equal(calls.length, 2);
-    assert.equal(calls[1].multipv, WIDE_MULTIPV);
+    assert.equal(calls.length, callsBeforeHintReveal + 1);
+    assert.equal(calls[callsBeforeHintReveal].multipv, WIDE_MULTIPV);
     resolveWide();
     await tick(); await tick();
     assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^Qh5\b/);
@@ -463,7 +465,7 @@ test('Issue #72 Point Coaching revealed hint: Play mode switch re-renders immedi
     await tick();
     assert.match(dom.doc.querySelector('[data-chessmate-move]').textContent, /^h3\b/);
     assert.equal(arrowMoveOf(page.board), 'h2h3');
-    assert.equal(calls.length, 2, 'Point mode caches MultiPV=10 for subsequent Play mode switches');
+    assert.equal(calls.length, callsBeforeHintReveal + 1, 'Point mode caches MultiPV=10 for subsequent Play mode switches');
 
     w.stop();
   } finally {

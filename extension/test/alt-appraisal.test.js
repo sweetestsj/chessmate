@@ -415,11 +415,11 @@ test('content.js E2E: cached MultiPV reuse, exact match suppression, low-priorit
     assert.equal(analyzeCalls.length, 1, 'initial MultiPV turn analysis ran once');
     assert.ok(dom.doc.querySelector('[data-chessmate-move]')?.textContent.includes('e4'), 'Orthodox recommends e4');
 
-    // 1. User plays d4 (in cached MultiPV lines, good alternative) -> 0 extra engine calls!
+    // 1. User plays d4 (in cached MultiPV lines -> 0 multipv=1 blunder backfill calls; opp turn runs bg-opp + ponder)
     const callsBeforeD4 = analyzeCalls.length;
     page.playMove('d2', 'd4', 'd4');
     await settle(clock, 400);
-    assert.equal(analyzeCalls.length, callsBeforeD4, 'cached MultiPV alt runs 0 extra Stockfish calls');
+    assert.ok(!analyzeCalls.slice(callsBeforeD4).some((c) => (c.multipv ?? 1) === 1), 'cached MultiPV alt runs 0 blunder backfill calls');
     const b1 = dom.doc.querySelector('[data-chessmate-banner]');
     assert.ok(b1, 'alt_good banner rendered');
     assert.equal(b1.getAttribute('data-chessmate-banner'), 'alt_good');
@@ -429,11 +429,12 @@ test('content.js E2E: cached MultiPV reuse, exact match suppression, low-priorit
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-marks]') || null, null, 'alt_good draws 0 blunder marks');
 
     // Live EN -> KO -> EN toggle updates active alt_good banner with 0 engine calls
+    const callsBeforeLangAlt = analyzeCalls.length;
     dom.doc.querySelector('[data-chessmate-lang]').click();
     await tick();
     assert.equal(b1.textContent, '대안 수 (d4): 좋은 선택 — e4에 버금가는 수입니다!'.replace(/^/, '✓ '));
     assert.equal(b1.getAttribute('aria-label'), '대안 수 평가');
-    assert.equal(analyzeCalls.length, callsBeforeD4, 'EN->KO toggle runs 0 Stockfish calls');
+    assert.equal(analyzeCalls.length, callsBeforeLangAlt, 'EN->KO toggle runs 0 Stockfish calls');
     dom.doc.querySelector('[data-chessmate-lang]').click();
     await tick();
     assert.equal(b1.textContent, '✓ Alternative (d4): strong choice — on par with e4!');
@@ -456,11 +457,11 @@ test('content.js E2E: cached MultiPV reuse, exact match suppression, low-priorit
     await settle(clock, 500);
     assert.ok(dom.doc.querySelector('[data-chessmate-move]')?.textContent.includes('Nf3'), 'Move 3 recommends Nf3');
 
-    // 3. User plays Nc3 (cached inaccuracy in MultiPV=5) -> 0 extra engine calls, alt_inaccuracy banner!
+    // 3. User plays Nc3 (cached inaccuracy in MultiPV=5 -> 0 multipv=1 blunder backfill calls, opp turn runs bg-opp + ponder!)
     const callsBeforeNc3 = analyzeCalls.length;
     page.playMove('b1', 'c3', 'Nc3');
     await settle(clock, 400);
-    assert.equal(analyzeCalls.length, callsBeforeNc3, 'cached inaccuracy alt runs 0 extra Stockfish calls');
+    assert.ok(!analyzeCalls.slice(callsBeforeNc3).some((c) => (c.multipv ?? 1) === 1), 'cached inaccuracy alt runs 0 blunder backfill calls');
     assert.equal(b1.getAttribute('data-chessmate-banner'), 'alt_inaccuracy');
     assert.equal(b1.getAttribute('data-chessmate-banner-severity'), 'inaccuracy');
     assert.equal(b1.style.display, 'block');
@@ -511,11 +512,12 @@ test('content.js E2E: cached MultiPV reuse, exact match suppression, low-priorit
     const beforeA3 = analyzeCalls.length;
     pageB.playMove('a2', 'a3', 'a3');
     await settle(clockB, 500);
-    const lowCalls = analyzeCalls.slice(beforeA3);
-    assert.equal(lowCalls.length, 1, 'outside-top-5 move runs 1 low-priority Stockfish eval');
-    assert.equal(lowCalls[0].multipv, 1);
+    const a3Key = positionKey(fenAfterA3OutOfTop);
+    const lowCalls = analyzeCalls.slice(beforeA3).filter((c) => c.key === a3Key);
+    assert.equal(lowCalls.length, 1, 'outside-top-5 move runs 1 shared low-priority Stockfish eval on played position');
+    assert.ok(lowCalls[0].multipv === 1 || lowCalls[0].multipv === 3);
     assert.equal(lowCalls[0].movetime, 700);
-    assert.equal(lowCalls[0].key, positionKey(fenAfterA3OutOfTop));
+    assert.equal(lowCalls[0].key, a3Key);
     const bB = domB.doc.querySelector('[data-chessmate-banner]');
     assert.equal(bB?.getAttribute('data-chessmate-banner'), 'alt_inaccuracy');
     assert.equal(bB?.textContent, '💡 Alternative (a3): playable, slightly less accurate than e4.');
@@ -761,10 +763,11 @@ test('Real Stockfish WASM E2E: MultiPV=5 cache reuse, exact match silence, low-p
     domB.movePiece(outUci.slice(0, 2), outUci.slice(2, 4));
     pageB.addMove(outSan);
     await waitUntil(clockB, () => sfCalls.length > beforeOutCalls && domB.doc.querySelector('[data-chessmate-banner]')?.style?.display === 'block', { timeoutMs: 15000 });
-    const lowBackfill = sfCalls.slice(beforeOutCalls);
-    assert.equal(lowBackfill.length, 1, 'outside top-5 triggers exactly 1 low-priority Stockfish call');
-    assert.equal(lowBackfill[0].multipv, 1);
+    const outKey = positionKey(applyMove(e4e5Fen, outUci));
+    const lowBackfill = sfCalls.slice(beforeOutCalls).filter((c) => c.key === outKey);
+    assert.equal(lowBackfill.length, 1, 'outside top-5 triggers 1 shared low-priority Stockfish call on the played position');
     assert.equal(lowBackfill[0].movetime, 700);
+    assert.ok(lowBackfill[0].multipv === 1 || lowBackfill[0].multipv === 3);
     const bB = domB.doc.querySelector('[data-chessmate-banner]');
     assert.ok(['alt_good', 'alt_inaccuracy', 'user_soft', 'user'].includes(bB.getAttribute('data-chessmate-banner')));
     assert.equal(domB.runaway, false);

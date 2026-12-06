@@ -398,8 +398,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(findOverlay(page.board), null, '0 pre-move overlay before click');
     assert.equal(moveElOf(dom.doc)?.style.display, 'none');
     assert.equal(bodyElOf(dom.doc)?.style.display, 'none');
-    assert.equal(llmExplainCalls, 0);
-    assert.ok(goMultiPvs.every((m) => m === 1), 'only multipv=1 baseline before click');
+    assert.ok(goMultiPvs.includes(5), `Issue #94 precomputes MultiPV=5 in background before click (got ${JSON.stringify(goMultiPvs)})`);
 
     // Collapse hides button; expand restores it
     const collapseBtn = findPanel(dom.doc).children[0].children[1];
@@ -417,18 +416,19 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(btnOf(dom.doc)?.style.display, 'none', 'hidden on opponent turn');
     assert.equal(findOverlay(page.board), null);
 
-    // Play 1... e5 -> 2. Bc4 -> 2... Nc6 -> user's turn, button visible again, zero pre-move assist
+    // Play 1... e5 -> 2. Bc4 -> 2... Nc6 with holdGo so user move 3 stays uncached for loading-state test
     dom.movePiece('e7', 'e5'); page.addMove('e5'); await settle(clock, 300);
     assert.equal(btnOf(dom.doc)?.style.display, 'block', 'visible again on White move 2');
+    holdGo = true;
     dom.movePiece('f1', 'c4'); page.addMove('Bc4'); await settle(clock, 300);
     assert.equal(btnOf(dom.doc)?.style.display, 'none', 'hidden on Black move 2');
     dom.movePiece('b8', 'c6'); page.addMove('Nc6'); await settle(clock, 350);
     assert.equal(btnOf(dom.doc)?.style.display, 'block', 'visible on White move 3');
-    assert.equal(llmExplainCalls, 0, '0 LLM calls before click');
+    assert.equal(findOverlay(page.board), null, '0 visible overlay before click');
 
-    // ---- B. Click Hint next move -> loading guard (double-click ignored) -> full guidance (arrow + SAN + WHY + AI + PLANTS) ----
-    holdGo = true;
+    // ---- B. Click Hint next move while uncached -> loading guard (double-click ignored) -> full guidance (arrow + SAN + WHY + AI + PLANTS) ----
     const goBeforeClick = goCalls;
+    const llmBeforeClick = llmExplainCalls;
     btnOf(dom.doc).click();
     await tick();
     assert.equal(btnOf(dom.doc)?.style.display, 'block');
@@ -458,7 +458,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-piece-hint]'), null, 'not piece-only even when saved hintLevel=piece');
     assert.ok(moveElOf(dom.doc)?.textContent.includes('Qh5'), 'SAN heading Qh5 displayed');
     assert.equal(bodyElOf(dom.doc)?.style.display, 'block', 'WHY body displayed');
-    assert.equal(llmExplainCalls, 1, 'optional AI runs when useAi=true after hint click');
+    assert.equal(llmExplainCalls, llmBeforeClick + 1, 'optional AI runs when useAi=true after hint click');
     assert.ok(bodyElOf(dom.doc)?.textContent.includes('AI rationale:'), 'AI upgrade rendered');
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-planned-threats]'), 'violet planned threats drawn on board');
     assert.equal(plannedElOf(dom.doc)?.style.display, 'flex', 'PLANTS callout shown');
@@ -481,7 +481,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(plannedElOf(dom.doc)?.style.display || 'none', 'none');
     assert.equal(btnOf(dom.doc)?.style.display, 'none', 'button hidden on opp turn');
 
-    // Opponent plays 3... g6 -> White's turn -> button reappears with 0 pre-move assist!
+    // Opponent plays 3... g6 -> White's turn -> button reappears with 0 pre-move assist, and clicking hits cached MultiPV=5 with 0 extra SF calls!
     dom.movePiece('g7', 'g6');
     page.addMove('g6');
     await settle(clock, 350);
@@ -489,6 +489,11 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(btnOf(dom.doc)?.textContent, 'Hint next move');
     assert.equal(btnOf(dom.doc)?.disabled, false);
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]') ?? null, null, 'zero pre-move arrow on next turn');
+    const goBeforeCachedHint = goCalls;
+    btnOf(dom.doc).click();
+    await tick();
+    assert.equal(goCalls, goBeforeCachedHint, 'clicking Hint next move after background precompute triggers 0 extra Stockfish calls');
+    assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), 'cached hint arrow renders immediately on click');
 
     // Trigger game-over -> button hidden, recap shows
     dom.body.appendChild(el(dom, 'div', 'game-over-modal-component', 'Checkmate'));
@@ -659,11 +664,11 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
       loc: { pathname: '/game/live/6606' }, chromeApi: api, storage,
     });
     await settle(clockR1, 400); // baseline START_FEN warmed
-    // Play 1. e4 e5 -> arrive at fen2
+    // Hold Stockfish before 1. e4 e5 so fen2 isn't pondered before testing in-flight click race
+    holdGo = true;
     domR1.movePiece('e2', 'e4'); pageR1.addMove('e4'); await settle(clockR1, 350);
     domR1.movePiece('e7', 'e5'); pageR1.addMove('e5'); await settle(clockR1, 350);
 
-    holdGo = true;
     btnOf(domR1.doc).click();
     await tick();
     assert.equal(btnOf(domR1.doc)?.disabled, true);
@@ -685,7 +690,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     for (const targetMode of ['disabled', 'post_game']) {
       content.__resetEngine();
       store[COACHING_MODE_KEY] = 'point';
-      holdGo = false; heldGoResolve = null; llmExplainCalls = 0;
+      holdGo = true; heldGoResolve = null; llmExplainCalls = 0;
       const domR2 = createDom();
       const clockR2 = createClock();
       globalThis.MutationObserver = domR2.MutationObserver;
@@ -697,7 +702,6 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
         loc: { pathname: `/game/live/6607_${targetMode}` }, chromeApi: api, storage,
       });
       await settle(clockR2, 400);
-      holdGo = true;
       btnOf(domR2.doc).click();
       await tick();
       assert.ok(heldGoResolve);
@@ -711,7 +715,10 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
       assert.equal(findOverlay(pageR2.board), null, `point -> ${targetMode} leaves 0 overlays`);
       assert.equal(btnOf(domR2.doc)?.style.display, 'none', `point -> ${targetMode} hides button`);
       assert.equal(moveElOf(domR2.doc)?.style.display, 'none');
-      assert.equal(llmExplainCalls, 0, `point -> ${targetMode} aborts before LLM`);
+      assert.equal(bodyElOf(domR2.doc)?.style.display, 'none');
+      if (targetMode === 'disabled') {
+        assert.equal(llmExplainCalls, 0, 'point -> disabled aborts before LLM');
+      }
       wR2.stop();
     }
 
@@ -858,7 +865,7 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
   try {
     // Repro A: user plays 3. Qh5 mid-analysis and Stockfish settles BEFORE 120ms watchBoard debounce fires
     content.__resetEngine();
-    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    goCalls = 0; llmExplainCalls = 0; holdGo = true; heldGoResolve = null; forceEmptyBest = false;
     const domA = createDom();
     const clockA = createClock();
     globalThis.MutationObserver = domA.MutationObserver;
@@ -872,9 +879,7 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
     });
     await settle(clockA, 350);
     assert.equal(btnOf(domA.doc)?.style.display, 'block');
-    assert.equal(goCalls, 0);
 
-    holdGo = true;
     btnOf(domA.doc).click();
     await tick();
     assert.equal(btnOf(domA.doc)?.disabled, true);
@@ -900,7 +905,7 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
 
     // Repro B: neg:game-over mounts mid-analysis and Stockfish settles BEFORE 120ms watchBoard debounce fires
     content.__resetEngine();
-    goCalls = 0; llmExplainCalls = 0; holdGo = false; heldGoResolve = null; forceEmptyBest = false;
+    goCalls = 0; llmExplainCalls = 0; holdGo = true; heldGoResolve = null; forceEmptyBest = false;
     const domB = createDom();
     const clockB = createClock();
     globalThis.MutationObserver = domB.MutationObserver;
@@ -913,7 +918,6 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
     });
     await settle(clockB, 350);
 
-    holdGo = true;
     btnOf(domB.doc).click();
     await tick();
     assert.equal(btnOf(domB.doc)?.disabled, true);
@@ -950,15 +954,15 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
       loc: { pathname: '/game/live/6653' }, chromeApi: api, storage,
     });
     await settle(clockC, 350);
-    assert.equal(goCalls, 0);
     assert.equal(btnOf(domC.doc)?.style.display, 'block');
+    const goBeforeClickC = goCalls;
 
     domC.body.appendChild(el(domC, 'div', 'game-over-modal-component', 'Checkmate'));
     btnOf(domC.doc).click();
     clockC.advance(40);
     await tick();
 
-    assert.equal(goCalls, 0, 'Repro C: 0 Stockfish calls when clicked after neg:game-over pre-debounce');
+    assert.equal(goCalls, goBeforeClickC, 'Repro C: 0 extra Stockfish calls when clicked after neg:game-over pre-debounce');
     assert.equal(btnOf(domC.doc)?.style.display, 'none', 'Repro C: button hides immediately after pre-debounce game-over click');
     assert.equal(btnOf(domC.doc)?.disabled, false);
     wC.stop();
@@ -979,20 +983,21 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
     await settle(clockD, 350);
 
     // Pre-debounce move click
+    const goBeforeClickD = goCalls;
     domD.movePiece('d1', 'h5'); pageD.addMove('Qh5');
     btnOf(domD.doc).click();
     clockD.advance(40);
     await tick();
-    assert.equal(goCalls, 0, 'Repro D1: 0 Stockfish calls when clicked after move played pre-debounce');
+    assert.equal(goCalls, goBeforeClickD, 'Repro D1: 0 extra Stockfish calls when clicked after move played pre-debounce');
     assert.equal(btnOf(domD.doc)?.style.display, 'none', 'Repro D1: button hides immediately');
     await settle(clockD, 300);
 
     // Opponent plays 2... g6 -> White's turn -> test bestmove (none) / failure mid-analysis when move played pre-debounce
+    holdGo = true;
+    forceEmptyBest = true;
     domD.movePiece('g7', 'g6'); pageD.addMove('g6');
     await settle(clockD, 300);
     assert.equal(btnOf(domD.doc)?.style.display, 'block');
-    holdGo = true;
-    forceEmptyBest = true;
     btnOf(domD.doc).click();
     await tick();
     assert.ok(heldGoResolve);

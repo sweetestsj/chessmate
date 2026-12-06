@@ -551,16 +551,17 @@ test('content.js E2E: TACTIC +X amber badge & dimmed SVG sequence, planned-threa
       loc: { pathname: '/game/live/8304' }, chromeApi: apiPt, storage: apiPt.storage.local,
     });
     await settle(clockPt, 600);
-    assert.ok(ptMultipvCalls.every((m) => m === 1), `Point mode runs 0 MultiPV=5 suggestion searches pre-move (got ${JSON.stringify(ptMultipvCalls)})`);
+    assert.ok(ptMultipvCalls.includes(5), `Point mode precomputes MultiPV=5 in background cleanly (got ${JSON.stringify(ptMultipvCalls)})`);
     assert.equal(findOverlay(pagePt.board), null, 'Point mode hides tactic-seq pre-move');
     assert.equal(domPt.doc.querySelector('[data-chessmate-tactic]'), null, 'Point mode hides TACTIC +X pre-move');
 
+    const callsBeforeHintClick = ptMultipvCalls.length;
     const hintBtn = domPt.doc.querySelector('[data-chessmate-point-hint]');
     assert.ok(hintBtn && hintBtn.style.display === 'block', 'Hint next move button visible');
     hintBtn.click();
     await tick();
-    await settle(clockPt, 400);
-    assert.ok(ptMultipvCalls.includes(5), 'Hint next move triggers MultiPV=5 search');
+    await settle(clockPt, 50);
+    assert.equal(ptMultipvCalls.length, callsBeforeHintClick, 'Hint next move renders immediately from cached MultiPV=5 with 0 extra engine calls');
     assert.equal(domPt.doc.querySelector('[data-chessmate-tactic-badge]')?.textContent, 'TACTIC +5');
     assert.ok(findOverlay(pagePt.board)?.querySelector('[data-chessmate-tactic-seq]'));
     const callsAtReveal = ptMultipvCalls.length;

@@ -660,12 +660,14 @@ test('content.js regression: blunderAlerts: false from start AND mid-game toggle
     dom1.movePiece('b8', 'c6'); page1.addMove('Nc6');
     await settle(clock1, 1000);
 
-    // Zero extra low-priority backfill searches (only user-turn fens[0], fens[2], fens[4] were analyzed)
-    assert.equal(goFens.includes(k(g.fens[1])), false, 'no low-priority engine call on fens[1]');
-    assert.equal(goFens.includes(k(g.fens[3])), false, 'no low-priority engine call on fens[3]');
-    assert.deepEqual(goFens, [k(g.fens[0]), k(g.fens[2]), k(g.fens[4])]);
+    // No low-priority blunder calls run (zero blunder marks/banners), while Issue #94 opp-turn precompute runs cleanly for opponent turns fens[1]/fens[3]
+    assert.equal(findOverlay(page1.board)?.querySelector('[data-chessmate-marks]') || null, null, 'blunderAlerts: false -> no blunder marks on game end');
+    assert.equal(goFens.includes(k(g.fens[0])), true);
+    assert.equal(goFens.includes(k(g.fens[2])), true);
+    assert.equal(goFens.includes(k(g.fens[4])), true);
 
-    // Trigger neg:game-over -> POST-GAME RECAP STILL APPEARS!
+    // Trigger neg:game-over -> POST-GAME RECAP STILL APPEARS with 0 post-game Stockfish calls!
+    const goBeforeRecap1 = goFens.length;
     const modal1 = el(dom1, 'div', 'game-over-modal-component', 'Black Won by Resignation');
     dom1.body.appendChild(modal1);
     await settle(clock1, 500);
@@ -674,7 +676,7 @@ test('content.js regression: blunderAlerts: false from start AND mid-game toggle
     assert.ok(rec1 && rec1.style.display === 'flex', 'POST-GAME RECAP shown when blunderAlerts is false');
     assert.match(rec1.textContent, /Move 2: Qh5\?\?/);
     assert.match(dom1.doc.querySelector('[data-chessmate-recap-stats]')?.textContent || '', /\d+% · ~\d+/);
-    assert.equal(goFens.length, 3, 'zero post-game Stockfish calls');
+    assert.equal(goFens.length, goBeforeRecap1, 'zero post-game Stockfish calls');
     w1.stop();
 
     // Case 2: blunderAlerts starts true, user blunders (banner + marks shown), then toggled OFF mid-game
@@ -710,17 +712,15 @@ test('content.js regression: blunderAlerts: false from start AND mid-game toggle
     assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]') || null, null, 'blunder marks cleared immediately when toggled off');
     assert.equal(dom2.doc.querySelector('[data-chessmate-banner]')?.style.display, 'none', 'blunder banner cleared immediately when toggled off');
 
-    // Play 2... Nc6 3. Qxf7+ after toggling off -> zero low-priority backfill on fens[3]/fens[5], moves still recorded
-    const goCountAtToggle = goFens.length;
+    // Play 2... Nc6 3. Qxf7+ after toggling off -> zero blunder marks & banners, moves still recorded
     dom2.movePiece('b8', 'c6'); page2.addMove('Nc6');
     await settle(clock2, 1000);
     dom2.pieces.f7.remove();
     dom2.movePiece('h5', 'f7'); page2.addMove('Qxf7+');
     await settle(clock2, 600);
 
-    assert.equal(goFens.slice(goCountAtToggle).includes(k(g.fens[3])), false, 'no low-priority backfill on fens[3] after toggle off');
-    assert.equal(goFens.slice(goCountAtToggle).includes(k(g.fens[5])), false, 'no low-priority backfill on fens[5] after toggle off');
     assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]') || null, null, 'still no blunder marks after toggle off');
+    assert.ok(!dom2.doc.querySelector('[data-chessmate-banner]') || dom2.doc.querySelector('[data-chessmate-banner]').style.display === 'none', 'still no blunder banner after toggle off');
 
     // Game over -> POST-GAME RECAP shows with moves from both before (Qh5??) and after (Qxf7+) toggle off!
     dom2.body.appendChild(el(dom2, 'div', 'game-over-modal-component', 'Checkmate'));

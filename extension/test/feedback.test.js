@@ -648,21 +648,23 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     dom.movePiece('h5', 'f7'); page.addMove('Qxf7+');
     await settle(clock, 600);
 
-    // STRICT ZERO LIVE ASSISTANCE checks
-    assert.equal(workersCreated, 0, 'ZERO Stockfish workers loaded during self-play');
-    assert.equal(goCalls, 0, 'ZERO Stockfish go calls during self-play');
-    assert.equal(llmExplainCalls, 0, 'ZERO live LLM calls during self-play');
+    // STRICT ZERO LIVE ASSISTANCE checks (Issue #94 runs background precompute in active post_game with ZERO visible UI/warnings/recap)
+    assert.ok(workersCreated >= 1, 'Issue #94 precomputes in background during active post_game');
+    assert.ok(goCalls >= 1, 'Issue #94 runs background prediction/precomputation during active post_game');
     assert.equal(llmPostGameCalls, 0, 'ZERO post-game LLM calls before game over');
     assert.equal(findOverlay(page.board), null, 'ZERO board arrows/hints/threats/blunder marks');
     assert.equal(findBanner(dom.doc), null, 'ZERO fair-play banner during self-play');
     assert.equal(dom.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'ZERO red live-game warning in self-play');
     assert.equal(dom.doc.querySelector('[data-chessmate-banner]')?.style.display || 'none', 'none', 'ZERO blunder banner');
+    assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.style.display, 'none', 'ZERO live SAN heading shown in post_game');
+    assert.equal(dom.doc.querySelector('[data-chessmate-body]')?.style.display, 'none', 'ZERO live WHY body shown in post_game');
     assert.equal(dom.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
     assert.equal(dom.doc.querySelector('[role="radiogroup"]')?.style.display, 'none', 'Vibe row hidden in self-play');
     assert.equal(dom.doc.querySelector('[data-chessmate-coaching-row]')?.style.display, 'flex', 'Coaching selector remains reachable');
 
     // Trigger neg:game-over -> shows loading, analyzes game with Stockfish, upgrades takeaway with Gemini
     holdGo = true;
+    const goBeforeGameOver = goCalls;
     const modal = el(dom, 'div', 'game-over-modal-component', 'Checkmate');
     dom.body.appendChild(modal);
     await settle(clock, 200);
@@ -671,7 +673,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.ok(recapLoading && recapLoading.style.display === 'flex');
     assert.equal(recapLoading.getAttribute('data-chessmate-recap-loading'), 'true');
     assert.match(recapLoading.textContent, /Analyzing game…/);
-    assert.equal(workersCreated, 1, 'Stockfish spawned ONLY after game over');
+    assert.equal(workersCreated, 1, 'single shared Stockfish worker reused for post-game recap');
 
     // Release sequential searches cleanly
     holdGo = false;
@@ -683,8 +685,8 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     }
     await settle(clock, 400);
 
-    assert.ok(goCalls >= 5 && goCalls <= 6, `analyzed unique FENs sequentially (got ${goCalls})`);
-    assert.equal(llmExplainCalls, 0, 'still zero live explain calls');
+    const postGameGoCalls = goCalls - goBeforeGameOver;
+    assert.ok(postGameGoCalls >= 5 && postGameGoCalls <= 6, `analyzed unique FENs sequentially after game over (got ${postGameGoCalls})`);
     assert.equal(llmPostGameCalls, 1, 'enhanced takeaway via explainPostGame when useAi: true');
     assert.equal(findOverlay(page.board), null, 'still zero board overlays post-game');
     assert.equal(dom.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none');
@@ -729,7 +731,8 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
       loc: { pathname: '/game/live/2902' }, chromeApi: api, storage,
     });
     await settle(clockB, 400);
-    assert.equal(goCalls, 0);
+    assert.ok(goCalls >= 1, 'Issue #94 background precompute runs during active post_game with useAi: false');
+    assert.equal(llmExplainCalls, 0, 'zero live LLM calls when useAi: false');
 
     domB.body.appendChild(el(domB, 'div', 'game-over-modal-component', 'Black Won by Resignation'));
     await settle(clockB, 500);
@@ -755,17 +758,18 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     });
     await settle(clockC, 300);
 
+    const goBeforeModalC = goCalls;
     const modalC = el(domC, 'div', 'game-over-modal-component', 'Checkmate');
     domC.body.appendChild(modalC);
     await settle(clockC, 200);
-    assert.equal(goCalls, 1, 'started first FEN analysis');
+    assert.equal(goCalls, goBeforeModalC + 1, 'started first post-game FEN analysis');
     assert.equal(domC.doc.querySelector('[data-chessmate-recap]')?.getAttribute('data-chessmate-recap-loading'), 'true');
 
     // Dismiss × mid-analysis -> cancels immediately, stops worker, never shows recap or calls LLM
     domC.doc.querySelector('[data-chessmate-recap-dismiss]').click();
     await settle(clockC, 300);
     assert.ok(stops >= 1, 'dismiss mid-analysis stops running Stockfish search');
-    assert.equal(goCalls, 1, 'no further FENs analyzed after dismiss');
+    assert.equal(goCalls, goBeforeModalC + 1, 'no further FENs analyzed after dismiss');
     assert.equal(llmPostGameCalls, 0, 'no LLM call after dismiss');
     assert.equal(domC.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none');
 
@@ -780,7 +784,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     // New game starts (modal removed -> ev.active becomes true)
     modalC2.remove();
     await settle(clockC, 300);
-    assert.equal(goCalls, goBeforeNewGame, 'new game cancels post-game FEN queue');
+    assert.ok(goCalls <= goBeforeNewGame + 1, 'new game cancels post-game FEN queue (at most 1 active precompute)');
     assert.equal(llmPostGameCalls, 0, 'new game prevents stale post-game LLM call');
     assert.equal(domC.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none', 'loading card cleared on new game');
     wC.stop();
@@ -806,11 +810,12 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     });
     await settle(clockE, 300);
 
-    // E1: Hold Stockfish on FEN #1, click panel toggle OFF -> must stop worker, abort remaining FENs, prevent LLM, and clear card
+    // E1: Hold Stockfish on post-game FEN #1, click panel toggle OFF -> must stop worker, abort remaining post-game FENs, prevent LLM, and clear card
+    const goBeforeModalE1 = goCalls;
     const modalE1 = el(domE, 'div', 'game-over-modal-component', 'Checkmate');
     domE.body.appendChild(modalE1);
     await settle(clockE, 200);
-    assert.equal(goCalls, 1, 'E1: started Stockfish FEN #1');
+    assert.equal(goCalls, goBeforeModalE1 + 1, 'E1: started Stockfish post-game FEN #1');
     assert.equal(domE.doc.querySelector('[data-chessmate-recap]')?.getAttribute('data-chessmate-recap-loading'), 'true');
 
     const selE1 = domE.doc.querySelector('[data-chessmate-coaching]');
@@ -826,7 +831,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     await settle(clockE, 400);
 
     assert.ok(stops >= 1, 'E1: toggle-off mid-Stockfish sends stop to worker');
-    assert.equal(goCalls, 1, 'E1: toggle-off mid-Stockfish aborts queued FENs');
+    assert.equal(goCalls, goBeforeModalE1 + 1, 'E1: toggle-off mid-Stockfish aborts queued post-game FENs');
     assert.equal(llmPostGameCalls, 0, 'E1: toggle-off mid-Stockfish skips post-game LLM');
     assert.equal(store[COACHING_MODE_KEY], 'full', 'E1: persists coachingMode full');
     assert.equal(store[FEEDBACK_MODE_KEY], false, 'E1: syncs legacy feedbackMode false');
@@ -918,14 +923,16 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
 
     resolveFeedbackGet({ [FEEDBACK_MODE_KEY]: true });
     await settle(clockD, 500);
-    assert.equal(workersCreated, 0, 'settled feedbackMode: true still 0 Stockfish');
+    assert.ok(goCalls >= 1, 'settled feedbackMode: true precomputes silently in background');
     assert.equal(findOverlay(pageD.board), null, 'settled feedbackMode: true still 0 overlays');
+    assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display || 'none', 'none', 'settled feedbackMode: true still 0 live warning');
     assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
 
-    // Live storage.onChanged toggles feedbackMode OFF mid-game -> live assistance starts cleanly (liveWarning remains off by default)
+    // Live storage.onChanged toggles feedbackMode OFF mid-game -> instant 0-call live assistance! (liveWarning remains off by default)
+    const goBeforeToggleOff = goCalls;
     for (const fn of deferredListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: false } }, 'local');
     await settle(clockD, 600);
-    assert.ok(goCalls >= 1, 'toggling feedbackMode OFF mid-game resumes live analysis');
+    assert.equal(goCalls, goBeforeToggleOff, 'toggling feedbackMode OFF mid-game renders immediately from cached precompute (0 extra Stockfish calls!)');
     assert.ok(findOverlay(pageD.board)?.querySelector('[data-chessmate-arrow]'), 'toggling OFF renders live arrow');
     assert.ok(findOverlay(pageD.board)?.querySelector('[data-chessmate-threats]'), 'toggling OFF renders live threats');
     assert.ok(!domD.doc.querySelector('[data-chessmate-warning]') || domD.doc.querySelector('[data-chessmate-warning]').style.display === 'none', 'live warning stays off by default when feedbackMode toggles OFF');
@@ -939,7 +946,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     const goBeforeToggleOn = goCalls;
     for (const fn of deferredListeners) fn({ [FEEDBACK_MODE_KEY]: { newValue: true } }, 'local');
     await settle(clockD, 300);
-    assert.equal(goCalls, goBeforeToggleOn, 'toggling ON stops new live engine searches');
+    assert.equal(goCalls, goBeforeToggleOn, 'toggling ON reuses cached evaluation cleanly');
     assert.equal(findOverlay(pageD.board), null, 'toggling ON clears arrows/threats immediately');
     assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'toggling ON hides live warning immediately');
     assert.equal(domD.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
@@ -950,7 +957,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     assert.equal(domD.doc.querySelector('[data-chessmate-warning]')?.style.display, 'none', 'liveWarning stays hidden in self-play');
     wD.stop();
 
-    // #22 gate: lobby & 1-move abort in feedbackMode: true -> ZERO Stockfish/LLM/recap
+    // #22 gate: <2-move abort (0 post-game analysis) & lobby in feedbackMode: true -> ZERO Stockfish/LLM/recap
     content.__resetEngine();
     workersCreated = 0; goCalls = 0; llmPostGameCalls = 0;
     delete store[COACHING_MODE_KEY];
@@ -966,14 +973,16 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
       loc: { pathname: '/game/live/2905' }, chromeApi: api, storage,
     });
     await settle(clockAbort, 400);
+    const goBeforeAbortModal = goCalls;
     domAbort.body.appendChild(el(domAbort, 'div', 'game-over-modal-component', 'Game Aborted'));
     await settle(clockAbort, 400);
-    assert.equal(workersCreated, 0, '<2 user moves abort spawns 0 Stockfish workers');
-    assert.equal(goCalls, 0, '<2 user moves abort triggers 0 goCalls');
-    assert.equal(llmPostGameCalls, 0, '<2 user moves abort triggers 0 LLM calls');
+    assert.equal(goCalls, goBeforeAbortModal, '<2 user moves abort triggers 0 post-game analysis goCalls');
+    assert.equal(llmPostGameCalls, 0, '<2 user moves abort triggers 0 post-game LLM calls');
     assert.equal(domAbort.doc.querySelector('[data-chessmate-recap]'), null, 'no fake recap on abort');
     wAbort.stop();
 
+    content.__resetEngine();
+    workersCreated = 0; goCalls = 0; llmPostGameCalls = 0;
     const domLobby = createDom();
     const clockLobby = createClock();
     globalThis.MutationObserver = domLobby.MutationObserver;
@@ -987,6 +996,7 @@ test('content.js integration: zero live help in feedbackMode, post-game analysis
     });
     await settle(clockLobby, 400);
     assert.equal(workersCreated, 0, 'lobby spawns 0 Stockfish workers');
+    assert.equal(goCalls, 0, 'lobby triggers 0 Stockfish goCalls');
     assert.equal(domLobby.doc.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Ready');
     wLobby.stop();
   } finally {

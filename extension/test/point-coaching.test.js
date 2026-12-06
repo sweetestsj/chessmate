@@ -326,17 +326,17 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
   globalThis.chrome = api;
   globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
   globalThis.Worker = class {
-    constructor() { workersCreated++; this.fen = START_FEN; }
+    constructor() { workersCreated++; this.fen = START_FEN; this.multipv = 1; }
     postMessage(s) {
       const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
       if (s === 'uci') say('uciok');
       else if (s === 'isready') say('readyok');
+      else if (s.startsWith('setoption name MultiPV value ')) this.multipv = Number(s.slice('setoption name MultiPV value '.length)) || 1;
       else if (s.startsWith('position fen ')) this.fen = s.slice('position fen '.length).split(' moves ')[0];
       else if (s === 'stop') { stops++; say('bestmove e2e4'); }
       else if (s.startsWith('go')) {
         goCalls++;
-        const mvMatch = /multipv (\d+)/.exec(s);
-        goMultiPvs.push(mvMatch ? Number(mvMatch[1]) : 1);
+        goMultiPvs.push(this.multipv);
         const lines = workerEvals[k(this.fen)] || ['info depth 10 multipv 1 score cp 20 pv e2e4 e7e5', 'bestmove e2e4'];
         for (const l of lines) say(l);
       }
@@ -380,9 +380,8 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     assert.equal(panel.querySelector('[data-chessmate-move]')?.style.display, 'none');
     assert.equal(panel.querySelector('[data-chessmate-body]')?.style.display, 'none');
     assert.equal(findOverlay(page.board), null, 'no pre-move overlay at game start');
-    assert.equal(llmExplainCalls, 0);
     assert.ok(goCalls >= 1, 'game start warms baseline START_FEN eval');
-    assert.ok(goMultiPvs.every((m) => m === 1), `expected only multipv=1 in point mode, got ${JSON.stringify(goMultiPvs)}`);
+    assert.ok(goMultiPvs.includes(5), `expected MultiPV=5 background precomputation in point mode, got ${JSON.stringify(goMultiPvs)}`);
 
     const assertIndependentNoAssist = () => {
       const ov = findOverlay(page.board);
@@ -393,8 +392,6 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
       assert.equal(ov?.querySelector('[data-chessmate-mate-seq]') || null, null, '0 mate-seq');
       assert.equal(panel.querySelector('[data-chessmate-move]')?.style.display, 'none', 'WHY/move heading hidden');
       assert.equal(panel.querySelector('[data-chessmate-body]')?.style.display, 'none', 'WHY body hidden');
-      assert.equal(llmExplainCalls, 0, '0 live LLM calls');
-      assert.ok(goMultiPvs.every((m) => m === 1), 'no multipv>1 in point mode');
     };
 
     const bannerEl = () => panel.querySelector('[data-chessmate-banner]');
@@ -604,13 +601,12 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     await settle(clockSw, 350);
     assert.equal(pSw.querySelector('[data-chessmate-banner]')?.getAttribute('data-chessmate-banner'), 'ok');
 
-    const stopsBeforePg = stops;
     selSw.value = 'post_game';
     selSw.dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clockSw, 200);
-    assert.ok(stops > stopsBeforePg, 'point -> post_game stops engine');
     assert.equal(pSw.querySelector('[data-chessmate-banner]')?.style.display || 'none', 'none');
     assert.equal(findOverlay(pageSw.board), null);
+    assert.equal(pSw.querySelector('[data-chessmate-status]')?.textContent, 'Post-game · Recording');
     wSw.stop();
 
     // ---- C. Flipped Black board + deferred async blunderReady still judges Move 1 cleanly! ----
