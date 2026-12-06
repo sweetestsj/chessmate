@@ -1420,6 +1420,8 @@ export function selectDominate(res, fen, opts = {}) {
   );
   const bestDomKind = (avoidMateNow && bestValid) ? classifyDominationMove(bestUci, bestFacts) : null;
 
+  const halfmoveClock = beforePos ? (Number.parseInt(fen.trim().split(/\s+/)[4], 10) || 0) : 0;
+
   const cands = [];
   for (const ln of lines) {
     const uci = uciOf(ln.best);
@@ -1430,6 +1432,7 @@ export function selectDominate(res, fen, opts = {}) {
     const mf = factsOf(uci);
     if (!mf) continue;
     if (isStalemateMove(uci, mf)) continue;
+    if (halfmoveClock >= 99 && mf.type !== 'p' && !mf.captured) continue;
     if (avoidMateNow && isImmediateMate(uci, ln)) continue;
 
     const candEffCp = effectiveCp(ln);
@@ -1462,7 +1465,6 @@ export function selectDominate(res, fen, opts = {}) {
   }
 
   const domCands = avoidMateNow ? cands.filter((c) => c.domKind !== null) : [];
-  const halfmoveClock = beforePos ? (Number.parseInt(fen.trim().split(/\s+/)[4], 10) || 0) : 0;
 
   const findSafeDominationLegalMove = ({ allowQuietPiece = false } = {}) => {
     if (!beforePos) return null;

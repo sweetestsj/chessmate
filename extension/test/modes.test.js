@@ -1649,9 +1649,12 @@ test('selectDominate (#96): never recommends M1 when < +5 material or 1 PV line 
   assert.ok(!moveFacts(up3QuietFen, uci(pickUp3Quiet))?.mate);
   assert.ok(legalMoves(applyMove(up3QuietFen, uci(pickUp3Quiet))).length > 0);
 
-  // 3. Halfmove clock >= 99 guards against 50-move draw on quiet non-pawn non-capture moves
+  // 3. Halfmove clock >= 99 guards against 50-move draw on quiet non-pawn non-capture moves (in both cands & legal scan)
   const halfmove99QuietFen = '6k1/5ppp/8/r7/8/2N5/4B3/3R2K1 w - - 99 70';
-  const pickHalfmove99Quiet = selectDominate(res([line('d1d8', null, 1, { mate: 1 })], halfmove99QuietFen), halfmove99QuietFen);
+  const pickHalfmove99Quiet = selectDominate(res([
+    line('d1d8', null, 1, { mate: 1 }),
+    line('c3e4', 850, 2),
+  ], halfmove99QuietFen), halfmove99QuietFen);
   assert.equal(uci(pickHalfmove99Quiet), 'd1d8', 'only non-mate moves would trigger 50-move draw, so M1 stays allowed');
   const halfmove99PawnFen = '6k1/5ppp/8/r7/8/8/P3BPP1/3R2K1 w - - 99 70';
   const pickHalfmove99Pawn = selectDominate(res([line('d1d8', null, 1, { mate: 1 })], halfmove99PawnFen), halfmove99PawnFen);

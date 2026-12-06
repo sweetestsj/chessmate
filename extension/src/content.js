@@ -636,9 +636,9 @@ export function start(doc = document, opts = {}) {
   function computeExplainContext(res, fen) {
     if (!res?.best || !fen) return null;
     const curKey = positionKey(fen) || fen;
-    const take = blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && (positionKey(blunder.fen) || blunder.fen) === curKey
+    const take = shouldOverrideOppBlunder(curKey)
       ? applyMode('orthodox', res, fen, { lang: currentLang }) : null;
-    const book = (!take && bookOverrideKey !== curKey)
+    const book = (!hasHardOppBlunder(curKey) && bookOverrideKey !== curKey)
       ? lookupOpeningMove(currentOpening, fen, res?.lines, { lang: currentLang }) : null;
     const isBook = !!(book && !book.outOfBook);
     if (isBook) return { isBook: true };
@@ -900,6 +900,13 @@ export function start(doc = document, opts = {}) {
   }
 
   const isSoftVerdict = (v) => (v?.severity || v?.level || v?.classification?.level) === 'soft_blunder';
+  const hasHardOppBlunder = (curKey) => Boolean(
+    blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && curKey
+    && (positionKey(blunder.fen) || blunder.fen) === curKey,
+  );
+  const shouldOverrideOppBlunder = (curKey, mode = suggestions?.getMode?.()) => (
+    mode !== 'dominate' && hasHardOppBlunder(curKey)
+  );
   const formatBlunderBanner = (v) => {
     if (!v) return null;
     const soft = isSoftVerdict(v);
@@ -1401,13 +1408,13 @@ export function start(doc = document, opts = {}) {
     lang: currentLang,
     render: (sel, res, fen) => {
       if (!board || !isSuggestionAllowed() || !hintLevelReady) return;
-      // Opponent just hard-blundered: always show (and emphasise) the engine's best move, whatever the mode/opening, so the gain is taken.
+      // Opponent just hard-blundered: show (and emphasise) the engine's best move for non-Dominate modes; in Dominate keep widening move & suppressMate intact.
       // Soft opponent blunders show the teal ?! board mark + teal banner without forcing the giant pulsing gold arrow override.
       const curKey = positionKey(fen) || fen;
-      const take = blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder) && (positionKey(blunder.fen) || blunder.fen) === curKey
+      const take = shouldOverrideOppBlunder(curKey)
         ? applyMode('orthodox', res, fen, { lang: currentLang }) : null;
       const cachedAnalysis = suggestions.getCached()?.res || res;
-      const book = (!take && bookOverrideKey !== curKey) ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
+      const book = (!hasHardOppBlunder(curKey) && bookOverrideKey !== curKey) ? lookupOpeningMove(currentOpening, fen, cachedAnalysis?.lines, { lang: currentLang }) : null;
       const isBook = !!(book && !book.outOfBook);
       if (take) sel = take;
       const move = isBook ? book.move : sel.move;
@@ -1981,8 +1988,7 @@ export function start(doc = document, opts = {}) {
 
   function renderPointHint(res, fen, state = lastState) {
     if (!board || !res?.best || !isPointHintRevealed(state)) return;
-    const take = !!(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
-      && (positionKey(blunder.fen) || blunder.fen) === (positionKey(fen) || fen));
+    const take = shouldOverrideOppBlunder(positionKey(fen) || fen);
     const sel = applyMode(take ? 'orthodox' : suggestions.getMode(), res, fen, { lang: currentLang });
     if (!sel) return;
     const move = sel.move;
@@ -2077,8 +2083,7 @@ export function start(doc = document, opts = {}) {
 
     if (targetMode === DEFAULT_MODE) return false;
 
-    const hardOppBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
-      && (positionKey(blunder.fen) || blunder.fen) === curKey);
+    const hardOppBlunder = shouldOverrideOppBlunder(curKey, targetMode);
     if (hardOppBlunder) return false;
 
     if (wideHit) return false;
@@ -2121,8 +2126,7 @@ export function start(doc = document, opts = {}) {
           if (expectedCoaching === 'mastermind') syncVision(freshState);
           return;
         }
-        const asyncHardBlunder = Boolean(blunder && blunder.kind === 'opp' && !isSoftVerdict(blunder)
-          && (positionKey(blunder.fen) || blunder.fen) === curKey);
+        const asyncHardBlunder = shouldOverrideOppBlunder(curKey, targetMode);
         if (asyncHardBlunder) {
           if (expectedCoaching === 'mastermind') syncVision(freshState);
           return;
