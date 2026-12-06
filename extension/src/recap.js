@@ -14,7 +14,8 @@ function normScore(s) {
   return n ? { cp: n.cp, mate: n.mate } : null;
 }
 
-function normClass(c, before, after) {
+function normClass(c, before, after, decided = false) {
+  if (decided) return null;
   if (typeof c === 'string') return LEVELS.has(c) ? c : null;
   if (c && typeof c === 'object' && typeof c.level === 'string') return LEVELS.has(c.level) ? c.level : null;
   if (before && after) return classify(before, after)?.level ?? null;
@@ -71,7 +72,8 @@ function normalizeEntry(entry) {
   }
   const drop = deriveDrop(entry, before, after);
   const lossCp = deriveLossCp(entry, before, after);
-  const classification = normClass(entry.classification, before, after);
+  const decided = entry.decided === true;
+  const classification = normClass(entry.classification, before, after, decided);
   return {
     ply,
     moveNumber,
@@ -85,6 +87,7 @@ function normalizeEntry(entry) {
     bestSan,
     bestUci,
     classification,
+    decided,
     drop,
     lossCp,
   };
@@ -141,13 +144,15 @@ function scoredMovesOf(moves, { filterUser = false } = {}) {
     const after = normScore(m.after);
     const drop = deriveDrop(m, before, after);
     if (!Number.isFinite(drop)) continue;
+    const decided = m.decided === true;
     out.push({
       ...m,
       before,
       after,
       drop,
       lossCp: deriveLossCp(m, before, after),
-      classification: normClass(m.classification, before, after),
+      decided,
+      classification: normClass(m.classification, before, after, decided),
     });
   }
   return out;
@@ -186,6 +191,7 @@ export function estimateRating(accuracy, userMoves) {
   let blunders = 0;
   let mistakes = 0;
   for (const m of scored) {
+    if (m.decided) continue;
     if (m.classification === 'blunder' || m.drop >= 0.20) blunders++;
     else if (m.classification === 'soft_blunder' || m.classification === 'mistake' || (m.classification !== 'inaccuracy' && m.drop >= 0.12)) mistakes++;
   }
@@ -407,6 +413,7 @@ export function buildRecap(history, opts = {}) {
       const ply = Number.isFinite(raw.ply) && raw.ply >= 1 ? Math.floor(raw.ply) : idx + 1;
       const moveNumber = Number.isFinite(raw.moveNumber) && raw.moveNumber >= 1 ? Math.floor(raw.moveNumber) : Math.ceil(ply / 2);
       const fenBefore = typeof raw.fenBefore === 'string' && raw.fenBefore.trim() ? raw.fenBefore.trim() : null;
+      const decided = raw.decided === true;
       return {
         ...raw,
         ply,
@@ -416,7 +423,8 @@ export function buildRecap(history, opts = {}) {
         after,
         drop: deriveDrop(raw, before, after),
         lossCp: deriveLossCp(raw, before, after),
-        classification: normClass(raw.classification, before, after),
+        decided,
+        classification: normClass(raw.classification, before, after, decided),
       };
     })
     .filter(Boolean)
@@ -445,7 +453,7 @@ export function buildRecap(history, opts = {}) {
 
   // 1. Biggest blunder: user move with largest win-prob drop (classification === 'blunder'|'soft_blunder' || drop >= 0.12)
   const blunderCands = scoredUser.filter(
-    (m) => !isDecided(m.before, m.after) && (m.classification === 'blunder' || m.classification === 'soft_blunder' || m.classification === 'mistake' || (m.classification !== 'inaccuracy' && m.drop >= 0.12)),
+    (m) => !m.decided && !isDecided(m.before, m.after) && (m.classification === 'blunder' || m.classification === 'soft_blunder' || m.classification === 'mistake' || (m.classification !== 'inaccuracy' && m.drop >= 0.12)),
   );
   if (blunderCands.length) {
     blunderCands.sort((a, b) => (b.drop - a.drop) || ((b.lossCp ?? 0) - (a.lossCp ?? 0)) || (a.ply - b.ply));
@@ -458,6 +466,7 @@ export function buildRecap(history, opts = {}) {
   const missedCands = [];
   for (const m of scoredUser) {
     if (usedPlies.has(m.ply)) continue;
+    if (m.decided) continue;
     if (m.drop < 0.12) continue;
     if (m.bestSan && m.san && m.bestSan === m.san) continue;
     const prev = prevByPly.get(m.ply);

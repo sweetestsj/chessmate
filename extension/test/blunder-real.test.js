@@ -213,3 +213,214 @@ test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder
   assert.match(bannerText(v, { revealMove: false, lang: 'ko' }), /^상대 실수! 최선수를 찾아보세요 — /);
 });
 
+test('real Stockfish (#96): Dominate suppresses blunder when skipping M1 (1. e4 f5 2. exf5 g5 3. d4) while Orthodox flags it, and stalemate still flags', { timeout: 60000 }, async () => {
+  const f5g5Fen = 'rnbqkbnr/ppppp2p/8/5Pp1/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3';
+  const afterD4 = applyMove(f5g5Fen, 'd2d4');
+
+  // 1. Dominate mode: 3. d4 skips Qh5# (M1) while keeping >= +300cp -> NO blunder alert & classification === null
+  {
+    const s = setup();
+    const seen = [];
+    const judged = [];
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'dominate',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      onMoveJudged: (e) => judged.push(e),
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(f5g5Fen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: f5g5Fen, moves: ['e4', 'f5', 'exf5', 'g5'], orient: 'w' });
+      tr.observe({ fen: afterD4, moves: ['e4', 'f5', 'exf5', 'g5', 'd4'], orient: 'w' });
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal(seen.length, 0, 'Dominate must not fire blunder verdict when skipping M1 stays >= +300cp');
+      assert.equal(judged.at(-1)?.classification, null);
+      assert.equal(judged.at(-1)?.decided, true);
+    } finally {
+      done();
+    }
+  }
+
+  // 2. Orthodox mode on the exact same move -> flags blunder ("missed forced mate")
+  {
+    const s = setup();
+    const seen = [];
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'orthodox',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(f5g5Fen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: f5g5Fen, moves: ['e4', 'f5', 'exf5', 'g5'], orient: 'w' });
+      tr.observe({ fen: afterD4, moves: ['e4', 'f5', 'exf5', 'g5', 'd4'], orient: 'w' });
+      for (let i = 0; i < 40 && !seen.length; i++) await new Promise((r) => setTimeout(r, 40));
+      assert.equal(seen.at(-1)?.kind, 'user');
+      assert.ok(seen.at(-1)?.severity === 'blunder' || seen.at(-1)?.severity === 'soft_blunder',
+        `expected blunder or soft_blunder in Orthodox, got ${seen.at(-1)?.severity}`);
+      assert.equal(seen.at(-1)?.reason, 'missed forced mate');
+    } finally {
+      done();
+    }
+  }
+
+  // 3. Stalemate in Dominate mode (a7a8q on stalemateOnlyPromoFen) -> real Stockfish returns scoreless terminal result, STILL flags blunder!
+  {
+    const s = setup();
+    const seen = [];
+    const staleFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
+    const staleAfter = applyMove(staleFen, 'a7a8q');
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'dominate',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(staleFen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: staleFen, moves: [], orient: 'w' });
+      tr.observe({ fen: staleAfter, moves: ['a8=Q'], orient: 'w' });
+      for (let i = 0; i < 40 && !seen.length; i++) await new Promise((r) => setTimeout(r, 40));
+      assert.equal(seen.at(-1)?.kind, 'user');
+      assert.equal(seen.at(-1)?.severity, 'blunder');
+    } finally {
+      done();
+    }
+  }
+});
+
+test('real Stockfish WASM E2E (#96): hard opponent blunder (1. e4 f5 2. exf5 g5??) never forces Qh5# or MATE IN 1 in Dominate mode (Full & Point) and skips M1 blunder on 3. d4', { timeout: 60000 }, async () => {
+  const { createDom, createClock, tick } = await import('./fakedom.js');
+  const { findOverlay } = await import('../src/overlay.js');
+  const { MODE_KEY } = await import('../src/modes.js');
+  const { COACHING_MODE_KEY } = await import('../src/feedback.js');
+  const { BLUNDER_KEY } = await import('../src/blunder.js');
+  const { HINT_LEVEL_KEY } = await import('../src/hints.js');
+  const { LANG_KEY } = await import('../src/i18n.js');
+  const content = await import('../src/content.js');
+
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const eng = realEngine();
+  content.__resetEngine(Promise.resolve(eng));
+
+  const waitUntil = async (clock, pred, { timeoutMs = 15000, step = 40 } = {}) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred()) {
+      if (Date.now() > deadline) throw new Error('waitUntil timeout');
+      clock.advance(step);
+      await tick();
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  const playDomMove = async (dom, page, clock, from, to, san, { capture = false, settleMs = 300 } = {}) => {
+    if (capture && dom.pieces[to]) { dom.pieces[to].remove(); delete dom.pieces[to]; }
+    dom.movePiece(from, to);
+    page.addMove(san);
+    for (let t = 0; t < settleMs; t += 40) { clock.advance(40); await tick(); }
+  };
+  const runF5G5Setup = async (coachingMode, pathId) => {
+    const store = {
+      [COACHING_MODE_KEY]: coachingMode,
+      [MODE_KEY]: 'dominate',
+      [BLUNDER_KEY]: true,
+      [HINT_LEVEL_KEY]: 'full',
+      [LANG_KEY]: 'en',
+    };
+    const storage = {
+      get: async (keys) => (typeof keys === 'string' && keys in store ? { [keys]: store[keys] } : {}),
+      set: async (o) => Object.assign(store, o),
+    };
+    const api = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = api;
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    const ab = dom.createElement('button');
+    ab.className = 'abort-button';
+    ab.textContent = 'Abort';
+    dom.body.appendChild(ab);
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: `/game/live/${pathId}` }, chromeApi: api, storage,
+    });
+    if (coachingMode === 'full') {
+      await waitUntil(clock, () => !!findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'));
+    } else {
+      for (let t = 0; t < 400; t += 40) { clock.advance(40); await tick(); }
+    }
+    await playDomMove(dom, page, clock, 'e2', 'e4', 'e4');
+    await playDomMove(dom, page, clock, 'f7', 'f5', 'f5');
+    await playDomMove(dom, page, clock, 'e4', 'f5', 'exf5', { capture: true });
+    await playDomMove(dom, page, clock, 'g7', 'g5', 'g5');
+    await waitUntil(clock, () => findOverlay(page.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks') === 'opp');
+    return { dom, clock, page, w };
+  };
+
+  try {
+    // 1. Full overlay + Dominate: even after Black's hard blunder 2... g5?? (allowing Qh5#), Dominate recommends widening move & suppresses MATE IN 1
+    const rFull = await runF5G5Setup('full', 9701);
+    await waitUntil(rFull.clock, () => Boolean(rFull.dom.doc.querySelector('[data-chessmate-move]')?.textContent));
+    const domMoveText = rFull.dom.doc.querySelector('[data-chessmate-move]')?.textContent || '';
+    assert.notEqual(domMoveText, 'Qh5#', `Dominate must not force Qh5# after 2... g5??: got ${domMoveText}`);
+    const fullMateBox = rFull.dom.doc.querySelector('[data-chessmate-mate]');
+    assert.ok(!fullMateBox || fullMateBox.style.display === 'none', 'Dominate suppresses MATE IN 1 box');
+    assert.equal(findOverlay(rFull.page.board)?.querySelector('[data-chessmate-mate-seq]') || null, null);
+
+    // Switching mid-turn Orthodox -> Dominate works cleanly even with hard opp blunder banner active
+    rFull.dom.doc.querySelector('[data-chessmate-vibe="orthodox"]').click();
+    await waitUntil(rFull.clock, () => rFull.dom.doc.querySelector('[data-chessmate-move]')?.textContent === 'Qh5#');
+    assert.equal(rFull.dom.doc.querySelector('[data-chessmate-mate]')?.style.display, 'flex');
+    rFull.dom.doc.querySelector('[data-chessmate-vibe="dominate"]').click();
+    await waitUntil(rFull.clock, () => rFull.dom.doc.querySelector('[data-chessmate-move]')?.textContent !== 'Qh5#');
+    const backDomMove = rFull.dom.doc.querySelector('[data-chessmate-move]')?.textContent || '';
+    assert.notEqual(backDomMove, 'Qh5#');
+    const backMateBox = rFull.dom.doc.querySelector('[data-chessmate-mate]');
+    assert.ok(!backMateBox || backMateBox.style.display === 'none');
+    assert.equal(rFull.dom.doc.querySelector('[data-chessmate-mate-badge]')?.textContent || '', '');
+
+    // Playing 3. d4 skips Qh5# while keeping >= +300cp -> NO user blunder mark or "missed forced mate" banner
+    await playDomMove(rFull.dom, rFull.page, rFull.clock, 'd2', 'd4', 'd4', { settleMs: 1200 });
+    const markAfterD4 = findOverlay(rFull.page.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks') || null;
+    assert.ok(markAfterD4 !== 'user' && markAfterD4 !== 'user_soft', `unexpected user mark after 3. d4: ${markAfterD4}`);
+    const bannerAfterD4 = rFull.dom.doc.querySelector('[data-chessmate-banner]');
+    assert.doesNotMatch(bannerAfterD4?.textContent || '', /missed forced mate/i);
+    rFull.w.stop();
+
+    // 2. Point coaching + Dominate: clicking Hint next move after 2... g5?? also keeps Dominate move & suppresses MATE IN 1
+    const rPoint = await runF5G5Setup('point', 9702);
+    const pointBtn = rPoint.dom.doc.querySelector('[data-chessmate-point-hint]');
+    assert.ok(pointBtn);
+    pointBtn.click();
+    await waitUntil(rPoint.clock, () => !!findOverlay(rPoint.page.board)?.querySelector('[data-chessmate-arrow]')
+      && Boolean(rPoint.dom.doc.querySelector('[data-chessmate-move]')?.textContent));
+    const pointMoveText = rPoint.dom.doc.querySelector('[data-chessmate-move]')?.textContent || '';
+    assert.notEqual(pointMoveText, 'Qh5#', `Point+Dominate must not force Qh5# after 2... g5??: got ${pointMoveText}`);
+    const pointMateBox = rPoint.dom.doc.querySelector('[data-chessmate-mate]');
+    assert.ok(!pointMateBox || pointMateBox.style.display === 'none', 'Point+Dominate suppresses MATE IN 1 box');
+    rPoint.w.stop();
+  } finally {
+    content.__resetEngine(null);
+    eng.dispose();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+
+
