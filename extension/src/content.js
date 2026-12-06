@@ -1770,6 +1770,7 @@ export function start(doc = document, opts = {}) {
     },
     enabled: () => isBlunderAllowed(),
     alertsEnabled: () => isBlunderAllowed() && blunderReady && blunderOn,
+    getMode: () => suggestions?.getMode?.() || null,
     onReset: (baseline) => {
       pointOk = null;
       lastPointPly = 0;

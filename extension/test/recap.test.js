@@ -940,3 +940,34 @@ test('content.js integration: post-game recap moments render Review link (encode
     else Object.defineProperty(globalThis, 'navigator', { configurable: true, value: prevNav });
   }
 });
+
+test('recap.js (#96): preserves decided Dominate-suppressed user moves as non-blunder/non-missed across recorder and buildRecap', () => {
+  const rec = createGameRecorder();
+  rec.recordMove({ ply: 1, moveNumber: 1, mover: 'user', san: 'e4', before: { cp: 20 }, after: { cp: 20 }, drop: 0, classification: null });
+  rec.recordMove({ ply: 2, moveNumber: 1, mover: 'opp', san: 'f5', before: { cp: -20 }, after: { cp: 120 }, drop: 0.12, classification: 'soft_blunder' });
+  rec.recordMove({ ply: 3, moveNumber: 2, mover: 'user', san: 'exf5', before: { cp: 120 }, after: { cp: 120 }, drop: 0, classification: null });
+  rec.recordMove({ ply: 4, moveNumber: 2, mover: 'opp', san: 'g5', before: { cp: -120 }, after: { mate: -1 }, drop: 0.65, classification: 'blunder' });
+  rec.recordMove({
+    ply: 5,
+    moveNumber: 3,
+    mover: 'user',
+    san: 'd4',
+    bestSan: 'Qh5#',
+    before: { mate: 1 },
+    after: { cp: 370 },
+    drop: 0.21,
+    lossCp: 9629,
+    classification: null,
+    decided: true,
+  });
+
+  const hist = rec.snapshot();
+  assert.equal(hist.at(-1)?.classification, null);
+  assert.equal(hist.at(-1)?.decided, true);
+
+  const recap = buildRecap(hist);
+  assert.equal(recap.blunders, 0);
+  assert.equal(recap.mistakes, 0);
+  assert.ok(!recap.moments.some((m) => m.kind === 'blunder' || m.kind === 'missed'));
+});
+

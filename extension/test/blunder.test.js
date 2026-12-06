@@ -815,4 +815,300 @@ test('content.js integration: user/opp soft_blunder marks & banners, no gold-arr
   }
 });
 
+test('classify (#96): Dominate suppresses user mate-skip / edge-keeping alerts >= +300cp while preserving safety and non-Dominate behavior', async () => {
+  const { DOMINATE_DECIDED_CP } = await import('../src/blunder.js');
+  assert.equal(DOMINATE_DECIDED_CP, 300);
+  assert.equal(DECIDED_CP, 700);
+  const cp = (x) => ({ cp: x, mate: null });
+  const mate = (m) => ({ cp: null, mate: m });
+
+  // Dominate: skipping forced mate while keeping >= 300cp or mate > 0 is suppressed
+  for (const after of [cp(350), cp(300), mate(4)]) {
+    const c = classify(mate(1), after, { dominate: true });
+    assert.equal(c.decided, true);
+    assert.equal(c.level, null);
+    assert.equal(c.missedMate, false);
+  }
+  const dropSafe = classify(cp(800), cp(310), { dominate: true });
+  assert.equal(dropSafe.decided, true);
+  assert.equal(dropSafe.level, null);
+  assert.equal(dropSafe.missedMate, false);
+
+  // Dominate safety preserved: stalemate (0.0), dropping < 300cp, or allowing mate still flag blunder
+  const stale = classify(mate(1), cp(0), { dominate: true });
+  assert.equal(stale.decided, false);
+  assert.equal(stale.level, 'blunder');
+  assert.equal(stale.missedMate, true);
+
+  const collapse = classify(mate(1), cp(150), { dominate: true });
+  assert.equal(collapse.decided, false);
+  assert.equal(collapse.level, 'blunder');
+
+  const cpCollapse = classify(cp(800), cp(100), { dominate: true });
+  assert.equal(cpCollapse.decided, false);
+  assert.equal(cpCollapse.level, 'blunder');
+
+  const allowM = classify(cp(800), mate(-2), { dominate: true });
+  assert.equal(allowM.decided, false);
+  assert.equal(allowM.level, 'blunder');
+  assert.equal(allowM.allowedMate, true);
+
+  const notWinningBefore = classify(cp(200), cp(-200), { dominate: true });
+  assert.equal(notWinningBefore.decided, false);
+  assert.equal(notWinningBefore.level, 'blunder');
+
+  // Non-Dominate (Orthodox/Defensive/Aggressive/Chaotic/Gimmicky): skipping M1 into +350cp / +400cp still flags
+  const orthoHard = classify(mate(1), cp(350), { dominate: false });
+  assert.equal(orthoHard.decided, false);
+  assert.equal(orthoHard.level, 'blunder');
+  assert.equal(orthoHard.missedMate, true);
+  const orthoSoft = classify(mate(1), cp(400), { dominate: false });
+  assert.equal(orthoSoft.decided, false);
+  assert.equal(orthoSoft.level, 'soft_blunder');
+  assert.equal(orthoSoft.missedMate, true);
+  assert.equal(classify(cp(650), cp(350)).level, 'blunder');
+  assert.equal(classify(cp(650), cp(410)).level, 'soft_blunder');
+});
+
+test('createBlunderTracker (#96): suppresses user mate-skip >= +300cp only in Dominate, catches terminal stalemate & opponent blunders', async () => {
+  // 1. User skips Qh5# (M1) with 3. d4 (+370cp) in 1. e4 f5 2. exf5 g5
+  const g = game(['e2e4', 'f7f5', 'e4f5', 'g7g5', 'd2d4']);
+  let mode = 'dominate';
+  const makeEvals = () => ({
+    [key(g.fens[4])]: { evalCp: null, mate: 1, best: 'd1h5' }, // before 3. d4: M1 available
+    [key(g.fens[5])]: { evalCp: -370, mate: null, best: 'g8f6' }, // after 3. d4: White is +370cp
+  });
+
+  const makeDomTracker = (evalMap) => {
+    const verdicts = [];
+    const judged = [];
+    const tr = createBlunderTracker({
+      peek: (f) => {
+        const hit = evalMap[key(f)];
+        if (!hit) return null;
+        return {
+          evalCp: hit.evalCp,
+          mate: hit.mate,
+          best: hit.best ? { from: hit.best.slice(0, 2), to: hit.best.slice(2, 4), promotion: hit.best[4] || null } : null,
+          lines: [],
+        };
+      },
+      request: async () => null,
+      getMode: () => mode,
+      onVerdict: (v) => { if (v) verdicts.push(v); },
+      onMoveJudged: (e) => judged.push(e),
+      setTimer: () => 1,
+      clearTimer: () => {},
+    });
+    return { tr, verdicts, judged };
+  };
+
+  // Dominate: no verdict, classification === null, decided === true
+  const domRun = makeDomTracker(makeEvals());
+  domRun.tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  domRun.tr.observe({ fen: g.fens[5], moves: g.sans.slice(0, 5), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(domRun.verdicts.length, 0);
+  assert.equal(domRun.tr.verdict, null);
+  assert.equal(domRun.judged.at(-1)?.classification, null);
+  assert.equal(domRun.judged.at(-1)?.decided, true);
+
+  // Orthodox: exact same position and move flags blunder ("missed forced mate")
+  mode = 'orthodox';
+  const orthoRun = makeDomTracker(makeEvals());
+  orthoRun.tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
+  orthoRun.tr.observe({ fen: g.fens[5], moves: g.sans.slice(0, 5), orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(orthoRun.verdicts.at(-1)?.kind, 'user');
+  assert.equal(orthoRun.verdicts.at(-1)?.severity, 'blunder');
+  assert.equal(orthoRun.verdicts.at(-1)?.reason, 'missed forced mate');
+  assert.equal(orthoRun.judged.at(-1)?.classification, 'blunder');
+
+  // Opponent move in Dominate mode skipping M1 into +400cp STILL flags opponent blunder
+  mode = 'dominate';
+  const gOpp = game(['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'f8c5', 'g2g4']); // dummy line, test user = 'b' so 'e2e4'.. wait: play as Black where White (opp) plays 3. d4 skipping M1
+  const oppSkipRun = makeDomTracker({
+    [key(g.fens[4])]: { evalCp: null, mate: 1, best: 'd1h5' },
+    [key(g.fens[5])]: { evalCp: -370, mate: null, best: 'g8f6' },
+  });
+  oppSkipRun.tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'b' }); // user=Black => White is opp!
+  oppSkipRun.tr.observe({ fen: g.fens[5], moves: g.sans.slice(0, 5), orient: 'b' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(oppSkipRun.verdicts.at(-1)?.kind, 'opp');
+  assert.equal(oppSkipRun.verdicts.at(-1)?.severity, 'blunder');
+  void gOpp;
+
+  // Terminal stalemate fallback in Dominate mode: engine returns null evalCp/mate -> STILL flags blunder!
+  const staleFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
+  const staleAfter = applyMove(staleFen, 'a7a8q');
+  const staleVerdicts = [];
+  const staleJudged = [];
+  const trStale = createBlunderTracker({
+    peek: (f) => (key(f) === key(staleFen)
+      ? { evalCp: null, mate: 1, best: { from: 'e6', to: 'g6', promotion: null }, lines: [] }
+      : null),
+    request: async () => ({ best: null, evalCp: null, mate: null, lines: [] }),
+    getMode: () => 'dominate',
+    onVerdict: (v) => { if (v) staleVerdicts.push(v); },
+    onMoveJudged: (e) => staleJudged.push(e),
+    setTimer: () => 1,
+    clearTimer: () => {},
+  });
+  trStale.observe({ fen: staleFen, moves: [], orient: 'w' });
+  trStale.observe({ fen: staleAfter, moves: ['a8=Q'], orient: 'w' });
+  await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r));
+  assert.equal(staleVerdicts.at(-1)?.kind, 'user');
+  assert.equal(staleVerdicts.at(-1)?.severity, 'blunder');
+  assert.equal(staleJudged.at(-1)?.classification, 'blunder');
+});
+
+test('content.js integration (#96): Dominate never marks/scolds skipping M1 while keeping >= +300cp, still alerts on collapse, and Orthodox still flags', async () => {
+  const { createDom, createClock, tick } = await import('./fakedom.js');
+  const { findOverlay } = await import('../src/overlay.js');
+  const { MODE_KEY } = await import('../src/modes.js');
+  const { HINT_LEVEL_KEY } = await import('../src/hints.js');
+  const { LANG_KEY } = await import('../src/i18n.js');
+
+  const prevChrome = globalThis.chrome;
+  const prevFetch = globalThis.fetch;
+  const prevWorker = globalThis.Worker;
+  const prevMO = globalThis.MutationObserver;
+
+  // Game lines from f5g5 position (Qh5# M1 available):
+  // - d2d4 keeps +370cp (Dominate rec; skipped M1)
+  // - b1c3 keeps +350cp (user chooses different move than d2d4 -> alt_good, NOT inaccuracy/blunder)
+  // - h2h4 collapses to +50cp (Dominate still flags blunder!)
+  const gD4 = game(['e2e4', 'f7f5', 'e4f5', 'g7g5', 'd2d4']);
+  const gNc3 = game(['e2e4', 'f7f5', 'e4f5', 'g7g5', 'b1c3']);
+  const gCollapse = game(['e2e4', 'f7f5', 'e4f5', 'g7g5', 'h2h4']);
+  const k = positionKey;
+  const workerEvals = {
+    [k(gD4.fens[0])]: ['info depth 10 multipv 1 score cp 25 pv e2e4 e7e5', 'bestmove e2e4'],
+    [k(gD4.fens[1])]: ['info depth 10 multipv 1 score cp -20 pv f7f5', 'bestmove f7f5'],
+    [k(gD4.fens[2])]: ['info depth 10 multipv 1 score mate 2 pv e4f5', 'bestmove e4f5'],
+    [k(gD4.fens[3])]: ['info depth 10 multipv 1 score mate -2 pv e7e6', 'bestmove e7e6'],
+    [k(gD4.fens[4])]: [
+      'info depth 10 multipv 1 score mate 1 pv d1h5',
+      'info depth 10 multipv 2 score cp 370 pv d2d4 g8f6',
+      'info depth 10 multipv 3 score cp 350 pv b1c3 g8f6',
+      'bestmove d1h5',
+    ],
+    [k(gD4.fens[5])]: ['info depth 10 multipv 1 score cp -370 pv g8f6', 'bestmove g8f6'],
+    [k(gNc3.fens[5])]: ['info depth 10 multipv 1 score cp -350 pv g8f6', 'bestmove g8f6'],
+    [k(gCollapse.fens[5])]: ['info depth 10 multipv 1 score cp -50 pv g5g4', 'bestmove g5g4'],
+  };
+
+  const content = await import('../src/content.js');
+  const settle = async (clock, ms = 1200, step = 40) => {
+    for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
+  };
+  const el = (dom, tag, cls = '', text = '') => {
+    const n = dom.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    return n;
+  };
+  const setupRun = async (initialMode, pathId) => {
+    content.__resetEngine();
+    const store = { [MODE_KEY]: initialMode, [HINT_LEVEL_KEY]: 'full', [LANG_KEY]: 'en' };
+    const storage = {
+      get: async (keys) => (typeof keys === 'string' && keys in store ? { [keys]: store[keys] } : {}),
+      set: async (o) => Object.assign(store, o),
+    };
+    const api = {
+      runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+      storage: { local: storage, onChanged: { addListener: () => {} } },
+    };
+    globalThis.chrome = api;
+    globalThis.fetch = async () => ({ blob: async () => new Blob(['x']), arrayBuffer: async () => new ArrayBuffer(4) });
+    globalThis.Worker = class {
+      constructor() { this.fen = START; }
+      postMessage(s) {
+        const say = (l) => queueMicrotask(() => this.onmessage && this.onmessage({ data: l }));
+        if (s === 'uci') say('uciok');
+        else if (s === 'isready') say('readyok');
+        else if (s.startsWith('position fen ')) this.fen = s.slice('position fen '.length).split(' moves ')[0];
+        else if (s.startsWith('go')) {
+          const lines = workerEvals[k(this.fen)] || ['info depth 10 multipv 1 score cp 0 pv e2e4', 'bestmove e2e4'];
+          for (const l of lines) say(l);
+        }
+      }
+      terminate() {}
+    };
+
+    const dom = createDom();
+    const clock = createClock();
+    globalThis.MutationObserver = dom.MutationObserver;
+    const page = dom.makeLivePage({ moveListEmpty: true });
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    const w = content.start(dom.doc, {
+      setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now,
+      loc: { pathname: `/game/live/${pathId}` }, chromeApi: api, storage,
+    });
+    await settle(clock, 1200);
+    // Play 1. e4 f5 2. exf5 g5
+    dom.movePiece('e2', 'e4'); page.addMove('e4');
+    await settle(clock, 600);
+    dom.movePiece('f7', 'f5'); page.addMove('f5');
+    await settle(clock, 1200);
+    if (dom.pieces['f5']) { dom.pieces['f5'].remove(); delete dom.pieces['f5']; }
+    dom.movePiece('e4', 'f5'); page.addMove('exf5');
+    await settle(clock, 600);
+    dom.movePiece('g7', 'g5'); page.addMove('g5');
+    await settle(clock, 1200);
+    return { dom, clock, page, w };
+  };
+
+  try {
+    // A: Dominate recommends d4 (not Qh5#); user plays d4 -> NO blunder banner, NO ?? mark
+    const rA = await setupRun('dominate', 9601);
+    assert.equal(rA.dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'd4');
+    rA.dom.movePiece('d2', 'd4'); rA.page.addMove('d4');
+    await settle(rA.clock, 600);
+    assert.equal(findOverlay(rA.page.board)?.querySelector('[data-chessmate-marks]') || null, null);
+    const bannerA = rA.dom.doc.querySelector('[data-chessmate-banner]');
+    assert.ok(!bannerA || bannerA.style.display === 'none');
+    rA.w.stop();
+
+    // B: Dominate recommends d4; user plays alternative Nc3 (+350cp) -> alt_good (not inaccuracy/blunder), NO ?? mark
+    const rB = await setupRun('dominate', 9602);
+    assert.equal(rB.dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'd4');
+    rB.dom.movePiece('b1', 'c3'); rB.page.addMove('Nc3');
+    await settle(rB.clock, 600);
+    assert.equal(findOverlay(rB.page.board)?.querySelector('[data-chessmate-marks]') || null, null);
+    const bB = rB.dom.doc.querySelector('[data-chessmate-banner]');
+    assert.equal(bB?.getAttribute('data-chessmate-banner'), 'alt_good');
+    assert.doesNotMatch(bB?.textContent || '', /missed forced mate/i);
+    rB.w.stop();
+
+    // C: Dominate safety: user plays h4 dropping to +50cp -> STILL marks user blunder!
+    const rC = await setupRun('dominate', 9603);
+    rC.dom.movePiece('h2', 'h4'); rC.page.addMove('h4');
+    await settle(rC.clock, 1200);
+    const markC = findOverlay(rC.page.board)?.querySelector('[data-chessmate-marks]');
+    const bannerC = rC.dom.doc.querySelector('[data-chessmate-banner]');
+    assert.equal(markC?.getAttribute('data-chessmate-marks'), 'user');
+    assert.equal(bannerC?.getAttribute('data-chessmate-banner'), 'user');
+    rC.w.stop();
+
+    // D: Orthodox recommends Qh5#; user plays d4 -> STILL flags blunder ("missed forced mate")!
+    const rD = await setupRun('orthodox', 9604);
+    assert.equal(rD.dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'Qh5#');
+    rD.dom.movePiece('d2', 'd4'); rD.page.addMove('d4');
+    await settle(rD.clock, 600);
+    const markD = findOverlay(rD.page.board)?.querySelector('[data-chessmate-marks]');
+    const bannerD = rD.dom.doc.querySelector('[data-chessmate-banner]');
+    assert.equal(markD?.getAttribute('data-chessmate-marks'), 'user');
+    assert.match(bannerD?.textContent || '', /missed forced mate/i);
+    rD.w.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.fetch = prevFetch;
+    globalThis.Worker = prevWorker;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+
 

@@ -28,6 +28,8 @@ export const BLUNDER_CP = 200;
 export const SOFT_BLUNDER_CP = 110;
 /** If both evals are at least this good (same side) the game is already decided: never flag. */
 export const DECIDED_CP = 700;
+/** In Dominate mode, user moves maintaining at least this comfortable edge (or forced mate) never flag for skipping mate. */
+export const DOMINATE_DECIDED_CP = 300;
 export const MATE_CP = 10000;
 const LOGISTIC_K = 0.00368208; // Lichess' centipawn -> win% coefficient
 
@@ -67,15 +69,31 @@ export const negate = (s) => (s ? { cp: s.cp == null ? null : -s.cp, mate: s.mat
 export function classify(
   before,
   after,
-  { thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, softBlunderCp = SOFT_BLUNDER_CP, decidedCp = DECIDED_CP } = {},
+  {
+    thresholds = THRESHOLDS,
+    blunderCp = BLUNDER_CP,
+    softBlunderCp = SOFT_BLUNDER_CP,
+    decidedCp = DECIDED_CP,
+    dominate = false,
+    dominateWinFloorCp = DOMINATE_DECIDED_CP,
+  } = {},
 ) {
   const b = scoreToCp(before), a = scoreToCp(after);
   if (b == null || a == null) return null;
   const drop = winProb(b) - winProb(a);
   const lossCp = Math.max(0, b - a);
-  const decided = (b >= decidedCp && a >= decidedCp) || (b <= -decidedCp && a <= -decidedCp);
-  const missedMate = before.mate != null && before.mate > 0 && !(after.mate != null && after.mate > 0);
   const allowedMate = after.mate != null && after.mate <= 0 && !(before.mate != null && before.mate <= 0);
+  const domFloor = Number.isFinite(dominateWinFloorCp) ? dominateWinFloorCp : DOMINATE_DECIDED_CP;
+  const dominateMaintainedWin = Boolean(
+    dominate
+    && ((before.mate != null && before.mate > 0) || (before.mate == null && b >= domFloor))
+    && !allowedMate
+    && ((after.mate != null && after.mate > 0) || (after.mate == null && after.cp != null && after.cp !== 0 && after.cp >= domFloor)),
+  );
+  const decided = dominateMaintainedWin || (b >= decidedCp && a >= decidedCp) || (b <= -decidedCp && a <= -decidedCp);
+  const missedMate = dominateMaintainedWin
+    ? false
+    : (before.mate != null && before.mate > 0 && !(after.mate != null && after.mate > 0));
   let level = null;
   if (!decided) {
     const blunderFloor = thresholds.blunderCpDrop ?? 0.10;
@@ -489,6 +507,7 @@ export const normalizeBlunderEnabled = (v) => (typeof v === 'boolean' ? v : DEFA
  */
 export function createBlunderTracker({
   peek, request, onVerdict = () => {}, onMoveJudged = () => {}, onReset = () => {}, enabled = () => true, alertsEnabled = () => true, onError = () => {},
+  getMode = () => null, dominateWinFloorCp = DOMINATE_DECIDED_CP,
   thresholds = THRESHOLDS, blunderCp = BLUNDER_CP, softBlunderCp = SOFT_BLUNDER_CP, decidedCp = DECIDED_CP, settleMs = 600, setTimer = setTimeout, clearTimer = clearTimeout,
 } = {}) {
   let st = null; // last accepted position {fen,key,moves,orient}
@@ -576,9 +595,21 @@ export function createBlunderTracker({
         after = s ? negate(s) : null;
       }
       if (myEpoch !== epoch) return; // stale: game/position context changed while waiting
+      if (!after && legalMoves(curFen).length === 0) {
+        after = moveFacts(prevFen, uci)?.mate ? { cp: null, mate: 1 } : { cp: 0, mate: null };
+      }
       if (!after) return;
       memo.set(positionKey(curFen), negate(after)); // stm-of-curFen POV, reused when the next ply is judged
-      const c = classify(before, after, { thresholds, blunderCp, softBlunderCp, decidedCp });
+      const activeMode = typeof getMode === 'function' ? getMode() : getMode;
+      const dominateForUser = kind === 'user' && activeMode === 'dominate';
+      const c = classify(before, after, {
+        thresholds,
+        blunderCp,
+        softBlunderCp,
+        decidedCp,
+        dominate: dominateForUser,
+        dominateWinFloorCp,
+      });
       if (!c) return;
       const isAlertable = c.level === 'blunder' || c.level === 'soft_blunder';
       const freshForVerdict = !!alertsEnabled() && ply - myPly < MAX_AGE[kind] && !(current && current.ply > myPly);
@@ -621,6 +652,7 @@ export function createBlunderTracker({
           bestSan: prevBest?.san || null,
           bestUci: prevBest?.uci || null,
           classification: c.level,
+          decided: Boolean(c.decided),
           drop: c.drop,
           lossCp: c.lossCp,
         });

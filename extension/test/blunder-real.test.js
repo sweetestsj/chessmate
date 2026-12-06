@@ -213,3 +213,90 @@ test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder
   assert.match(bannerText(v, { revealMove: false, lang: 'ko' }), /^상대 실수! 최선수를 찾아보세요 — /);
 });
 
+test('real Stockfish (#96): Dominate suppresses blunder when skipping M1 (1. e4 f5 2. exf5 g5 3. d4) while Orthodox flags it, and stalemate still flags', { timeout: 60000 }, async () => {
+  const f5g5Fen = 'rnbqkbnr/ppppp2p/8/5Pp1/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3';
+  const afterD4 = applyMove(f5g5Fen, 'd2d4');
+
+  // 1. Dominate mode: 3. d4 skips Qh5# (M1) while keeping >= +300cp -> NO blunder alert & classification === null
+  {
+    const s = setup();
+    const seen = [];
+    const judged = [];
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'dominate',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      onMoveJudged: (e) => judged.push(e),
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(f5g5Fen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: f5g5Fen, moves: ['e4', 'f5', 'exf5', 'g5'], orient: 'w' });
+      tr.observe({ fen: afterD4, moves: ['e4', 'f5', 'exf5', 'g5', 'd4'], orient: 'w' });
+      await new Promise((r) => setTimeout(r, 900));
+      assert.equal(seen.length, 0, 'Dominate must not fire blunder verdict when skipping M1 stays >= +300cp');
+      assert.equal(judged.at(-1)?.classification, null);
+      assert.equal(judged.at(-1)?.decided, true);
+    } finally {
+      done();
+    }
+  }
+
+  // 2. Orthodox mode on the exact same move -> flags blunder ("missed forced mate")
+  {
+    const s = setup();
+    const seen = [];
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'orthodox',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(f5g5Fen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: f5g5Fen, moves: ['e4', 'f5', 'exf5', 'g5'], orient: 'w' });
+      tr.observe({ fen: afterD4, moves: ['e4', 'f5', 'exf5', 'g5', 'd4'], orient: 'w' });
+      for (let i = 0; i < 40 && !seen.length; i++) await new Promise((r) => setTimeout(r, 40));
+      assert.equal(seen.at(-1)?.kind, 'user');
+      assert.equal(seen.at(-1)?.severity, 'blunder');
+      assert.equal(seen.at(-1)?.reason, 'missed forced mate');
+    } finally {
+      done();
+    }
+  }
+
+  // 3. Stalemate in Dominate mode (a7a8q on stalemateOnlyPromoFen) -> real Stockfish returns scoreless terminal result, STILL flags blunder!
+  {
+    const s = setup();
+    const seen = [];
+    const staleFen = '8/P4K1k/4Q3/8/8/8/8/8 w - - 0 1';
+    const staleAfter = applyMove(staleFen, 'a7a8q');
+    const tr = createBlunderTracker({
+      peek: (f) => s.peek(f),
+      request: (f) => s.get(f, { movetime: MT, multipv: 1, priority: 'low' }),
+      getMode: () => 'dominate',
+      onVerdict: (v) => { if (v) seen.push(v); },
+      setTimer: () => 1,
+      clearTimer: () => {},
+      onError: (e) => { throw e; },
+    });
+    try {
+      await s.get(staleFen, { movetime: MT, multipv: 5, priority: 'high' });
+      tr.observe({ fen: staleFen, moves: [], orient: 'w' });
+      tr.observe({ fen: staleAfter, moves: ['a8=Q'], orient: 'w' });
+      for (let i = 0; i < 40 && !seen.length; i++) await new Promise((r) => setTimeout(r, 40));
+      assert.equal(seen.at(-1)?.kind, 'user');
+      assert.equal(seen.at(-1)?.severity, 'blunder');
+    } finally {
+      done();
+    }
+  }
+});
+
+
