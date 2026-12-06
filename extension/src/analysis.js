@@ -107,14 +107,29 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
           if (hasScore(res)) remember(job.fen, res, job.opts);
           for (const w of job.waiters) w.resolve(res);
         } catch (e) {
-          if (e && e.preempt && !job.cancelled) { job.aborted = false; job.priority = 'low'; queue.push(job); } // a stale/low job is retried after the newer high one (result still cached)
-          else for (const w of job.waiters) w.reject(e);
+          if (e && e.preempt && !job.cancelled) {
+            const dropWaiters = job.waiters.filter((w) => w.dropOnPreempt);
+            const keepWaiters = job.waiters.filter((w) => !w.dropOnPreempt);
+            for (const w of dropWaiters) w.reject(Object.assign(new Error('dropped'), { name: 'DroppedError' }));
+            if (keepWaiters.length > 0) {
+              job.waiters = keepWaiters;
+              job.preserve = keepWaiters.some((w) => w.preserve);
+              job.aborted = false;
+              job.priority = 'low';
+              queue.push(job); // a stale/low job is retried after the newer high one (result still cached)
+            }
+          } else {
+            for (const w of job.waiters) w.reject(e);
+          }
         } finally { if (running === job) running = null; }
       }
-    } finally { pumping = false; }
+    } finally {
+      pumping = false;
+      if (queue.length && !running) pump();
+    }
   }
 
-  function get(fen, { movetime = 1000, multipv = 1, priority = 'low' } = {}) {
+  function get(fen, { movetime = 1000, multipv = 1, priority = 'low', tag = null, dropOnPreempt = false } = {}) {
     if (typeof fen !== 'string' || !fen.trim()) return Promise.reject(new Error('fen required'));
     const opts = { movetime, multipv: Math.max(1, multipv | 0) };
     const hit = lookup(fen, opts.multipv);
@@ -122,15 +137,16 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
     const key = positionKey(fen) || fen;
     const same = [running, ...queue].find((j) => j && !j.cancelled && !j.aborted && (positionKey(j.fen) || j.fen) === key && satisfies(j.opts, opts));
     return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, tag, dropOnPreempt: Boolean(dropOnPreempt), preserve: priority === 'high' };
       if (same) {
-        same.waiters.push({ resolve, reject });
+        same.waiters.push(waiter);
         if (priority === 'high') {
           same.preserve = true;
           if (same.priority !== 'high') { same.priority = 'high'; if (same !== running) preemptIfNeeded(); }
         }
         return;
       }
-      const job = { fen, opts, priority, preserve: priority === 'high', waiters: [{ resolve, reject }] };
+      const job = { fen, opts, priority, preserve: priority === 'high', waiters: [waiter] };
       queue.push(job);
       if (priority === 'low') { // bound the back-fill backlog: drop the oldest low jobs
         const lows = queue.filter((j) => j.priority === 'low' && !j.preserve);
@@ -142,6 +158,38 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
       } else preemptIfNeeded();
       pump();
     });
+  }
+
+  function cancelTag(tag) {
+    if (!tag) return;
+    const dropErr = () => Object.assign(new Error('dropped'), { name: 'DroppedError' });
+    if (running) {
+      const r = running;
+      const dropped = r.waiters.filter((w) => w.tag === tag);
+      if (dropped.length) {
+        r.waiters = r.waiters.filter((w) => w.tag !== tag);
+        r.preserve = r.waiters.some((w) => w.preserve);
+        for (const w of dropped) w.reject(dropErr());
+        if (r.waiters.length === 0) {
+          running = null;
+          r.cancelled = true;
+          if (r.cancel) r.cancel();
+        }
+      }
+    }
+    for (let i = queue.length - 1; i >= 0; i--) {
+      const j = queue[i];
+      const dropped = j.waiters.filter((w) => w.tag === tag);
+      if (!dropped.length) continue;
+      j.waiters = j.waiters.filter((w) => w.tag !== tag);
+      j.preserve = j.waiters.some((w) => w.preserve);
+      for (const w of dropped) w.reject(dropErr());
+      if (j.waiters.length === 0) {
+        j.cancelled = true;
+        queue.splice(i, 1);
+      }
+    }
+    if (queue.length && !running) pump();
   }
 
   function preemptIfNeeded() {
@@ -158,6 +206,7 @@ export function createAnalysisScheduler({ analyze, cacheSize = 64, maxLow = 8 } 
     get,
     peek: (fen, minMultipv = 1) => lookup(fen, minMultipv)?.res || null,
     lookup,
+    cancelTag,
     clear() {
       cache.clear();
       if (running) {

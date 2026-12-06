@@ -665,15 +665,17 @@ test('content.js live integration: EN <-> 한국어 toggle re-renders immediatel
     });
     await settle(clockFb, 500);
     const fbPanel = findPanel(domFb.doc);
-    assert.equal(workersCreated, 0, 'feedbackMode active play: 0 engine workers');
+    assert.ok(goCalls >= 1, 'feedbackMode active play precomputes silently in background');
+    assert.equal(findOverlay(pageFb.board), null, 'feedbackMode active play shows 0 board overlays');
     assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, 'Post-game · Recording');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-label]').style.display, 'none');
 
-    // Toggle to Korean mid-self-play: stays strictly zero live help, updates bar status to Korean
+    // Toggle to Korean mid-self-play: stays strictly zero live help, 0 extra Stockfish calls, updates bar status to Korean
+    const goBeforeKoFb = goCalls;
     fbPanel.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
-    assert.equal(workersCreated, 0, 'feedbackMode active play KO toggle: still 0 engine workers');
+    assert.equal(goCalls, goBeforeKoFb, 'feedbackMode active play KO toggle triggers 0 extra engine calls');
     assert.equal(findOverlay(pageFb.board), null);
     assert.equal(fbPanel.querySelector('[data-chessmate-status]').textContent, '경기 후 피드백 · 기록 중');
     assert.equal(fbPanel.querySelector('[data-chessmate-mode-row]').style.display, 'none');

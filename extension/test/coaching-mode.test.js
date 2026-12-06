@@ -643,9 +643,10 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
       loc: { pathname: '/game/live/6103' }, chromeApi: api, storage,
     });
     await settle(clockPg1, 300);
+    const goBeforeGameOverPg1 = goCalls;
     domPg1.body.appendChild(el(domPg1, 'div', 'game-over-modal-component', 'Checkmate'));
     await settle(clockPg1, 200);
-    assert.equal(goCalls, 1);
+    assert.equal(goCalls, goBeforeGameOverPg1 + 1);
 
     const selPg1 = domPg1.doc.querySelector('[data-chessmate-coaching]');
     selPg1.value = 'disabled';
@@ -654,7 +655,7 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
     for (let i = 0; i < 6 && heldGoResolve; i++) { const r = heldGoResolve; heldGoResolve = null; r(); await settle(clockPg1, 40); }
     await settle(clockPg1, 300);
     assert.ok(stops >= 1, 'post_game -> disabled mid-Stockfish stops worker');
-    assert.equal(goCalls, 1, 'post_game -> disabled aborts queued FENs');
+    assert.equal(goCalls, goBeforeGameOverPg1 + 1, 'post_game -> disabled aborts queued FENs');
     assert.equal(llmPostGameCalls, 0, 'post_game -> disabled skips post-game LLM');
     assert.equal(domPg1.doc.querySelector('[data-chessmate-recap]')?.style.display, 'none');
     assert.equal(domPg1.doc.querySelector('[data-chessmate-status]')?.textContent, 'Disabled');
@@ -696,7 +697,7 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
     assert.equal(domPg2.doc.querySelector('[data-chessmate-recap-takeaway]')?.textContent, '');
     wPg2.stop();
 
-    // ---- D. 'point' mode M6.3 shell: suppresses pre-move suggestions/arrows/hints/threats/LLM, keeps blunderTracker & recap ----
+    // ---- D. 'point' mode M6.3 shell: suppresses pre-move suggestions/arrows/hints/threats UI (while precomputing cleanly), keeps blunderTracker & recap ----
     content.__resetEngine();
     workersCreated = 0; goCalls = 0; llmExplainCalls = 0; llmPostGameCalls = 0;
     store[COACHING_MODE_KEY] = 'point';
@@ -727,7 +728,6 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
     domPt.movePiece('g1', 'f3'); pagePt.addMove('Nf3'); await settle(clockPt, 350);
     domPt.movePiece('d8', 'h4'); pagePt.addMove('Qh4'); await settle(clockPt, 500);
 
-    assert.equal(llmExplainCalls, 0, 'point mode triggers 0 live suggestion LLM calls');
     assert.equal(pPt.querySelector('[data-chessmate-move]')?.style.display, 'none', 'point mode suppresses move suggestion heading');
     assert.equal(pPt.querySelector('[data-chessmate-body]')?.style.display, 'none', 'point mode suppresses WHY body');
     assert.equal(findOverlay(pagePt.board)?.querySelector('[data-chessmate-arrow]'), null, 'point mode draws 0 pre-move suggestion arrows');
@@ -738,11 +738,13 @@ test('content.js E2E: disabled strictly zero engine/overlay/LLM/recap (startup &
     assert.equal(ptBanner?.style.display, 'block', 'point mode shows blunder banner');
     assert.doesNotMatch(ptBanner.textContent, /Nxh4/, 'point mode withholds counter-move SAN from opp blunder banner');
 
-    // Switching 'point' -> 'full' mid-game keeps game alive, starts pre-move arrow, reveals ': Nxh4', and switching back 'full' -> 'point' clears arrow cleanly!
+    // Switching 'point' -> 'full' mid-game hits 0ms precomputed cache, starts pre-move arrow immediately with 0 extra Stockfish calls, reveals ': Nxh4', and switching back 'full' -> 'point' clears arrow cleanly!
+    const goBeforeSwitchPt = goCalls;
     const selPt = pPt.querySelector('[data-chessmate-coaching]');
     selPt.value = 'full';
     selPt.dispatchEvent({ type: 'change', stopPropagation() {} });
-    await settle(clockPt, 600);
+    await settle(clockPt, 100);
+    assert.equal(goCalls, goBeforeSwitchPt, 'point -> full renders immediately from cache with 0 extra Stockfish calls');
     assert.ok(findOverlay(pagePt.board)?.querySelector('[data-chessmate-arrow]'), 'point -> full immediately renders suggestion arrow');
     assert.equal(pPt.querySelector('[data-chessmate-mode-row]')?.style.display, 'flex');
 

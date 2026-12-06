@@ -392,11 +392,11 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     await tick();
     await settle(clock, 700);
 
-    // 2. Opponent's turn in Mastermind: single shared fast MultiPV=3, movetime=350 search, 1-ply arrows
+    // 2. Opponent's turn in Mastermind: MultiPV=3 movetime=350 search for Vision, followed by speculative ponder (MultiPV=5)
     const oppCalls = analyzeCalls.slice(callsBeforeOpp);
     const visionCall = oppCalls.find((c) => c.multipv === 3 && c.movetime === 350);
     assert.ok(visionCall, `expected MultiPV=3 movetime=350 search on opp turn, got ${JSON.stringify(oppCalls)}`);
-    assert.equal(oppCalls.length, 1, 'single shared Stockfish search on opponent turn');
+    assert.equal(oppCalls.filter((c) => c.multipv === 3).length, 1, 'single shared MultiPV=3 opponent prediction on opp turn');
 
     const svg = findOverlay(page.board);
     assert.ok(svg, 'board SVG present on opponent turn');
@@ -534,14 +534,16 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     assert.equal(visionPanel?.style.display, 'flex', 'full -> mastermind restores ENEMY PLAN');
     assert.equal(analyzeCalls.length, callsUserTurn, 'toggling full <-> mastermind on user turn triggers 0 extra Stockfish calls');
 
-    // 7. Cache hit synergy: playing recommended 4. Ba4 transitions ENEMY PLAN -> SUPERHUMAN VISION in 0ms with 0 extra Stockfish calls!
+    // 7. Cache hit synergy: playing recommended 4. Ba4 transitions ENEMY PLAN -> SUPERHUMAN VISION in 0ms with 0 extra Stockfish calls on Ba4!
     phase = 'opp_ba4_cached';
     const callsBeforePlayBest = analyzeCalls.length;
     dom.movePiece('b5', 'a4');
     page.addMove('Ba4');
     await tick();
     await settle(clock, 400);
-    assert.equal(analyzeCalls.length, callsBeforePlayBest, 'playing recommended move reuses ENEMY PLAN cache with 0 extra Stockfish calls');
+    const callsAfterPlayBest = analyzeCalls.slice(callsBeforePlayBest);
+    assert.equal(callsAfterPlayBest.filter((c) => c.multipv === 3).length, 0, 'playing recommended move reuses ENEMY PLAN cache with 0 extra MultiPV=3 calls');
+    assert.ok(callsAfterPlayBest.every((c) => c.multipv === 5), `only speculative ponder (MultiPV=5) runs after ENEMY PLAN reuse, got ${JSON.stringify(callsAfterPlayBest)}`);
     const cachedOppLayer = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
     assert.ok(cachedOppLayer, 'SUPERHUMAN VISION renders on opponent turn from ENEMY PLAN cache');
     assert.equal(cachedOppLayer.getAttribute('data-chessmate-vision-phase'), 'vision');
@@ -687,7 +689,7 @@ test('content.js E2E: mastermind delivers full-overlay tactic/mate/planned/alt-a
     assert.equal(domB.doc.querySelector('[data-chessmate-vision-panel]')?.style.display || 'none', 'none');
     wB.stop();
 
-    // Part C: ZERO vision searches (no multipv=3 high search on opp turn) in full / point / post_game / disabled modes
+    // Part C: Background MultiPV=3 opp-turn prediction runs in full/point/post_game with ZERO Vision SVG/panel UI, and strictly 0 calls in disabled
     for (const mode of ['full', 'point', 'post_game', 'disabled']) {
       const domC = createDom();
       const clockC = createClock();
@@ -714,7 +716,11 @@ test('content.js E2E: mastermind delivers full-overlay tactic/mate/planned/alt-a
         loc: { pathname: `/game/live/8404_${mode}` }, chromeApi: apiC, storage: storageC,
       });
       await settle(clockC, 800);
-      assert.ok(!callsC.includes(3), `${mode}: must NOT run MultiPV=3 vision search (calls=${JSON.stringify(callsC)})`);
+      if (mode === 'disabled') {
+        assert.equal(callsC.length, 0, 'disabled: strictly 0 engine searches');
+      } else {
+        assert.ok(callsC.includes(3), `${mode}: runs background MultiPV=3 opp-turn prediction (calls=${JSON.stringify(callsC)})`);
+      }
       assert.equal(findOverlay(pageC.board)?.querySelector('[data-chessmate-vision]') ?? null, null, `${mode}: zero vision SVG`);
       assert.equal(domC.doc.querySelector('[data-chessmate-vision-panel]'), null, `${mode}: zero vision panel DOM created`);
       wC.stop();

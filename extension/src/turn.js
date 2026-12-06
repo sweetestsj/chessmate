@@ -72,7 +72,7 @@ export function readState(boardEl, doc = boardEl.ownerDocument) {
  *  - same FEN as last scheduled/analyzed: do nothing
  */
 export function createTurnController({
-  getState, analyze, onArrow, onClear,
+  getState, analyze, onArrow, onClear, peek = null,
   delay = 300, setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
   now = () => Date.now(), retryBase = 1000, maxRetries = 3,
 }) {
@@ -93,6 +93,13 @@ export function createTurnController({
     if (s.fen !== failedFen) { failedFen = null; fails = 0; }
     cancel();
     lastFen = s.fen;
+    const cached = typeof peek === 'function' ? peek(s.fen) : null;
+    if (cached && cached.best) {
+      failedFen = null;
+      fails = 0;
+      onArrow(cached.best, cached, s.fen);
+      return;
+    }
     onClear();
     const my = token;
     const fen = s.fen;

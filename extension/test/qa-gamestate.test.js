@@ -259,8 +259,8 @@ test('QA global nav variants (<nav>, role=navigation, data-nav, #sb, .sidebar-na
 });
 
 // ---- 3. Move 0 live game, flipped board & Black at move 0 ----------------------------------------------------------
-test('QA Black at move 0 (flipped board, waiting for White) on live game & /play/computer: active=true, 0 Stockfish until move 1', async () => {
-  // Live game as Black at move 0: active + live warning shown, but 0 Stockfish / 0 LLM / 0 arrow until White plays e4
+test('QA Black at move 0 (flipped board, waiting for White) on live game & /play/computer: active=true, 0 overlay/LLM until move 1', async () => {
+  // Live game as Black at move 0: active + Issue #94 opp-turn prediction runs in background, 0 LLM / 0 arrow until White plays e4
   resetHarness();
   const dom = createDom();
   const clock = createClock();
@@ -275,17 +275,16 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
   await settle(clock, 1200);
 
   assert.equal(isGameActive(dom.doc, loc, { silent: true }), true);
-  assert.equal(workersCreated, 0, 'Black at move 0 waits for White — no Stockfish yet');
   assert.equal(llmCalls, 0);
   assert.equal(findOverlay(page.board), null, 'no arrow while waiting for White');
   assert.ok(!warnOf(dom) || warnOf(dom).style.display === 'none', 'fair-play live warning off by default');
 
-  // White plays e4 -> now Black's turn -> Stockfish activates & shows recommendation
+  // White plays e4 -> now Black's turn -> shows recommendation (instant from ponder cache if e4 predicted!)
   dom.movePiece('e2', 'e4');
   page.addMove('e4');
   await tick();
   await settle(clock, 1200);
-  assert.equal(workersCreated, 1, 'Stockfish starts once White plays e4');
+  assert.equal(workersCreated, 1, 'Stockfish active and reused across move 1');
   assert.ok(findOverlay(page.board), 'Black move 1 arrow drawn');
   watcher.stop();
 
@@ -302,11 +301,10 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
     storage: { get: async () => ({ 'chessmate.liveWarning': true }), set: async () => {} },
   });
   await settle(clockWarn, 1200);
-  assert.equal(workersCreated, 0);
   assert.equal(warnOf(domWarn).style.display, 'block', 'opt-in fair-play live warning shown at move 0');
   wWarn.stop();
 
-  // /play/computer as Black at move 0: active=true, no warning, 0 Stockfish until bot plays e4
+  // /play/computer as Black at move 0: active=true, no warning, 0 arrows until bot plays e4
   resetHarness();
   const domBot = createDom();
   const clockBot = createClock();
@@ -316,7 +314,7 @@ test('QA Black at move 0 (flipped board, waiting for White) on live game & /play
   domBot.body.append(el(domBot, 'button', 'resign-button', 'Resign'), el(domBot, 'button', 'hint-button', 'Hint'));
   const wBot = content.start(domBot.doc, { setTimer: clockBot.setTimer, clearTimer: clockBot.clearTimer, now: clockBot.now, loc: { pathname: '/play/computer' } });
   await settle(clockBot, 1000);
-  assert.equal(workersCreated, 0, 'no Stockfish before bot plays e4');
+  assert.equal(findOverlay(pageBot.board), null, 'no board arrows before bot plays e4');
   assertBarOnly(domBot, 'Waiting for opponent…');
   domBot.movePiece('e2', 'e4');
   pageBot.addMove('e4');

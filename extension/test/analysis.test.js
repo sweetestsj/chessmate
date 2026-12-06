@@ -339,4 +339,76 @@ test('preempted originally-high jobs are never evicted by low-priority maxLow ba
   await Promise.allSettled([lowC, lowD, lowA]);
 });
 
+test('dropOnPreempt rejects speculative low jobs when preempted by high without re-queueing or caching stale results', async () => {
+  const FEN_D = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2';
+  const started = [];
+  const active = [];
+  const analyze = (fen, o) => new Promise((resolve, reject) => {
+    started.push({ fen, ...o });
+    const c = { fen, o, done: false, resolve: (val) => { c.done = true; resolve(val); }, reject };
+    active.push(c);
+  });
+  const s = createAnalysisScheduler({ analyze });
+
+  const ponderP = s.get(FEN_A, { priority: 'low', multipv: 5, movetime: 800, tag: 'ponder', dropOnPreempt: true });
+  await tick();
+  assert.equal(started.length, 1);
+
+  // High-priority real turn arrives and preempts the ponder job
+  const highP = s.get(FEN_D, { priority: 'high', multipv: 5, movetime: 1000 });
+  await assert.rejects(ponderP, (e) => e.name === 'DroppedError');
+
+  await tick();
+  assert.equal(started.length, 2);
+  assert.equal(started[1].fen, FEN_D);
+
+  // Even if underlying analyze Promise #0 late-resolves, it must not poison cache for FEN_A
+  active[0].resolve({ evalCp: 999, best: { from: 'a2', to: 'a3' }, lines: [{ best: { from: 'a2', to: 'a3' }, evalCp: 999, pv: ['a2a3'], multipv: 1 }] });
+  active[1].resolve({ evalCp: -20, best: { from: 'b8', to: 'c6' }, lines: [{ best: { from: 'b8', to: 'c6' }, evalCp: -20, pv: ['b8c6'], multipv: 1 }] });
+  const highRes = await highP;
+  assert.equal(highRes.evalCp, -20);
+  await tick(); await tick();
+  // Speculative ponder job must NOT have been re-queued or cached
+  assert.equal(started.length, 2);
+  assert.equal(s.lookup(FEN_A, 1), null);
+});
+
+test('cancelTag drops matching running & queued waiters cleanly while keeping non-matching waiters on shared jobs', async () => {
+  const active = [];
+  const analyze = (fen, o) => new Promise((resolve, reject) => {
+    const c = { fen, o, done: false, resolve: (v) => { c.done = true; resolve(v); }, reject };
+    active.push(c);
+  });
+  const s = createAnalysisScheduler({ analyze });
+
+  // Shared running job with both 'ponder' and non-ponder ('tracker') waiters
+  const pPonder = s.get(FEN_A, { priority: 'low', multipv: 5, movetime: 800, tag: 'ponder', dropOnPreempt: true });
+  const pTracker = s.get(FEN_A, { priority: 'low', multipv: 1, movetime: 700, tag: 'tracker' });
+  // Queued job owned solely by 'ponder'
+  const pQueuedPonder = s.get(FEN_B, { priority: 'low', multipv: 5, movetime: 800, tag: 'ponder', dropOnPreempt: true });
+  await tick();
+
+  s.cancelTag('ponder');
+  await assert.rejects(pPonder, (e) => e.name === 'DroppedError');
+  await assert.rejects(pQueuedPonder, (e) => e.name === 'DroppedError');
+
+  // Non-ponder waiter on FEN_A stays alive and resolves cleanly
+  active[0].resolve({ evalCp: 33, best: { from: 'e2', to: 'e4' }, lines: [] });
+  assert.equal((await pTracker).evalCp, 33);
+  await tick();
+  assert.equal(active.length, 1, 'queued pure-ponder job FEN_B must never start after cancelTag');
+
+  // Now test pure running 'ponder' job cancelled via cancelTag
+  const pSolo = s.get(FEN_C, { priority: 'low', multipv: 5, movetime: 800, tag: 'ponder', dropOnPreempt: true });
+  await tick();
+  assert.equal(active.length, 2);
+  s.cancelTag('ponder');
+  await assert.rejects(pSolo, (e) => e.name === 'DroppedError');
+  // Late resolve of cancelled running job must NOT populate cache
+  active[1].resolve({ evalCp: 77, best: { from: 'd2', to: 'd4' }, lines: [] });
+  await tick();
+  assert.equal(s.lookup(FEN_C, 1), null);
+});
+
+
 

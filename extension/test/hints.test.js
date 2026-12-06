@@ -426,10 +426,11 @@ test('content.js integration: Hint Ladder (Piece | Idea | Arrow), 0-cost live to
     await tick();
     await settle(clock, 300);
     assert.equal(findOverlay(page.board), null, 'opponent turn clears piece-hint overlay');
+    const goBeforeOppPill = goCalls;
     hintPill(dom, 'principle').click();
     await tick();
     assert.equal(store[HINT_LEVEL_KEY], 'principle');
-    assert.equal(goCalls, 1);
+    assert.equal(goCalls, goBeforeOppPill, 'switching Hint pill on opponent turn triggers 0 extra engine calls');
     assert.equal(dom.runaway, false);
     watcher.stop();
 

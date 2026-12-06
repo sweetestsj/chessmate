@@ -426,25 +426,25 @@ test('content.js E2E: evalBar uses cached Stockfish evals (0 extra calls), flip-
     assert.equal(barEl.querySelector('[data-chessmate-evalbar-label]').textContent, '+1.4');
     assert.equal(barEl.querySelector('[data-chessmate-evalbar-white]').style.bottom, '0');
 
-    // Flip board mid-game -> bar flips immediately with 0 extra Stockfish calls
+    // Flip board mid-game -> bar flips immediately; note move-0 flip makes orientation Black (opp turn), so unflipping back to userTurn hits cache with 0 extra calls
     page.board.className = 'board flipped';
     await settle(clock, 250);
-    assert.equal(goCalls, 1, 'board flip triggers 0 extra Stockfish calls');
     assert.equal(barEl.querySelector('[data-chessmate-evalbar-white]').style.top, '0');
     assert.equal(barEl.querySelector('[data-chessmate-evalbar-black]').style.bottom, '0');
+    const goBeforeUnflip = goCalls;
     page.board.className = 'board';
     await settle(clock, 250);
-    assert.equal(goCalls, 1);
+    assert.equal(goCalls, goBeforeUnflip, 'restoring board flip on cached position triggers 0 extra Stockfish calls');
 
     // Live toggle OFF via storage.onChanged -> hides immediately with 0 extra calls; toggle ON -> shows immediately with 0 extra calls
     for (const fn of storageListeners) fn({ [EVAL_BAR_KEY]: { newValue: false } }, 'local');
     await tick();
     assert.equal(barEl.style.display, 'none', 'evalBar:false immediately hides bar');
-    assert.equal(goCalls, 1);
+    assert.equal(goCalls, goBeforeUnflip);
     for (const fn of storageListeners) fn({ [EVAL_BAR_KEY]: { newValue: true } }, 'local');
     await tick();
     assert.equal(barEl.style.display, 'block', 'evalBar:true immediately restores bar from cached eval');
-    assert.equal(goCalls, 1);
+    assert.equal(goCalls, goBeforeUnflip);
 
     // Play 1. e4 e5 -> position f2 has mate: 3 -> eval bar updates to M3 (100% White)
     dom.movePiece('e2', 'e4'); page.addMove('e4');
