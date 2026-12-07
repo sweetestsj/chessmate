@@ -631,5 +631,69 @@ test('overlay drawVisionBranches/clearVisionBranches: likelihood tiers, outcome 
   assert.equal(findOverlay(board), null);
 });
 
+test('overlay drawVisionBranches (issue #98): 2-ply opp(dashed)->user(solid) arrows, single branch badge, and 2-ply hover-spotlight', () => {
+  const board = el('wc-chess-board');
+  board.ownerDocument = doc;
+  const twoPlyBranches = [
+    {
+      branch: 1,
+      tier: 1,
+      outcomeTier: 'steady',
+      color: '#06b6d4',
+      badgeFill: '#0284c7',
+      badgeStroke: '#bae6fd',
+      steps: [
+        { ply: 1, side: 'opp', from: 'b8', to: 'c6', uci: 'b8c6', san: 'Nc6', opacity: 0.80, strokeWidth: 2.8 },
+        { ply: 2, side: 'user', from: 'f1', to: 'b5', uci: 'f1b5', san: 'Bb5', opacity: 0.55, strokeWidth: 2.4 },
+      ],
+    },
+    {
+      branch: 2,
+      tier: 2,
+      outcomeTier: 'winning',
+      color: '#10b981',
+      badgeFill: '#059669',
+      badgeStroke: '#fbbf24',
+      steps: [
+        { ply: 1, side: 'opp', from: 'd7', to: 'd5', uci: 'd7d5', san: 'd5', opacity: 0.50, strokeWidth: 2.0 },
+        { ply: 2, side: 'user', from: 'e4', to: 'd5', uci: 'e4d5', san: 'exd5', opacity: 0.32, strokeWidth: 1.7 },
+      ],
+    },
+  ];
+
+  const svg = drawVisionBranches(board, twoPlyBranches, doc, { phase: 'vision' });
+  const layer = svg.querySelector('[data-chessmate-vision]');
+  assert.equal(layer.attrs['pointer-events'], 'none');
+  assert.equal(layer.children.length, 2);
+
+  const b1 = layer.children.find((g) => g.attrs['data-chessmate-vision-branch'] === '1');
+  const b2 = layer.children.find((g) => g.attrs['data-chessmate-vision-branch'] === '2');
+  assert.equal(b1.children.length, 2);
+  assert.equal(b2.children.length, 2);
+  assert.equal(b1.children[0].attrs['data-chessmate-vision-side'], 'opp');
+  assert.ok(b1.children[0].children[0].attrs['stroke-dasharray'], 'opp move rendered dashed');
+  assert.equal(b1.children[0].attrs.opacity, '0.8');
+  assert.ok(b1.children[0].querySelector('[data-chessmate-vision-marker]'), 'branch badge placed on ply 1');
+  assert.equal(b1.children[1].attrs['data-chessmate-vision-side'], 'user');
+  assert.equal(b1.children[1].children[0].attrs['stroke-dasharray'], undefined, 'user reply rendered solid');
+  assert.equal(b1.children[1].attrs.opacity, '0.55');
+  assert.equal(b1.children[1].querySelector('[data-chessmate-vision-marker]'), null, 'no duplicate badge on ply 2');
+
+  // Spotlight branch #2 illuminates both its opp dashed and user solid arrows while dimming branch #1
+  drawVisionBranches(board, twoPlyBranches, doc, { highlightBranch: 2, flipped: true, reducedMotion: true, phase: 'plan' });
+  const hl = findOverlay(board).querySelector('[data-chessmate-vision]');
+  assert.equal(hl.attrs['data-chessmate-vision-phase'], 'plan');
+  assert.equal(hl.attrs['data-chessmate-vision-highlight'], '2');
+  const hlB2 = hl.children.find((g) => g.attrs['data-chessmate-vision-branch'] === '2');
+  const dimB1 = hl.children.find((g) => g.attrs['data-chessmate-vision-branch'] === '1');
+  assert.equal(hl.children[hl.children.length - 1], hlB2, 'spotlighted 2-ply pair painted on top');
+  assert.ok(Number(hlB2.children[0].attrs.opacity) >= 0.9, 'spotlight opp dashed arrow boosted');
+  assert.ok(Number(hlB2.children[1].attrs.opacity) >= 0.85, 'spotlight user solid arrow boosted');
+  assert.ok(Number(dimB1.children[0].attrs.opacity) < 0.3 && Number(dimB1.children[1].attrs.opacity) < 0.2);
+  assert.equal(hlB2.querySelector('[data-chessmate-vision-marker]').children.length, 0, 'reducedMotion drops badge animation');
+  clearVisionBranches(board);
+  assert.equal(findOverlay(board), null);
+});
+
 
 

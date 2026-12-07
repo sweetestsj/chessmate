@@ -1,10 +1,11 @@
-// Comprehensive tests for Multi-turn tactical gain sequence extraction, real Stockfish WASM, and content.js integration (issue #83).
+// Comprehensive tests for Multi-turn tactical gain sequence extraction, real Stockfish WASM, and content.js integration (issue #83, #98).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildTacticSequence, buildMateSequence,
-  TACTIC_MAX_PLIES, TACTIC_MIN_GAIN, stepOpacity,
+  TACTIC_MAX_PLIES, TACTIC_MIN_GAIN, TACTIC_SACRIFICE_MIN_GAIN, stepOpacity,
 } from '../src/mate.js';
+import { applyMode } from '../src/modes.js';
 import { findOverlay } from '../src/overlay.js';
 import { realEngine } from './sf-helper.js';
 import { createDom, createClock, tick } from './fakedom.js';
@@ -21,6 +22,9 @@ const PROMO_TACTIC_NONMATE_W = '3r2k1/4P2p/6p1/8/8/8/5PPP/3R2K1 w - - 0 1'; // 1
 const FREE_CAP_1_W = '6k1/r4ppp/8/8/8/8/5PPP/R5K1 w - - 0 1'; // 1. Rxa7 (1-ply capture, no multi-ply gain)
 const KN_DRAW_FORK = 'r3k3/8/8/3N4/8/8/8/4K3 w - - 0 1'; // 1. Nc7+ Kd7 2. Nxa8 (K+N vs K evalCp ~ -5)
 const MATE_2_W = '3r2k1/5ppp/8/8/8/8/4R3/4R1K1 w - - 0 1'; // 1. Re8+ Rxe8 2. Rxe8#
+const SACRIFICE_1_W = '3q1bk1/1r3ppp/2n5/8/8/N5P1/PBQ2P1P/4R1K1 w - - 0 1'; // 1. Bxg7 (+1) Kxg7 (-2) 2. Qxc6 (+1)
+const SACRIFICE_5_W = 'r3k2r/pppq1ppp/2n5/4b3/2B3n1/3P1N2/PPP2PPP/RN1Q1RK1 w kq - 0 1'; // 1. Bxf7+ Kxf7 2. Ng5+ Kg8 3. Qxg4 (+1)
+const DOMINATE_SAC_MATE_W = '4r1k1/3P1ppp/8/3N4/8/8/5PPP/4R1K1 w - - 0 1'; // Rxe8# (mate 1), Dominate: Nf6+ gxf6 dxe8=Q+ (+10, isSacrifice: true)
 
 async function settle(clock, ms = 1000, step = 40) {
   for (let t = 0; t < ms; t += step) { clock.advance(step); await tick(); }
@@ -38,6 +42,7 @@ const el = (dom, tag, cls = '', text = '', attrs = {}) => {
 test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotion, Black symmetry, KO & trailing-ply trimming', () => {
   assert.equal(TACTIC_MAX_PLIES, 5);
   assert.equal(TACTIC_MIN_GAIN, 2);
+  assert.equal(TACTIC_SACRIFICE_MIN_GAIN, 1);
 
   // 3-ply royal fork + trailing quiet moves trimmed cleanly at ply 3
   const f3 = buildTacticSequence(FORK_3_W, {
@@ -48,6 +53,7 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   });
   assert.ok(f3);
   assert.equal(f3.gain, 8);
+  assert.equal(f3.isSacrifice, false);
   assert.equal(f3.summary, 'Tactic +8');
   assert.equal(f3.steps.length, 3, 'trims trailing quiet plies after gain settles');
   assert.equal(f3.lineText, '1. Nxc7+ Kd7 2. Nxa8');
@@ -66,6 +72,7 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   });
   assert.ok(ex4);
   assert.equal(ex4.gain, 2);
+  assert.equal(ex4.isSacrifice, false);
   assert.equal(ex4.steps.length, 4);
   assert.equal(ex4.lineText, '1. Nc7+ Ke7 2. Nxa8 Bxa8');
 
@@ -78,6 +85,7 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   });
   assert.ok(f5);
   assert.equal(f5.gain, 5);
+  assert.equal(f5.isSacrifice, false);
   assert.equal(f5.steps.length, 5);
   assert.equal(f5.lineText, '1. Nc7+ Ke7 2. Re1+ Kf8 3. Nxa8');
   assert.deepEqual(f5.steps.map((s) => s.opacity), [1, 0.55, 0.42, 0.32, 0.24]);
@@ -91,6 +99,7 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   }, { lang: 'ko' });
   assert.ok(defB);
   assert.equal(defB.gain, 5);
+  assert.equal(defB.isSacrifice, false);
   assert.equal(defB.summary, '전술 +5');
   assert.equal(defB.lineText, '24... Rxe1+ 25. Qxe1 Rxa2');
   assert.equal(defB.steps[0].side, 'user');
@@ -124,6 +133,7 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   });
   assert.ok(defPromo);
   assert.equal(defPromo.gain, 12);
+  assert.equal(defPromo.isSacrifice, true);
   assert.equal(defPromo.steps.length, 3);
   assert.equal(defPromo.steps[2].promotion, 'q');
   assert.equal(defPromo.steps[2].san, 'dxe8=Q+');
@@ -137,9 +147,122 @@ test('buildTacticSequence: 3-5 ply fork, deflection, discovered attack, promotio
   });
   assert.ok(kn);
   assert.equal(kn.gain, 5);
+  assert.equal(kn.isSacrifice, false);
 });
 
-test('buildTacticSequence: rejects 1-ply captures, equal trades, quiet moves, horizon mirages, mate > 0, suppressMate, and invalid inputs', () => {
+test('buildTacticSequence (issue #98): detects temporary-loss sacrifice routes (minDip < 0 -> gain >= +1, isSacrifice: true) and allows non-mating tactics when suppressMate is true', () => {
+  // 1. 3-ply +1 sacrifice: 1. Bxg7 (+1) Kxg7 (-2 dip) 2. Qxc6 (+1 settled) + trailing quiet plies trimmed
+  const sac1 = buildTacticSequence(SACRIFICE_1_W, {
+    best: 'b2g7',
+    pv: ['b2g7', 'g8g7', 'c2c6', 'b7b2', 'e1e4'],
+    evalCp: 136,
+    mate: null,
+  });
+  assert.ok(sac1);
+  assert.equal(sac1.gain, 1);
+  assert.equal(sac1.isSacrifice, true);
+  assert.equal(sac1.summary, 'Tactic +1');
+  assert.equal(sac1.lineText, '1. Bxg7 Kxg7 2. Qxc6');
+  assert.equal(sac1.steps.length, 3);
+  assert.deepEqual(sac1.steps.map((s) => s.opacity), [1, 0.55, 0.42]);
+
+  // Korean summary for +1 sacrifice
+  const sac1Ko = buildTacticSequence(SACRIFICE_1_W, {
+    best: 'b2g7',
+    pv: ['b2g7', 'g8g7', 'c2c6'],
+    evalCp: 136,
+    mate: null,
+  }, { lang: 'ko' });
+  assert.equal(sac1Ko?.summary, '전술 +1');
+  assert.equal(sac1Ko?.isSacrifice, true);
+
+  // 2. 5-ply +1 sacrifice with intermediate check: 1. Bxf7+ (+1) Kxf7 (-2) 2. Ng5+ (-2) Kg8 (-2) 3. Qxg4 (+1)
+  const sac5 = buildTacticSequence(SACRIFICE_5_W, {
+    best: 'c4f7',
+    pv: ['c4f7', 'e8f7', 'f3g5', 'f7g8', 'd1g4'],
+    evalCp: 185,
+    mate: null,
+  });
+  assert.ok(sac5);
+  assert.equal(sac5.gain, 1);
+  assert.equal(sac5.isSacrifice, true);
+  assert.equal(sac5.steps.length, 5);
+  assert.equal(sac5.lineText, '1. Bxf7+ Kxf7 2. Ng5+ Kg8 3. Qxg4');
+
+  // 3. 3-ply +10 sacrifice: 1. Nf6+ (0) gxf6 (-3) 2. dxe8=Q+ (+10)
+  const sacBig = buildTacticSequence(DOMINATE_SAC_MATE_W, {
+    best: 'd5f6',
+    pv: ['d5f6', 'g7f6', 'd7e8q', 'g8g7'],
+    evalCp: 950,
+    mate: null,
+    suppressMate: true,
+  });
+  assert.ok(sacBig, 'allows non-mating sacrifice tactic even when suppressMate is true');
+  assert.equal(sacBig.gain, 10);
+  assert.equal(sacBig.isSacrifice, true);
+  assert.equal(sacBig.lineText, '1. Nf6+ gxf6 2. dxe8=Q+');
+
+  // 4. Non-mating tactical sequence allowed when suppressMate is true (Dominate mode)
+  const domFork = buildTacticSequence(FORK_3_W, {
+    best: 'd5c7',
+    pv: ['d5c7', 'e8d7', 'c7a8'],
+    evalCp: 543,
+    mate: null,
+    suppressMate: true,
+  });
+  assert.ok(domFork);
+  assert.equal(domFork.gain, 8);
+  assert.equal(domFork.isSacrifice, false);
+  assert.equal(domFork.lineText, '1. Nxc7+ Kd7 2. Nxa8');
+
+  const domOptsSup = buildTacticSequence(FORK_3_W, {
+    best: 'd5c7',
+    pv: ['d5c7', 'e8d7', 'c7a8'],
+    evalCp: 543,
+    mate: null,
+  }, { suppressMate: true });
+  assert.ok(domOptsSup);
+  assert.equal(domOptsSup.gain, 8);
+
+  // 5. Non-sacrifice +1 pawn gain (equal trade 0 then +1 pawn, minDip === 0) MUST still be rejected
+  const equalTradePlusPawn = '3r2k1/1p3ppp/8/8/8/8/3R1PPP/3R2K1 w - - 0 1';
+  assert.equal(buildTacticSequence(equalTradePlusPawn, {
+    best: 'd2d8',
+    pv: ['d2d8', 'g8f8', 'd8d7'], // wait: skip? test real equal trade + pawn:
+    evalCp: 120,
+  }), null);
+  assert.equal(buildTacticSequence('3r2k1/1p3ppp/8/8/8/8/1B1R1PPP/3R2K1 w - - 0 1', {
+    best: 'd2d8',
+    pv: ['d2d8', 'a8d8', 'b2g7'], // dummy illegal skip: check clean legal equal trade + pawn:
+    evalCp: 120,
+  }), null);
+  // 1. Rxd8+ (+5) Rxd8 (0, NOT < 0!) 2. Bxb7 (+1) -> net +1 without dip < 0, rejected by minGain = 2!
+  const noDipFen = '2rr2k1/1p3ppp/8/8/8/8/1B1R1PPP/3R2K1 w - - 0 1';
+  assert.equal(buildTacticSequence(noDipFen, {
+    best: 'd2d8',
+    pv: ['d2d8', 'c8d8', 'b2g7'], // wait b2-g7 captures g7 pawn (+1) after Rd2xd8+ Rc8xd8 (0)
+    evalCp: 120,
+    mate: null,
+  }), null, 'equal trade (+5 -> 0) followed by +1 pawn capture without minDip < 0 is rejected');
+
+  // 6. Unsettled +1 sacrifice where opp recaptures at ply 4 -> rejected
+  assert.equal(buildTacticSequence('3q1bk1/1p3ppp/2n5/8/8/N5P1/PBQ2P1P/4R1K1 w - - 0 1', {
+    best: 'b2g7',
+    pv: ['b2g7', 'g8g7', 'c2c6', 'b7c6'],
+    evalCp: -100,
+    mate: null,
+  }), null, 'unsettled sacrifice recapture at ply 4 is rejected');
+
+  // 7. sacrificeMinGain override respected
+  assert.equal(buildTacticSequence(SACRIFICE_1_W, {
+    best: 'b2g7',
+    pv: ['b2g7', 'g8g7', 'c2c6'],
+    evalCp: 136,
+    mate: null,
+  }, { sacrificeMinGain: 2 }), null);
+});
+
+test('buildTacticSequence: rejects 1-ply captures, equal trades, quiet moves, horizon mirages, mate !== 0, and invalid inputs', () => {
   // Quiet opening PV -> null
   assert.equal(buildTacticSequence(START_FEN, {
     best: 'e2e4',
@@ -189,12 +312,19 @@ test('buildTacticSequence: rejects 1-ply captures, equal trades, quiet moves, ho
     evalCp: 422,
   }, { maxPlies: 3 }), null, 'ply 3 +5 unsettled because ply 4 recaptures -3');
 
-  // Mate > 0, mate < 0, suppressMate, Dominate horizon mirage (evalCp < -100)
+  // Actual forced mate (mate > 0 or mate < 0, even with suppressMate: true) and Dominate horizon mirage (evalCp < -100) -> null
   assert.equal(buildTacticSequence(MATE_2_W, {
     best: 'e2e8',
     pv: ['e2e8', 'd8e8', 'e1e8'],
     evalCp: null,
     mate: 2,
+  }), null);
+  assert.equal(buildTacticSequence(MATE_2_W, {
+    best: 'e2e8',
+    pv: ['e2e8', 'd8e8', 'e1e8'],
+    evalCp: null,
+    mate: 2,
+    suppressMate: true,
   }), null);
   assert.equal(buildTacticSequence(FORK_3_W, {
     best: 'd5c7',
@@ -202,19 +332,6 @@ test('buildTacticSequence: rejects 1-ply captures, equal trades, quiet moves, ho
     evalCp: 543,
     mate: -3,
   }), null);
-  assert.equal(buildTacticSequence(FORK_3_W, {
-    best: 'd5c7',
-    pv: ['d5c7', 'e8d7', 'c7a8'],
-    evalCp: 543,
-    mate: null,
-    suppressMate: true,
-  }), null);
-  assert.equal(buildTacticSequence(FORK_3_W, {
-    best: 'd5c7',
-    pv: ['d5c7', 'e8d7', 'c7a8'],
-    evalCp: 543,
-    mate: null,
-  }, { suppressMate: true }), null);
   assert.equal(buildTacticSequence(FORK_3_W, {
     best: 'd5c7',
     pv: ['d5c7', 'e8d7', 'c7a8'],
@@ -238,7 +355,7 @@ test('buildTacticSequence: rejects 1-ply captures, equal trades, quiet moves, ho
 });
 
 // ---- 2. Real Stockfish WASM tests ----
-test('real Stockfish WASM: fork, deflection, discovered attack -> TACTIC +X; quiet & 1-ply capture -> null; mate > 0 -> MATE IN X takes precedence', async () => {
+test('real Stockfish WASM: fork, deflection, discovered attack, +1 sacrifice & Dominate non-mating tactic -> TACTIC +X; quiet & 1-ply capture -> null; mate > 0 -> MATE IN X takes precedence', async () => {
   const engine = realEngine();
   try {
     const positiveCases = [
@@ -249,18 +366,34 @@ test('real Stockfish WASM: fork, deflection, discovered attack -> TACTIC +X; qui
       { name: '3-ply deflection (Black)', fen: DEFLECT_3_B, minGain: 5 },
       { name: '3-ply discovered check winning queen', fen: DISCOVER_3_W, minGain: 9 },
       { name: 'discovered attack tactic (White)', fen: DISCOVER_ATT_W, minGain: 2 },
+      { name: '3-ply +1 sacrifice (1. Bxg7 Kxg7 2. Qxc6)', fen: SACRIFICE_1_W, minGain: 1, expectSacrifice: true },
     ];
     for (const c of positiveCases) {
-      const res = await engine.analyze(c.fen, { depth: 10, multipv: 1 });
+      const res = await engine.analyze(c.fen, { depth: 12, multipv: 1 });
       assert.equal(res.mate, null, `${c.name}: expected non-mate, got mate=${res.mate}`);
       const seq = buildTacticSequence(c.fen, res);
       assert.ok(seq, `${c.name}: expected non-null tactic sequence from real PV ${JSON.stringify(res.pv)}`);
       assert.ok(seq.gain >= c.minGain, `${c.name}: expected gain >= ${c.minGain}, got ${seq.gain}`);
+      if (c.expectSacrifice) assert.equal(seq.isSacrifice, true, `${c.name}: expected isSacrifice=true`);
       assert.ok(seq.steps.length >= 3 && seq.steps.length <= 5, `${c.name}: expected 3..5 steps, got ${seq.steps.length}`);
       for (let i = 1; i < seq.steps.length; i++) {
         assert.ok(seq.steps[i].opacity < seq.steps[i - 1].opacity, `${c.name}: dimming strictly decreases`);
       }
     }
+
+    // Real Stockfish sacrifice still produces TACTIC +X when Dominate sets suppressMate: true on a non-mating line
+    const sacResSup = await engine.analyze(SACRIFICE_1_W, { depth: 12, multipv: 1 });
+    assert.equal(sacResSup.mate, null);
+    const domSacSeq = buildTacticSequence(SACRIFICE_1_W, { ...sacResSup, suppressMate: true });
+    assert.ok(domSacSeq, 'non-mating sacrifice with suppressMate: true still produces TACTIC +X sequence');
+    assert.equal(domSacSeq.isSacrifice, true);
+    assert.ok(domSacSeq.gain >= 1);
+
+    // Dominate mode skips 1. Rxe8# / dxe8=Q# (mate 1) and sets suppressMate: true on a non-mating move
+    const domSacRes = await engine.analyze(DOMINATE_SAC_MATE_W, { depth: 12, multipv: 5 });
+    assert.equal(domSacRes.mate, 1, 'rank-1 Orthodox move is mate in 1');
+    const domSel = applyMode('dominate', domSacRes, DOMINATE_SAC_MATE_W);
+    assert.ok(domSel && domSel.suppressMate === true && domSel.mate == null, 'Dominate picks non-mating move with suppressMate: true');
 
     // Quiet opening -> null
     const startRes = await engine.analyze(START_FEN, { depth: 8, multipv: 1 });
@@ -571,6 +704,155 @@ test('content.js E2E: TACTIC +X amber badge & dimmed SVG sequence, planned-threa
     assert.equal(ptMultipvCalls.length, callsAtReveal, 'Point coaching live EN->KO toggle makes 0 extra engine calls');
     assert.equal(domPt.runaway, false);
     wPt.stop();
+  } finally {
+    content.__resetEngine();
+    globalThis.chrome = prevChrome;
+    globalThis.MutationObserver = prevMO;
+  }
+});
+
+test('content.js E2E (issue #98): displays +1 sacrifice TACTIC route & Dominate non-mating TACTIC even with suppressMate:true, while blocking actual mate!==0', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevMO = globalThis.MutationObserver;
+  const content = await import('../src/content.js');
+
+  const mountFenBoard = (dom, pieces, moves) => {
+    const page = dom.makeLivePage({ moveListEmpty: false, moves });
+    page.board.className = 'board';
+    for (const c of [...page.board.children]) page.board.removeChild(c);
+    dom.pieces = {};
+    for (const [pc, sq] of pieces) {
+      const f = sq.charCodeAt(0) - 96;
+      const r = sq[1];
+      const p = el(dom, 'div', `piece ${pc} square-${f}${r}`);
+      page.board.appendChild(p);
+      dom.pieces[sq] = p;
+    }
+    dom.body.appendChild(el(dom, 'button', 'abort-button', 'Abort'));
+    return page;
+  };
+
+  const makeApi = (storeObj) => ({
+    runtime: { getURL: (p) => p, sendMessage: async () => ({ ok: true }) },
+    storage: {
+      local: {
+        get: async (k) => (typeof k === 'string' ? { [k]: storeObj[k] } : { ...storeObj }),
+        set: async (o) => { Object.assign(storeObj, o); },
+      },
+      onChanged: { addListener: () => {} },
+    },
+  });
+
+  try {
+    // 1. +1 sacrifice route: 1. Bxg7 (+1) Kxg7 (-2) 2. Qxc6 (+1)
+    let sacCalls = 0;
+    content.__resetEngine(Promise.resolve({
+      analyze: async () => {
+        sacCalls++;
+        return {
+          best: { from: 'b2', to: 'g7', promotion: null },
+          evalCp: 136,
+          mate: null,
+          pv: ['b2g7', 'g8g7', 'c2c6', 'b7b2'],
+          lines: [{ best: { from: 'b2', to: 'g7', promotion: null }, evalCp: 136, mate: null, pv: ['b2g7', 'g8g7', 'c2c6', 'b7b2'], multipv: 1 }],
+        };
+      },
+      stop() {},
+      dispose() {},
+    }));
+
+    const dom1 = createDom();
+    const clock1 = createClock();
+    globalThis.MutationObserver = dom1.MutationObserver;
+    const api1 = makeApi({ 'chessmate.settings': { useAi: false } });
+    globalThis.chrome = api1;
+    const page1 = mountFenBoard(dom1, [
+      ['bq', 'd8'], ['bb', 'f8'], ['bk', 'g8'], ['br', 'b7'],
+      ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'], ['bn', 'c6'],
+      ['wn', 'a3'], ['wp', 'g3'], ['wp', 'a2'], ['wb', 'b2'],
+      ['wq', 'c2'], ['wp', 'f2'], ['wp', 'h2'], ['wr', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5']);
+    const w1 = content.start(dom1.doc, {
+      setTimer: clock1.setTimer, clearTimer: clock1.clearTimer, now: clock1.now,
+      loc: { pathname: '/game/live/9801' }, chromeApi: api1, storage: api1.storage.local,
+    });
+    await settle(clock1, 600);
+    assert.equal(sacCalls, 1);
+    assert.equal(dom1.doc.querySelector('[data-chessmate-tactic]')?.getAttribute('data-chessmate-tactic'), '+1');
+    assert.equal(dom1.doc.querySelector('[data-chessmate-tactic-badge]')?.textContent, 'TACTIC +1');
+    assert.equal(dom1.doc.querySelector('[data-chessmate-tactic-line]')?.textContent.trim(), '2. Bxg7 Kxg7 3. Qxc6');
+    const sacSvg = findOverlay(page1.board)?.querySelector('[data-chessmate-tactic-seq]');
+    assert.ok(sacSvg && sacSvg.children.length === 3, '+1 sacrifice renders all 3 dimmed steps in SVG');
+    assert.equal(findOverlay(page1.board)?.querySelector('[data-chessmate-planned-threats]') ?? null, null);
+    dom1.doc.querySelector('[data-chessmate-lang]').click();
+    await tick();
+    assert.equal(dom1.doc.querySelector('[data-chessmate-tactic-badge]')?.textContent, '전술 +1');
+    assert.equal(sacCalls, 1, 'EN->KO toggle on +1 sacrifice triggers 0 extra engine calls');
+    w1.stop();
+
+    // 2. Dominate mode: suppressMate: true with non-mating move (Nf6+ gxf6 dxe8=Q+) MUST still show TACTIC +10 (and suppress MATE IN X)
+    const domSacMateRes = {
+      best: { from: 'e1', to: 'e8', promotion: null },
+      evalCp: null,
+      mate: 1,
+      pv: ['e1e8'],
+      lines: [
+        { best: { from: 'e1', to: 'e8', promotion: null }, evalCp: null, mate: 1, pv: ['e1e8'], multipv: 1 },
+        { best: { from: 'd5', to: 'f6', promotion: null }, evalCp: 950, mate: null, pv: ['d5f6', 'g7f6', 'd7e8q', 'g8g7'], multipv: 2 },
+      ],
+    };
+    content.__resetEngine(Promise.resolve({ analyze: async () => domSacMateRes, stop() {}, dispose() {} }));
+    const dom2 = createDom();
+    const clock2 = createClock();
+    globalThis.MutationObserver = dom2.MutationObserver;
+    const api2 = makeApi({ 'chessmate.mode': 'dominate', 'chessmate.settings': { useAi: false } });
+    globalThis.chrome = api2;
+    const page2 = mountFenBoard(dom2, [
+      ['br', 'e8'], ['bk', 'g8'], ['wp', 'd7'], ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wn', 'd5'], ['wp', 'f2'], ['wp', 'g2'], ['wp', 'h2'], ['wr', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5']);
+    const w2 = content.start(dom2.doc, {
+      setTimer: clock2.setTimer, clearTimer: clock2.clearTimer, now: clock2.now,
+      loc: { pathname: '/game/live/9802' }, chromeApi: api2, storage: api2.storage.local,
+    });
+    await settle(clock2, 600);
+    assert.equal(dom2.doc.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none', 'Dominate suppresses MATE IN X');
+    assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-mate-seq]') ?? null, null);
+    assert.equal(dom2.doc.querySelector('[data-chessmate-tactic]')?.style.display, 'flex', 'Dominate non-mating tactic displays TACTIC +10 even with suppressMate: true');
+    assert.equal(dom2.doc.querySelector('[data-chessmate-tactic-badge]')?.textContent, 'TACTIC +10');
+    assert.ok(findOverlay(page2.board)?.querySelector('[data-chessmate-tactic-seq]'), 'Dominate non-mating tactic draws dimmed tactic-seq SVG');
+    w2.stop();
+
+    // 3. Dominate mode where the CHOSEN move itself has mate: 3 (rawMate !== 0) -> suppresses BOTH MATE IN X and TACTIC +X
+    const domActualMateRes = {
+      best: { from: 'd5', to: 'c7', promotion: null },
+      evalCp: null,
+      mate: 3,
+      pv: ['d5c7', 'e8d7', 'c7a8', 'd7e7', 'd7d8q'],
+      lines: [
+        { best: { from: 'd5', to: 'c7', promotion: null }, evalCp: null, mate: 3, pv: ['d5c7', 'e8d7', 'c7a8'], multipv: 1 },
+        { best: { from: 'a6', to: 'a7', promotion: null }, evalCp: 880, mate: 3, pv: ['a6a7', 'e8d7', 'a7a8q', 'd7e7', 'a8d8'], multipv: 2 },
+      ],
+    };
+    content.__resetEngine(Promise.resolve({ analyze: async () => domActualMateRes, stop() {}, dispose() {} }));
+    const dom3 = createDom();
+    const clock3 = createClock();
+    globalThis.MutationObserver = dom3.MutationObserver;
+    const api3 = makeApi({ 'chessmate.mode': 'dominate', 'chessmate.settings': { useAi: false } });
+    globalThis.chrome = api3;
+    const page3 = mountFenBoard(dom3, [
+      ['br', 'a8'], ['bk', 'e8'], ['bb', 'c7'], ['bp', 'f7'], ['bp', 'g7'], ['bp', 'h7'],
+      ['wp', 'a6'], ['wn', 'd5'], ['wp', 'f2'], ['wp', 'g2'], ['wp', 'h2'], ['wb', 'e1'], ['wk', 'g1'],
+    ], ['e4', 'e5']);
+    const w3 = content.start(dom3.doc, {
+      setTimer: clock3.setTimer, clearTimer: clock3.clearTimer, now: clock3.now,
+      loc: { pathname: '/game/live/9803' }, chromeApi: api3, storage: api3.storage.local,
+    });
+    await settle(clock3, 600);
+    assert.equal(dom3.doc.querySelector('[data-chessmate-mate]')?.style.display ?? 'none', 'none');
+    assert.equal(dom3.doc.querySelector('[data-chessmate-tactic]')?.style.display ?? 'none', 'none', 'actual mate !== 0 on chosen Dominate move still blocks TACTIC +X');
+    assert.equal(findOverlay(page3.board)?.querySelector('[data-chessmate-tactic-seq]') ?? null, null);
+    w3.stop();
   } finally {
     content.__resetEngine();
     globalThis.chrome = prevChrome;
