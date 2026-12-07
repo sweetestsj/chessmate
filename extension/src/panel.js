@@ -1501,11 +1501,12 @@ export function createPanel({
       ? seq.lineText.trim()
       : steps.map((s) => s.san).filter(Boolean).join(' ');
     if (!lineText) return null;
-    return { gain, steps, summary, lineText };
+    const isSacrifice = Boolean(seq.isSacrifice);
+    return { gain, isSacrifice, steps, summary, lineText };
   };
   const tacticSeqSig = (seq) => (
     seq
-      ? `${seq.gain}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
+      ? `${seq.gain}|${seq.isSacrifice ? 1 : 0}|${seq.summary}|${seq.lineText}|${seq.steps.map((s) => `${s.ply}:${s.uci}:${s.san}`).join(',')}`
       : ''
   );
 
@@ -1608,11 +1609,6 @@ export function createPanel({
         ? b.oppSan.trim()
         : (typeof b.steps?.[0]?.san === 'string' ? b.steps[0].san.trim() : '');
       const evalLabel = typeof b.evalLabel === 'string' ? b.evalLabel.trim() : '';
-      const oppPrefix = b.oppColor === 'b' ? '…' : '';
-      const fallbackChip = oppSan ? `${branch}. ${oppPrefix}${oppSan}${evalLabel ? ` (${evalLabel})` : ''}` : '';
-      const chipLabel = typeof b.chipLabel === 'string' && b.chipLabel.trim() ? b.chipLabel.trim() : fallbackChip;
-      if (!chipLabel) continue;
-      const lineText = typeof b.lineText === 'string' ? b.lineText.trim() : '';
       const steps = Array.isArray(b.steps)
         ? b.steps
             .filter((s) => s && typeof s === 'object' && typeof s.from === 'string' && typeof s.to === 'string')
@@ -1628,11 +1624,24 @@ export function createPanel({
               ...(Number.isFinite(s.strokeWidth) ? { strokeWidth: s.strokeWidth } : {}),
             }))
         : [];
+      const rawReply = steps[1] || (b.userReply && typeof b.userReply === 'object' ? b.userReply : null);
+      const userReply = rawReply ? { ...rawReply } : null;
+      const userReplySan = typeof b.userReplySan === 'string' && b.userReplySan.trim()
+        ? b.userReplySan.trim()
+        : (typeof userReply?.san === 'string' && userReply.san.trim() ? userReply.san.trim() : null);
+      const oppPrefix = b.oppColor === 'b' ? '…' : '';
+      const replyPart = userReplySan ? ` → ${userReplySan}` : '';
+      const fallbackChip = oppSan ? `${branch}. ${oppPrefix}${oppSan}${replyPart}${evalLabel ? ` (${evalLabel})` : ''}` : '';
+      const chipLabel = typeof b.chipLabel === 'string' && b.chipLabel.trim() ? b.chipLabel.trim() : fallbackChip;
+      if (!chipLabel) continue;
+      const lineText = typeof b.lineText === 'string' ? b.lineText.trim() : '';
       out.push({
         branch,
         tier,
         oppColor: b.oppColor === 'w' ? 'w' : 'b',
         oppSan,
+        userReply,
+        userReplySan,
         evalCp: Number.isFinite(b.evalCp) ? b.evalCp : null,
         mate: Number.isFinite(b.mate) ? b.mate : null,
         evalLabel,
@@ -1721,6 +1730,7 @@ export function createPanel({
           display: 'none', pointerEvents: 'auto', cursor: 'pointer',
           padding: '2px 6px', borderRadius: '4px', fontSize: '11px', fontWeight: '700',
           lineHeight: '1.3', whiteSpace: 'nowrap', userSelect: 'none',
+          maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
           background: 'rgba(6,182,212,0.16)', color: '#bae6fd', border: '1px solid rgba(56,189,248,0.45)',
         });
         const onEnter = () => {
@@ -2705,7 +2715,11 @@ export function createPanel({
     getPlannedThreats: () => plannedList.map((item) => ({ ...item })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
     getTacticSequence: () => (tacticSeq ? { ...tacticSeq, steps: tacticSeq.steps.map((s) => ({ ...s })) } : null),
-    getVisionBranches: () => visionBranches.map((b) => ({ ...b, steps: b.steps.map((s) => ({ ...s })) })),
+    getVisionBranches: () => visionBranches.map((b) => ({
+      ...b,
+      userReply: b.userReply ? { ...b.userReply } : null,
+      steps: b.steps.map((s) => ({ ...s })),
+    })),
     getVisionPhase: () => visionPhase,
     getRecap: () => (recapSpec ? { ...recapSpec, moments: recapSpec.moments.map((m) => ({ ...m })) } : null),
     setCollapsed,

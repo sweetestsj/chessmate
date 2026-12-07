@@ -6,6 +6,7 @@ import { normalizeLang, t } from './i18n.js';
 export const MATE_MAX_PLIES = 7;
 export const TACTIC_MAX_PLIES = 5;
 export const TACTIC_MIN_GAIN = 2;
+export const TACTIC_SACRIFICE_MIN_GAIN = 1;
 export const MATE_FOLLOW_OPACITIES = Object.freeze([1, 0.55, 0.42, 0.32, 0.24, 0.2, 0.17]);
 
 const PIECE_VALUES = Object.freeze({ p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 });
@@ -181,10 +182,12 @@ export function buildMateSequence(fen, analysis = {}, opts = {}) {
 }
 
 /**
- * Build a validated, progressively dimmed multi-turn tactical material-gain sequence (issue #83).
+ * Build a validated, progressively dimmed multi-turn tactical material-gain sequence (issue #83, #98).
  * Walks the legal Stockfish PV, tracks net material delta from `fen` across plies, trims cleanly at
- * the ply where the net gain (`>= minGain`, `>= 3` plies, non-mate) is realized without immediate recapture.
- * Returns `{ gain, steps, summary, lineText }` or `null`.
+ * the ply where the net gain (`>= minGain`, or `>= sacrificeMinGain` after an opponent-reply dip `minDip < 0`,
+ * `>= 3` plies, non-mate) is realized without immediate recapture.
+ * Allows non-mating tactics when `suppressMate` is set, rejecting only actual forced mates (`mate !== 0`).
+ * Returns `{ gain, isSacrifice, steps, summary, lineText }` or `null`.
  */
 export function buildTacticSequence(fen, analysis = {}, opts = {}) {
   try {
@@ -195,8 +198,7 @@ export function buildTacticSequence(fen, analysis = {}, opts = {}) {
     if (!pos || !hasBothKings(pos.board)) return null;
 
     if (!analysis || typeof analysis !== 'object') return null;
-    const { best, pv, evalCp, mate, suppressMate } = analysis;
-    if (suppressMate || opts?.suppressMate) return null;
+    const { best, pv, evalCp, mate } = analysis;
     if (Number.isFinite(mate) && mate !== 0) return null;
     if (!Array.isArray(pv) || pv.length < 3) return null;
 
@@ -210,6 +212,10 @@ export function buildTacticSequence(fen, analysis = {}, opts = {}) {
     const minGain = rawMinGain === undefined
       ? TACTIC_MIN_GAIN
       : (Number.isFinite(rawMinGain) ? Math.max(1, rawMinGain) : TACTIC_MIN_GAIN);
+    const rawSacMinGain = opts && typeof opts === 'object' ? opts.sacrificeMinGain : undefined;
+    const sacrificeMinGain = rawSacMinGain === undefined
+      ? TACTIC_SACRIFICE_MIN_GAIN
+      : (Number.isFinite(rawSacMinGain) ? Math.max(1, rawSacMinGain) : TACTIC_SACRIFICE_MIN_GAIN);
 
     const firstParsed = parseUci(pv[0]);
     if (!firstParsed) return null;
@@ -280,21 +286,33 @@ export function buildTacticSequence(fen, analysis = {}, opts = {}) {
     };
 
     let endIdx = -1;
+    let isSacrifice = false;
+    let chosenReqGain = minGain;
     for (let i = candMax - 1; i >= 0; i--) {
       const s = allSteps[i];
       if (s.isMate || s.isStalemate) continue;
-      if (s.delta < minGain) continue;
+      let minDip = 0;
+      for (let k = 0; k < i; k++) {
+        if (allSteps[k].side === 'opp' && allSteps[k].delta < minDip) {
+          minDip = allSteps[k].delta;
+        }
+      }
+      const hasDip = minDip < 0;
+      const reqGain = hasDip ? sacrificeMinGain : minGain;
+      if (s.delta < reqGain) continue;
       const changed = i === 0 ? s.delta !== 0 : s.delta !== allSteps[i - 1].delta;
       if (!changed) continue;
       if (!isSettled(i)) continue;
       endIdx = i;
+      isSacrifice = hasDip;
+      chosenReqGain = reqGain;
       break;
     }
 
     if (endIdx < 2) return null;
 
     const gain = Math.round(allSteps[endIdx].delta * 10) / 10;
-    if (!Number.isFinite(gain) || gain < minGain) return null;
+    if (!Number.isFinite(gain) || gain < chosenReqGain) return null;
 
     // Exclude 1-ply simple captures followed only by quiet moves or a minor (< minGain) pawn grab.
     if (isSettled(0) && allSteps[0].delta >= minGain && (gain - allSteps[0].delta) < minGain) {
@@ -320,6 +338,7 @@ export function buildTacticSequence(fen, analysis = {}, opts = {}) {
     const lang = normalizeLang(opts?.lang);
     return {
       gain,
+      isSacrifice,
       steps,
       summary: lang === 'en' ? `Tactic +${gain}` : t('tactic.summary', { n: gain }, lang),
       lineText: formatLineText(fen, steps, false),

@@ -598,8 +598,9 @@ test('4. Instant 0ms mode switches (0 extra Stockfish calls): point/post_game ->
       assert.equal(callsB.length, callsBeforeVisionSwitch, `${startMode} -> mastermind: 0 extra Stockfish calls on opp turn`);
       const visSvg = findOverlay(pageB.board)?.querySelector('[data-chessmate-vision]');
       assert.ok(visSvg, `${startMode} -> mastermind: Vision SVG rendered synchronously`);
+      assert.equal(visSvg.children[0]?.children.length, 2, `${startMode} -> mastermind: renders 2-ply opp->user arrows synchronously`);
       assert.equal(domB.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex');
-      assert.equal(domB.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …e5 (+0.2)');
+      assert.equal(domB.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …e5 → Nf3 (+0.2)');
       wB.stop();
     }
   } finally {

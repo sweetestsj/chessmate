@@ -24,7 +24,7 @@ import {
   THREAT_PLANNER_KEY, DEFAULT_THREAT_PLANNER, loadThreatPlanner, normalizeThreatPlanner, detectPlantedThreats,
 } from './threats.js';
 import { buildMateSequence, buildTacticSequence } from './mate.js';
-import { buildVisionBranches } from './vision.js';
+import { buildVisionBranches, VISION_MAX_PLIES } from './vision.js';
 import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
@@ -1031,7 +1031,7 @@ export function start(doc = document, opts = {}) {
     }
     const flipped = orientation(state?.className || board.className || '') === 'b';
     const key = positionKey(fen) || fen;
-    const branches = buildVisionBranches(fen, res, { maxBranches: 3, maxPlies: 1, lang: currentLang, phase: normPhase });
+    const branches = buildVisionBranches(fen, res, { maxBranches: 3, maxPlies: VISION_MAX_PLIES, lang: currentLang, phase: normPhase });
     if (!branches.length) {
       clearVisionUi();
       return;
@@ -1356,8 +1356,9 @@ export function start(doc = document, opts = {}) {
       clearTacticUi();
       return;
     }
-    const { fen, move, pv, evalCp, mate, suppressMate, isBook } = displayedSuggestion;
-    if (isBook || suppressMate || (Number.isFinite(mate) && mate > 0)) {
+    const { fen, move, pv, evalCp, mate, rawMate, suppressMate, isBook } = displayedSuggestion;
+    const actualMate = Number.isFinite(rawMate) ? rawMate : mate;
+    if (isBook || (Number.isFinite(actualMate) && actualMate !== 0)) {
       clearTacticUi();
       return;
     }
@@ -1367,7 +1368,7 @@ export function start(doc = document, opts = {}) {
     const sig = `${fen}|${moveUciStr(move)}|${cpSig}|${pvSig}|${flipped ? 'b' : 'w'}|${lvl}|${currentLang}`;
     if (sig === lastTacticSig) return;
     lastTacticSig = sig;
-    const seq = buildTacticSequence(fen, { best: move, pv, evalCp, mate, suppressMate }, { lang: currentLang });
+    const seq = buildTacticSequence(fen, { best: move, pv, evalCp, mate: actualMate, suppressMate }, { lang: currentLang });
     if (seq) {
       tacticActive = true;
       panel.setTacticSequence(seq);
@@ -1429,9 +1430,10 @@ export function start(doc = document, opts = {}) {
         key: curKey,
         move,
         isBook,
-        pv: isBook ? null : (suppressMate ? [] : matePv),
+        pv: isBook ? null : matePv,
         mate: suppressMate ? null : mateVal,
-        evalCp: suppressMate ? null : evalCpVal,
+        rawMate: mateVal,
+        evalCp: evalCpVal,
         suppressMate,
       };
       const recUci = moveUciStr(move);
@@ -2003,9 +2005,10 @@ export function start(doc = document, opts = {}) {
       key: positionKey(fen) || fen,
       move,
       isBook: false,
-      pv: suppressMate ? [] : matePv,
+      pv: matePv,
       mate: suppressMate ? null : mateVal,
-      evalCp: suppressMate ? null : evalCpVal,
+      rawMate: mateVal,
+      evalCp: evalCpVal,
       suppressMate,
     };
     lastPlannedSig = null;

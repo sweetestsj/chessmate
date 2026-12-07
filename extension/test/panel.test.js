@@ -2296,4 +2296,112 @@ test('panel: ENEMY PLAN phase switches badge/ARIA, respects Hint Ladder & Mate/T
   panel.destroy();
 });
 
+test('panel (issue #98): +1 sacrifice tactic badge/EN-KO and 2-ply paired Vision chips (with fallback synthesis & 1-ply terminal fallback)', () => {
+  const dom = createDom();
+  const board = dom.makeBoard();
+  dom.body.appendChild(board);
+
+  const hovered = [];
+  const panel = createPanel({
+    doc: dom.doc,
+    getBoard: () => board,
+    coachingModes: [{ id: 'mastermind', label: 'Mastermind' }],
+    getCoachingMode: () => 'mastermind',
+    hintLevels: [{ id: 'full', label: 'Arrow' }],
+    getHintLevel: () => 'full',
+    onVisionBranchHover: (b) => hovered.push(b),
+  });
+
+  // 1. +1 sacrifice tactic sequence preserves isSacrifice and displays TACTIC +1 / 전술 +1
+  panel.result('b2g7', { san: 'Bxg7', text: 'Sacrifices bishop to win knight.', source: 'engine' });
+  panel.setTacticSequence({
+    gain: 1,
+    isSacrifice: true,
+    summary: 'Tactic +1',
+    lineText: '1. Bxg7 Kxg7 2. Qxc6',
+    steps: [
+      { ply: 1, side: 'user', from: 'b2', to: 'g7', san: 'Bxg7', uci: 'b2g7', opacity: 1 },
+      { ply: 2, side: 'opp', from: 'g8', to: 'g7', san: 'Kxg7', uci: 'g8g7', opacity: 0.55 },
+      { ply: 3, side: 'user', from: 'c2', to: 'c6', san: 'Qxc6', uci: 'c2c6', opacity: 0.42 },
+    ],
+  });
+  const root = findPanel(dom.doc);
+  assert.equal(root.querySelector('[data-chessmate-tactic]')?.getAttribute('data-chessmate-tactic'), '+1');
+  assert.equal(root.querySelector('[data-chessmate-tactic-badge]')?.textContent, 'TACTIC +1');
+  assert.equal(panel.getTacticSequence()?.isSacrifice, true);
+  panel.setLang('ko');
+  assert.equal(root.querySelector('[data-chessmate-tactic-badge]')?.textContent, '전술 +1');
+  panel.setLang('en');
+  panel.setTacticSequence(null);
+
+  // 2. 2-ply paired Vision chips (synthesized fallbackChip without explicit chipLabel + explicit chipLabel + 1-ply terminal fallback)
+  panel.setVisionBranches([
+    {
+      branch: 1,
+      tier: 1,
+      oppColor: 'b',
+      oppSan: 'Nc6',
+      evalLabel: '+0.8',
+      outcomeTier: 'steady',
+      lineText: '1... Nc6 2. Bb5',
+      steps: [
+        { ply: 1, side: 'opp', from: 'b8', to: 'c6', san: 'Nc6', uci: 'b8c6' },
+        { ply: 2, side: 'user', from: 'f1', to: 'b5', san: 'Bb5', uci: 'f1b5' },
+      ],
+    },
+    {
+      branch: 2,
+      tier: 2,
+      oppColor: 'w',
+      oppSan: 'e4',
+      userReplySan: 'c5',
+      evalLabel: '+0.3',
+      outcomeTier: 'steady',
+      lineText: '1. e4 c5',
+      steps: [
+        { ply: 1, side: 'opp', from: 'e2', to: 'e4', san: 'e4', uci: 'e2e4' },
+        { ply: 2, side: 'user', from: 'c7', to: 'c5', san: 'c5', uci: 'c7c5' },
+      ],
+    },
+    {
+      branch: 3,
+      tier: 3,
+      oppColor: 'b',
+      oppSan: 'Qh4#',
+      evalLabel: '-M1',
+      outcomeTier: 'counterplay',
+      lineText: '2... Qh4#',
+      steps: [
+        { ply: 1, side: 'opp', from: 'd8', to: 'h4', san: 'Qh4#', uci: 'd8h4' },
+      ],
+    },
+  ], { phase: 'vision' });
+
+  const chip1 = root.querySelector('[data-chessmate-vision-chip="1"]');
+  const chip2 = root.querySelector('[data-chessmate-vision-chip="2"]');
+  const chip3 = root.querySelector('[data-chessmate-vision-chip="3"]');
+  assert.equal(chip1?.textContent, '1. …Nc6 → Bb5 (+0.8)');
+  assert.equal(chip2?.textContent, '2. e4 → c5 (+0.3)');
+  assert.equal(chip3?.textContent, '3. …Qh4# (-M1)');
+  assert.equal(chip1?.style.textOverflow, 'ellipsis');
+  assert.equal(panel.getVisionBranches()[0].userReplySan, 'Bb5');
+  assert.equal(panel.getVisionBranches()[0].userReply?.san, 'Bb5');
+  assert.equal(panel.getVisionBranches()[2].userReply, null);
+
+  chip1.dispatchEvent({ type: 'mouseenter' });
+  assert.deepEqual(hovered, [1]);
+  chip1.dispatchEvent({ type: 'mouseleave' });
+  assert.deepEqual(hovered, [1, null]);
+
+  // MO idempotency with paired 2-ply chips
+  const spy = { queue: [], cb() {}, root: dom.html, opts: { attributes: true, childList: true, characterData: true } };
+  dom.observers.add(spy);
+  for (let i = 0; i < 15; i++) {
+    panel.setVisionBranches(panel.getVisionBranches(), { phase: 'vision' });
+  }
+  assert.equal(spy.queue.length, 0);
+  assert.equal(dom.runaway, false);
+  panel.destroy();
+});
+
 

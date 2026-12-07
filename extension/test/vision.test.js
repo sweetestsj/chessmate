@@ -47,9 +47,9 @@ const mountFenBoard = (dom, pieces, moves, { flipped = false, abort = true } = {
 };
 
 // ---- 1. Pure unit tests for buildVisionBranches ----
-test('buildVisionBranches: 1-ply default, explicit maxPlies=3, phase metadata, likelihood tiers, user-POV outcome colors, deduplication, and EN/KO labels', () => {
+test('buildVisionBranches: 2-ply default, strict opp-POV best-first sort, userReply/paired chips, explicit maxPlies overrides, phase metadata, likelihood/outcome tiers, and EN/KO labels', () => {
   assert.equal(VISION_MAX_BRANCHES, 3);
-  assert.equal(VISION_MAX_PLIES, 1);
+  assert.equal(VISION_MAX_PLIES, 2);
   assert.equal(VISION_TIERS[1].opacityStart, 0.80);
   assert.equal(VISION_TIERS[1].opacityEnd, 0.55);
   assert.equal(VISION_TIERS[2].opacityStart, 0.50);
@@ -58,9 +58,10 @@ test('buildVisionBranches: 1-ply default, explicit maxPlies=3, phase metadata, l
   assert.equal(VISION_TIERS[3].opacityEnd, 0.20);
 
   // Opponent is Black; engine scores are from Black's (side-to-move) POV:
-  // Line 1: opp -80 cp -> user +80 cp ('steady' +0.3..+1.5)
-  // Line 2: opp -190 cp -> user +190 cp ('winning' >= +1.5)
-  // Line 3: opp +25 cp -> user -25 cp ('counterplay' < +0.3)
+  // Intentionally out-of-order multipv ranks so strict opp-POV descending sort is verified:
+  //   e7e5: opp +30 cp  -> Branch #1 (user -30 cp, 'counterplay')
+  //   b8c6: opp -80 cp  -> Branch #2 (user +80 cp, 'steady')
+  //   d7d5: opp -190 cp -> Branch #3 (user +190 cp, 'winning')
   const res = {
     lines: [
       { multipv: 2, best: 'd7d5', evalCp: -190, mate: null, pv: ['d7d5', 'e4d5', 'd8d5'] },
@@ -69,101 +70,143 @@ test('buildVisionBranches: 1-ply default, explicit maxPlies=3, phase metadata, l
     ],
   };
 
-  // Default 1-ply branches (fast M7 polish default)
-  const defaultOnePly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en' });
-  assert.equal(defaultOnePly.length, 3);
-  assert.equal(defaultOnePly[0].phase, 'vision');
-  assert.equal(defaultOnePly[0].steps.length, 1);
-  assert.deepEqual(defaultOnePly[0].steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [[1, 'opp', 'Nc6', 0.8]]);
-  assert.equal(defaultOnePly[0].lineText, '1... Nc6');
-  assert.equal(defaultOnePly[0].chipLabel, '1. …Nc6 (+0.8)');
+  // Default 2-ply branches (M7.11: oppMove -> userReply) sorted best-first by opp POV
+  const defaultTwoPly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en' });
+  assert.equal(defaultTwoPly.length, 3);
 
-  const planOnePly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', phase: 'plan' });
-  assert.equal(planOnePly[0].phase, 'plan');
-  assert.equal(planOnePly[1].phase, 'plan');
-  assert.equal(planOnePly[0].steps.length, 1);
-
-  // Explicit maxPlies: 3 multi-ply override still works cleanly
-  const enBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', maxPlies: 3 });
-  assert.equal(enBranches.length, 3);
-
-  // Branch 1 (#1 most likely -> steady)
-  const b1 = enBranches[0];
+  const b1 = defaultTwoPly[0];
   assert.equal(b1.branch, 1);
   assert.equal(b1.tier, 1);
+  assert.equal(b1.phase, 'vision');
   assert.equal(b1.oppColor, 'b');
   assert.equal(b1.userColor, 'w');
-  assert.equal(b1.oppSan, 'Nc6');
-  assert.equal(b1.evalCp, 80);
-  assert.equal(b1.evalLabel, '+0.8');
-  assert.equal(b1.outcomeTier, 'steady');
-  assert.equal(b1.outcomeLabel, 'Steady advantage');
-  assert.equal(b1.color, VISION_OUTCOMES.steady.stroke);
-  assert.equal(b1.chipLabel, '1. …Nc6 (+0.8)');
-  assert.equal(b1.lineText, '1... Nc6 2. Bb5 a6');
+  assert.equal(b1.oppSan, 'e5');
+  assert.equal(b1.userReplySan, 'Nf3');
+  assert.equal(b1.userReply?.san, 'Nf3');
+  assert.equal(b1.userReply?.side, 'user');
+  assert.equal(b1.evalCp, -30);
+  assert.equal(b1.evalLabel, '-0.3');
+  assert.equal(b1.outcomeTier, 'counterplay');
+  assert.equal(b1.outcomeLabel, 'Sharp counterplay');
+  assert.equal(b1.color, VISION_OUTCOMES.counterplay.stroke);
+  assert.equal(b1.chipLabel, '1. …e5 → Nf3 (-0.3)');
+  assert.equal(b1.lineText, '1... e5 2. Nf3');
   assert.deepEqual(b1.steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [
-    [1, 'opp', 'Nc6', 0.8],
-    [2, 'user', 'Bb5', 0.68],
-    [3, 'opp', 'a6', 0.55],
+    [1, 'opp', 'e5', 0.8],
+    [2, 'user', 'Nf3', 0.55],
   ]);
 
-  // Branch 2 (#2 -> winning >= +1.5)
-  const b2 = enBranches[1];
+  const b2 = defaultTwoPly[1];
   assert.equal(b2.branch, 2);
   assert.equal(b2.tier, 2);
-  assert.equal(b2.evalCp, 190);
-  assert.equal(b2.evalLabel, '+1.9');
-  assert.equal(b2.outcomeTier, 'winning');
-  assert.equal(b2.outcomeLabel, 'Winning edge');
-  assert.equal(b2.color, VISION_OUTCOMES.winning.stroke);
-  assert.equal(b2.chipLabel, '2. …d5 (+1.9)');
-  assert.equal(b2.lineText, '1... d5 2. exd5 Qxd5');
-  assert.deepEqual(b2.steps.map((s) => s.opacity), [0.5, 0.41, 0.32]);
+  assert.equal(b2.oppSan, 'Nc6');
+  assert.equal(b2.userReplySan, 'Bb5');
+  assert.equal(b2.evalCp, 80);
+  assert.equal(b2.evalLabel, '+0.8');
+  assert.equal(b2.outcomeTier, 'steady');
+  assert.equal(b2.outcomeLabel, 'Steady advantage');
+  assert.equal(b2.color, VISION_OUTCOMES.steady.stroke);
+  assert.equal(b2.chipLabel, '2. …Nc6 → Bb5 (+0.8)');
+  assert.equal(b2.lineText, '1... Nc6 2. Bb5');
+  assert.deepEqual(b2.steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [
+    [1, 'opp', 'Nc6', 0.5],
+    [2, 'user', 'Bb5', 0.32],
+  ]);
   assert.ok(b1.steps[0].strokeWidth > b2.steps[0].strokeWidth);
 
-  // Branch 3 (#3 -> counterplay < +0.3)
-  const b3 = enBranches[2];
+  const b3 = defaultTwoPly[2];
   assert.equal(b3.branch, 3);
   assert.equal(b3.tier, 3);
-  assert.equal(b3.evalCp, -30);
-  assert.equal(b3.evalLabel, '-0.3');
-  assert.equal(b3.outcomeTier, 'counterplay');
-  assert.equal(b3.outcomeLabel, 'Sharp counterplay');
-  assert.equal(b3.color, VISION_OUTCOMES.counterplay.stroke);
-  assert.equal(b3.chipLabel, '3. …e5 (-0.3)');
-  assert.deepEqual(b3.steps.map((s) => s.opacity), [0.3, 0.25, 0.2]);
+  assert.equal(b3.oppSan, 'd5');
+  assert.equal(b3.userReplySan, 'exd5');
+  assert.equal(b3.evalCp, 190);
+  assert.equal(b3.evalLabel, '+1.9');
+  assert.equal(b3.outcomeTier, 'winning');
+  assert.equal(b3.outcomeLabel, 'Winning edge');
+  assert.equal(b3.color, VISION_OUTCOMES.winning.stroke);
+  assert.equal(b3.chipLabel, '3. …d5 → exd5 (+1.9)');
+  assert.equal(b3.lineText, '1... d5 2. exd5');
+  assert.deepEqual(b3.steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [
+    [1, 'opp', 'd5', 0.3],
+    [2, 'user', 'exd5', 0.2],
+  ]);
   assert.ok(b2.steps[0].strokeWidth > b3.steps[0].strokeWidth);
+
+  // Plan phase also defaults to 2-ply
+  const planTwoPly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', phase: 'plan' });
+  assert.equal(planTwoPly[0].phase, 'plan');
+  assert.equal(planTwoPly[1].phase, 'plan');
+  assert.equal(planTwoPly[0].steps.length, 2);
+  assert.equal(planTwoPly[0].chipLabel, '1. …e5 → Nf3 (-0.3)');
+
+  // Explicit maxPlies: 1 override (clean 1-ply)
+  const explicitOnePly = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', maxPlies: 1 });
+  assert.equal(explicitOnePly[0].steps.length, 1);
+  assert.equal(explicitOnePly[0].userReply, null);
+  assert.equal(explicitOnePly[0].userReplySan, null);
+  assert.equal(explicitOnePly[0].chipLabel, '1. …e5 (-0.3)');
+
+  // Explicit maxPlies: 3 multi-ply override still works cleanly
+  const enBranches3 = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'en', maxPlies: 3 });
+  assert.equal(enBranches3.length, 3);
+  assert.equal(enBranches3[0].userReplySan, 'Nf3');
+  assert.equal(enBranches3[0].chipLabel, '1. …e5 → Nf3 (-0.3)');
+  assert.equal(enBranches3[0].lineText, '1... e5 2. Nf3 Nc6');
+  assert.deepEqual(enBranches3[0].steps.map((s) => [s.ply, s.side, s.san, s.opacity]), [
+    [1, 'opp', 'e5', 0.8],
+    [2, 'user', 'Nf3', 0.68],
+    [3, 'opp', 'Nc6', 0.55],
+  ]);
+  assert.deepEqual(enBranches3[1].steps.map((s) => s.opacity), [0.5, 0.41, 0.32]);
+  assert.deepEqual(enBranches3[2].steps.map((s) => s.opacity), [0.3, 0.25, 0.2]);
 
   // Korean localization
   const koBranches = buildVisionBranches(AFTER_E4_BLACK_FEN, res, { lang: 'ko', maxPlies: 3 });
-  assert.equal(koBranches[0].outcomeLabel, '안정적 우위');
-  assert.equal(koBranches[1].outcomeLabel, '우세 국면');
-  assert.equal(koBranches[2].outcomeLabel, '상대 반격 주의');
-  assert.equal(koBranches[0].chipLabel, '1. …Nc6 (+0.8)');
+  assert.equal(koBranches[0].outcomeLabel, '상대 반격 주의');
+  assert.equal(koBranches[1].outcomeLabel, '안정적 우위');
+  assert.equal(koBranches[2].outcomeLabel, '우세 국면');
+  assert.equal(koBranches[1].chipLabel, '2. …Nc6 → Bb5 (+0.8)');
 
-  // White opponent turn (user plays Black): no '…' prefix in chipLabel, mate score formatting, dedupe duplicate root move
+  // White opponent turn (user plays Black): no '…' prefix, tie-breaking by multipv, mate ordering, dedupe duplicate root move
   const whiteOppRes = {
     lines: [
-      { multipv: 1, best: 'c2c4', evalCp: null, mate: -2, pv: ['c2c4', 'f6e4', 'b1c3'] }, // opp mate -2 => user +M2 ('winning')
-      { multipv: 2, best: 'c2c4', evalCp: 0, mate: null, pv: ['c2c4', 'e7e6'] }, // duplicate first move -> ignored
-      { multipv: 3, best: 'g1f3', evalCp: 0, mate: null, pv: ['g1f3', 'd7d5', 'c2c4'] }, // 0.0 => counterplay (< +0.3)
+      { multipv: 2, best: 'g1f3', evalCp: 0, mate: null, pv: ['g1f3', 'd7d5', 'c2c4'] }, // 0.0 tie, multipv 2 -> #2
+      { multipv: 1, best: 'e2e4', evalCp: 0, mate: null, pv: ['e2e4', 'c7c5'] }, // 0.0 tie, multipv 1 -> #1
+      { multipv: 3, best: 'c2c4', evalCp: null, mate: -2, pv: ['c2c4', 'f6e4', 'b1c3'] }, // opp mate -2 => user +M2 ('winning') -> #3
+      { multipv: 4, best: 'c2c4', evalCp: null, mate: -1, pv: ['c2c4', 'e7e6'] }, // duplicate c2c4 (worse opp score)
     ],
   };
-  const whiteOpp = buildVisionBranches(AFTER_D4_NF6_WHITE_FEN, whiteOppRes, { lang: 'en', maxPlies: 3 });
-  assert.equal(whiteOpp.length, 2, 'deduplicates identical opponent root move');
+  const whiteOpp = buildVisionBranches(AFTER_D4_NF6_WHITE_FEN, whiteOppRes, { lang: 'en' });
+  assert.equal(whiteOpp.length, 3, 'sorts equal scores by multipv ascending and puts worse opp mate after 0.0');
   assert.equal(whiteOpp[0].oppColor, 'w');
   assert.equal(whiteOpp[0].userColor, 'b');
-  assert.equal(whiteOpp[0].evalLabel, '+M2');
-  assert.equal(whiteOpp[0].outcomeTier, 'winning');
-  assert.equal(whiteOpp[0].chipLabel, '1. c4 (+M2)');
-  assert.equal(whiteOpp[0].lineText, '2. c4 Ne4 3. Nc3');
-  assert.equal(whiteOpp[1].evalLabel, '0.0');
-  assert.equal(whiteOpp[1].outcomeTier, 'counterplay');
-  assert.equal(whiteOpp[1].chipLabel, '2. Nf3 (0.0)');
+  assert.equal(whiteOpp[0].oppSan, 'e4');
+  assert.equal(whiteOpp[0].userReplySan, 'c5');
+  assert.equal(whiteOpp[0].evalLabel, '0.0');
+  assert.equal(whiteOpp[0].chipLabel, '1. e4 → c5 (0.0)');
+  assert.equal(whiteOpp[1].chipLabel, '2. Nf3 → d5 (0.0)');
+  assert.equal(whiteOpp[2].evalLabel, '+M2');
+  assert.equal(whiteOpp[2].outcomeTier, 'winning');
+  assert.equal(whiteOpp[2].chipLabel, '3. c4 → Ne4 (+M2)');
+  assert.equal(whiteOpp[2].lineText, '2. c4 Ne4');
 });
 
-test('buildVisionBranches edge cases: leaf checkmate, illegal moves, stalemate, malformed FEN/prototype-pollution keys', () => {
-  // Stops cleanly on terminal mate move and formats '#'
+test('buildVisionBranches: strict shortest-mate & opp-POV descending sort, 1-ply terminal/short-PV fallback, illegal moves, stalemate, malformed FEN', () => {
+  // Shortest opponent mate first: mate: 1 > mate: 2 > evalCp: +120 > evalCp: -40 > mate: -3 > mate: -1
+  const mateOrder = buildVisionBranches(AFTER_E4_BLACK_FEN, {
+    lines: [
+      { multipv: 1, best: 'd7d5', evalCp: -40, pv: ['d7d5', 'e4d5'] },
+      { multipv: 2, best: 'e7e5', evalCp: null, mate: 2, pv: ['e7e5', 'g1f3'] },
+      { multipv: 3, best: 'c7c5', evalCp: null, mate: 1, pv: ['c7c5', 'g1f3'] },
+    ],
+  });
+  assert.deepEqual(mateOrder.map((b) => [b.branch, b.oppSan, b.evalLabel]), [
+    [1, 'c5', '-M1'],
+    [2, 'e5', '-M2'],
+    [3, 'd5', '+0.4'],
+  ]);
+
+  // Stops cleanly on terminal mate move, sets userReply=null, and omits '→' in chipLabel
   const mateLeafFen = '6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1'; // White opp to move: 1. Ra8#
   const mateLeaf = buildVisionBranches(mateLeafFen, {
     lines: [{ multipv: 1, best: 'a1a8', evalCp: null, mate: 1, pv: ['a1a8', 'g8h7'] }],
@@ -171,8 +214,20 @@ test('buildVisionBranches edge cases: leaf checkmate, illegal moves, stalemate, 
   assert.equal(mateLeaf.length, 1);
   assert.equal(mateLeaf[0].steps.length, 1);
   assert.equal(mateLeaf[0].steps[0].san, 'Ra8#');
+  assert.equal(mateLeaf[0].userReply, null);
+  assert.equal(mateLeaf[0].userReplySan, null);
+  assert.equal(mateLeaf[0].chipLabel, '1. Ra8# (-M1)');
   assert.equal(mateLeaf[0].evalLabel, '-M1');
   assert.equal(mateLeaf[0].outcomeTier, 'counterplay');
+
+  // Single-move PV also falls back cleanly to 1-ply chip without '→'
+  const oneMovePv = buildVisionBranches(AFTER_E4_BLACK_FEN, {
+    lines: [{ multipv: 1, best: 'e7e5', evalCp: -30, pv: ['e7e5'] }],
+  });
+  assert.equal(oneMovePv[0].steps.length, 1);
+  assert.equal(oneMovePv[0].userReply, null);
+  assert.equal(oneMovePv[0].userReplySan, null);
+  assert.equal(oneMovePv[0].chipLabel, '1. …e5 (+0.3)');
 
   // Corrupt / illegal / stalemate / prototype-polluting inputs never throw
   assert.deepEqual(buildVisionBranches(STALEMATE_FEN, { lines: [{ multipv: 1, best: 'h8g8', pv: ['h8g8'] }] }), []);
@@ -185,7 +240,7 @@ test('buildVisionBranches edge cases: leaf checkmate, illegal moves, stalemate, 
 });
 
 // ---- 2. Real Stockfish WASM integration ----
-test('real Stockfish WASM: MultiPV=3 produces 1-ply Superhuman Vision on opponent turn and ENEMY PLAN on post-best FEN', async () => {
+test('real Stockfish WASM: MultiPV=3 produces 2-ply paired Superhuman Vision on opponent turn and 2-ply ENEMY PLAN on post-best FEN', async () => {
   const sf = await realEngine();
   try {
     // Black to move after 1. e4 e5 2. Nf3 (balanced rich position -> 3 distinct MultiPV lines)
@@ -193,14 +248,27 @@ test('real Stockfish WASM: MultiPV=3 produces 1-ply Superhuman Vision on opponen
     const res = await sf.analyze(oppTurnFen, { movetime: 250, multipv: 3 });
     assert.ok(Array.isArray(res.lines) && res.lines.length >= 2, 'Stockfish returns >= 2 MultiPV lines');
 
-    // Default 1-ply opponent Vision
-    const branches1Ply = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, lang: 'en' });
-    assert.ok(branches1Ply.length >= 2 && branches1Ply.length <= 3, `expected 2-3 1-ply vision branches, got ${branches1Ply.length}`);
-    for (const b of branches1Ply) {
+    // Default 2-ply opponent Vision (opp -> user)
+    const branches2Ply = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, lang: 'en' });
+    assert.ok(branches2Ply.length >= 2 && branches2Ply.length <= 3, `expected 2-3 2-ply vision branches, got ${branches2Ply.length}`);
+    for (let i = 0; i < branches2Ply.length; i++) {
+      const b = branches2Ply[i];
       assert.equal(b.phase, 'vision');
-      assert.equal(b.steps.length, 1);
+      assert.equal(b.steps.length, 2, 'default builds 2-ply opp->user pair');
       assert.equal(b.steps[0].side, 'opp');
+      assert.equal(b.steps[1].side, 'user');
+      assert.ok(b.userReply && b.userReplySan === b.steps[1].san);
+      assert.ok(b.chipLabel.includes(` → ${b.userReplySan}`), `chipLabel includes paired reply: ${b.chipLabel}`);
+      if (i > 0 && branches2Ply[i - 1].evalCp != null && b.evalCp != null) {
+        // User eval increases monotonically as opp POV score decreases
+        assert.ok(branches2Ply[i - 1].evalCp <= b.evalCp, 'sorted best-first by opponent-POV score descending');
+      }
     }
+
+    // Explicit maxPlies: 1 override still returns 1-ply cleanly
+    const branches1Ply = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, maxPlies: 1, lang: 'en' });
+    assert.equal(branches1Ply[0].steps.length, 1);
+    assert.equal(branches1Ply[0].userReply, null);
 
     // Explicit maxPlies: 3 still works cleanly
     const branches = buildVisionBranches(oppTurnFen, res, { maxBranches: 3, maxPlies: 3, lang: 'en' });
@@ -225,18 +293,20 @@ test('real Stockfish WASM: MultiPV=3 produces 1-ply Superhuman Vision on opponen
       assert.ok(branches[0].opacityStart > branches[1].opacityStart);
     }
 
-    // User turn -> applyMove(fen, best) -> MultiPV=3 ENEMY PLAN (1-ply)
+    // User turn -> applyMove(fen, best) -> MultiPV=3 ENEMY PLAN (2-ply default)
     const userTurnFen = 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3';
     const fenAfterBest = applyMove(userTurnFen, 'f1b5');
     assert.ok(fenAfterBest, 'applyMove(userFen, 3. Bb5) returns post-move FEN');
     const planRes = await sf.analyze(fenAfterBest, { movetime: 250, multipv: 3 });
-    const planBranches = buildVisionBranches(fenAfterBest, planRes, { maxBranches: 3, maxPlies: 1, lang: 'en', phase: 'plan' });
+    const planBranches = buildVisionBranches(fenAfterBest, planRes, { maxBranches: 3, lang: 'en', phase: 'plan' });
     assert.ok(planBranches.length >= 2 && planBranches.length <= 3, `expected 2-3 ENEMY PLAN branches, got ${planBranches.length}`);
     for (const pb of planBranches) {
       assert.equal(pb.phase, 'plan');
       assert.equal(pb.oppColor, 'b');
-      assert.equal(pb.steps.length, 1);
+      assert.equal(pb.steps.length, 2, 'ENEMY PLAN defaults to 2-ply opp->user');
       assert.equal(pb.steps[0].side, 'opp');
+      assert.equal(pb.steps[1].side, 'user');
+      assert.ok(pb.userReplySan && pb.chipLabel.includes(` → ${pb.userReplySan}`));
     }
   } finally {
     sf.dispose();
@@ -244,7 +314,7 @@ test('real Stockfish WASM: MultiPV=3 produces 1-ply Superhuman Vision on opponen
 });
 
 // ---- 3. End-to-end content.js Mastermind integration ----
-test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 1-ply Superhuman Vision on opp turn, transitions cleanly to ENEMY PLAN on user turn, hits 0ms cache on best move, enforces Hint Ladder spoiler safety, translates EN/KO with 0 SF calls, and gates cleanly', async () => {
+test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 2-ply opp->user Superhuman Vision & ENEMY PLAN sorted best-first, hits 0ms cache on best move, spotlights 2-ply pairs, enforces Hint Ladder spoiler safety, translates EN/KO with 0 SF calls, and gates cleanly', async () => {
   assert.equal(DEFAULT_COACHING_MODE, 'full', 'CRITICAL: default coaching mode remains full');
   assert.equal(DEFAULT_MODE, 'orthodox', 'CRITICAL: default play mode remains orthodox');
 
@@ -263,20 +333,20 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     ],
   };
 
-  // Presumed enemy replies after 3. Bc4 on turn 1
+  // Presumed enemy replies after 3. Bc4 on turn 1 (2-ply PVs)
   const bc4PlanRes = {
     best: { from: 'g8', to: 'f6', promotion: null },
     evalCp: -55,
     mate: null,
-    pv: ['g8f6'],
+    pv: ['g8f6', 'd2d3'],
     lines: [
-      { best: { from: 'g8', to: 'f6', promotion: null }, evalCp: -55, mate: null, pv: ['g8f6'], multipv: 1 },
-      { best: { from: 'f8', to: 'c5', promotion: null }, evalCp: -70, mate: null, pv: ['f8c5'], multipv: 2 },
-      { best: { from: 'f7', to: 'f5', promotion: null }, evalCp: -10, mate: null, pv: ['f7f5'], multipv: 3 },
+      { best: { from: 'g8', to: 'f6', promotion: null }, evalCp: -55, mate: null, pv: ['g8f6', 'd2d3'], multipv: 1 },
+      { best: { from: 'f8', to: 'c5', promotion: null }, evalCp: -70, mate: null, pv: ['f8c5', 'c2c3'], multipv: 2 },
+      { best: { from: 'f7', to: 'f5', promotion: null }, evalCp: -10, mate: null, pv: ['f7f5', 'd2d4'], multipv: 3 },
     ],
   };
 
-  // After White plays alternative 3. Bb5, opponent (Black) to move: MultiPV=3 opponent continuations
+  // After White plays alternative 3. Bb5, opponent (Black) to move: MultiPV=3 opponent continuations (out-of-order scores to verify best-first sorting)
   const oppTurnVisionRes = {
     best: { from: 'a7', to: 'a6', promotion: null },
     evalCp: -80, // user +0.8 ('steady')
@@ -289,7 +359,7 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     ],
   };
 
-  // Next user turn after 3... a6 -> White best 4. Ba4
+  // Next user turn after 3... g5 -> White best 4. Ba4
   const userTurnBackRes = {
     best: { from: 'b5', to: 'a4', promotion: null },
     evalCp: 90,
@@ -370,7 +440,7 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     });
 
     await settle(clock, 700);
-    // 1. User's turn in Mastermind ('full' hint level): Full overlay + ENEMY PLAN on fenAfterBest (3. Bc4)
+    // 1. User's turn in Mastermind ('full' hint level): Full overlay + 2-ply ENEMY PLAN on fenAfterBest (3. Bc4)
     const root = findPanel(dom.doc);
     assert.ok(root, 'panel mounted');
     assert.equal(dom.doc.querySelector('[data-chessmate-coaching]')?.value, 'mastermind');
@@ -380,9 +450,10 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     const planLayer1 = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
     assert.equal(planLayer1?.getAttribute('data-chessmate-vision-phase'), 'plan', 'user turn draws ENEMY PLAN SVG');
     assert.equal(planLayer1?.children.length, 3);
-    assert.equal(planLayer1?.children[0]?.children.length, 1, 'ENEMY PLAN draws fast 1-ply opponent arrows');
+    assert.equal(planLayer1?.children[0]?.children.length, 2, 'ENEMY PLAN draws 2-ply opp->user arrows');
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'ENEMY PLAN panel shown on user turn');
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
+    assert.equal(dom.doc.querySelector('[data-chessmate-vision-chip="1"]')?.textContent, '1. …f5 → d4 (+0.1)');
 
     // Play an alternative move 3. Bb5 (!== recommended 3. Bc4): misses fenAfterBc4 cache -> fast opp turn search
     phase = 'opp_vision';
@@ -406,7 +477,11 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     assert.equal(visionLayer.getAttribute('data-chessmate-vision-phase'), 'vision');
     assert.equal(visionLayer.children.length, 3, 'all 3 branching opponent paths rendered');
     for (const branchG of visionLayer.children) {
-      assert.equal(branchG.children.length, 1, 'opponent turn renders 1-ply arrow per branch');
+      assert.equal(branchG.children.length, 2, 'opponent turn renders 2-ply opp(dashed)->user(solid) arrows per branch');
+      assert.equal(branchG.children[0].getAttribute('data-chessmate-vision-side'), 'opp');
+      assert.ok(branchG.children[0].children[0].getAttribute('stroke-dasharray'), 'opp step is dashed');
+      assert.equal(branchG.children[1].getAttribute('data-chessmate-vision-side'), 'user');
+      assert.equal(branchG.children[1].children[0].getAttribute('stroke-dasharray'), null, 'user reply step is solid');
     }
 
     const visionPanel = dom.doc.querySelector('[data-chessmate-vision-panel]');
@@ -416,17 +491,21 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     const chip1 = dom.doc.querySelector('[data-chessmate-vision-chip="1"]');
     const chip2 = dom.doc.querySelector('[data-chessmate-vision-chip="2"]');
     const chip3 = dom.doc.querySelector('[data-chessmate-vision-chip="3"]');
-    assert.equal(chip1?.textContent, '1. …a6 (+0.8)');
-    assert.equal(chip2?.textContent, '2. …Nf6 (+1.9)');
-    assert.equal(chip3?.textContent, '3. …f5 (+0.1)');
+    // Sorted best-first from opponent's POV: f7f5 (-10) -> a7a6 (-80) -> g8f6 (-190)
+    assert.equal(chip1?.textContent, '1. …f5 → Nc3 (+0.1)');
+    assert.equal(chip2?.textContent, '2. …a6 → Ba4 (+0.8)');
+    assert.equal(chip3?.textContent, '3. …Nf6 → O-O (+1.9)');
 
-    // 3. Hovering chip #2 spotlights branch 2 on board with 0 Stockfish calls; leaving restores all 3
+    // 3. Hovering chip #2 spotlights BOTH opp(dashed) + user(solid) arrows of branch 2 with 0 Stockfish calls; leaving restores all 3
     const callsBeforeHover = analyzeCalls.length;
     chip2.dispatchEvent({ type: 'mouseenter' });
     assert.equal(analyzeCalls.length, callsBeforeHover, 'hover spotlight triggers 0 Stockfish calls');
     const hlLayer = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
     assert.equal(hlLayer?.getAttribute('data-chessmate-vision-highlight'), '2');
-    assert.equal(hlLayer?.querySelector('[data-chessmate-vision-branch="2"]')?.getAttribute('data-chessmate-vision-highlighted'), 'true');
+    const hlBranch2 = hlLayer?.querySelector('[data-chessmate-vision-branch="2"]');
+    assert.equal(hlBranch2?.getAttribute('data-chessmate-vision-highlighted'), 'true');
+    assert.ok(Number(hlBranch2?.children[0]?.getAttribute('opacity')) >= 0.9, 'opp dashed step boosted on hover');
+    assert.ok(Number(hlBranch2?.children[1]?.getAttribute('opacity')) >= 0.85, 'user solid reply step boosted on hover');
     assert.equal(hlLayer?.querySelector('[data-chessmate-vision-branch="1"]')?.getAttribute('data-chessmate-vision-dimmed'), 'true');
     chip2.dispatchEvent({ type: 'mouseleave' });
     const restoredLayer = findOverlay(page.board)?.querySelector('[data-chessmate-vision]');
@@ -439,7 +518,7 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     await tick();
     assert.equal(analyzeCalls.length, callsBeforeLang, 'EN -> KO triggers 0 Stockfish calls');
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, '슈퍼휴먼 비전');
-    assert.match(chip2.getAttribute('title'), /우세 국면/);
+    assert.match(chip3.getAttribute('title'), /우세 국면/);
     for (const fn of listeners) fn({ [LANG_KEY]: { newValue: 'en' } }, 'local');
     await tick();
     assert.equal(analyzeCalls.length, callsBeforeLang, 'KO -> EN triggers 0 Stockfish calls');
@@ -461,7 +540,7 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-panel]')?.style.display, 'flex', 'switching full -> mastermind restores vision panel');
     assert.equal(analyzeCalls.length, callsBeforeSwitch, 'mode switch reuses scheduler cache cleanly');
 
-    // 6. Opponent moves (g7 -> g5, out of opening book): stale enemy-turn vision clears IMMEDIATELY before user's best resolves, then ENEMY PLAN renders once 4. Ba4 resolves
+    // 6. Opponent moves (g7 -> g5, out of opening book): stale enemy-turn vision clears IMMEDIATELY before user's best resolves, then 2-ply ENEMY PLAN renders once 4. Ba4 resolves
     phase = 'user_back_deferred';
     dom.movePiece('g7', 'g5');
     page.addMove('g5');
@@ -483,9 +562,10 @@ test('content.js E2E: mastermind preserves DEFAULT_COACHING_MODE=full, delivers 
     assert.equal(visionPanel?.getAttribute('data-chessmate-vision-phase'), 'plan');
     assert.equal(dom.doc.querySelector('[data-chessmate-vision-badge]')?.textContent, 'ENEMY PLAN');
     assert.equal(visionPanel?.getAttribute('aria-label'), "Enemy's presumed next moves");
-    assert.equal(chip1?.textContent, '1. …Nf6 (+1.0)');
-    assert.equal(chip2?.textContent, '2. …d6 (+1.6)');
-    assert.equal(chip3?.textContent, '3. …b5 (+0.2)');
+    // Sorted best-first from opponent's POV: b7b5 (-15) -> g8f6 (-95) -> d7d6 (-160)
+    assert.equal(chip1?.textContent, '1. …b5 → Bb3 (+0.2)');
+    assert.equal(chip2?.textContent, '2. …Nf6 → O-O (+1.0)');
+    assert.equal(chip3?.textContent, '3. …d6 → c3 (+1.6)');
 
     // Hovering + EN <-> KO on ENEMY PLAN triggers 0 extra Stockfish calls
     const callsBeforePlanInteract = analyzeCalls.length;
