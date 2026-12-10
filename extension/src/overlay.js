@@ -70,6 +70,7 @@ export function createOverlay(boardEl, doc = boardEl.ownerDocument) {
   return svg;
 }
 
+const HEATMAP_ATTR = 'data-chessmate-heatmap';
 const ARROW_ATTR = 'data-chessmate-arrow';
 const MARKS_ATTR = 'data-chessmate-marks';
 const THREATS_ATTR = 'data-chessmate-threats';
@@ -83,6 +84,7 @@ const hasAttr = (c, attr) => (c.hasAttribute ? c.hasAttribute(attr) : !!c.attrs 
 const findChild = (svg, attr) => [...(svg.children || [])].find((c) => hasAttr(c, attr)) || null;
 const dropChild = (svg, attr) => { const c = findChild(svg, attr); if (c && c.parentNode) c.parentNode.removeChild(c); };
 const hasAnyLayer = (svg) => !!(
+  findChild(svg, HEATMAP_ATTR) ||
   findChild(svg, ARROW_ATTR) ||
   findChild(svg, MARKS_ATTR) ||
   findChild(svg, THREATS_ATTR) ||
@@ -1190,9 +1192,145 @@ export function drawVisionBranches(boardEl, branches, docOrOpts = boardEl?.owner
   return svg;
 }
 
-/** Stateful overlay controller wrapping all eight independent SVG layers (arrow, blunder marks, threats, planned threats, mate sequence, tactic sequence, piece hint, vision branches). */
+// ---- Board Temperature heatmap layer (issue #101) -----------------------------------------------------------
+
+/** Remove board temperature heatmap squares. Removes the overlay svg if no other layer remains. Safe to call repeatedly. */
+export function clearBoardHeat(boardEl) {
+  const svg = boardEl && findOverlay(boardEl);
+  if (!svg) return;
+  dropChild(svg, HEATMAP_ATTR);
+  if (!hasAnyLayer(svg) && svg.parentNode) svg.parentNode.removeChild(svg);
+}
+
+/**
+ * Draw/replace up to 4 subtle Board Temperature square glows on an isolated bottom-most
+ * <g data-chessmate-heatmap> layer (always inserted as the first <g> inside the overlay SVG
+ * so arrows, blunder marks, mate/tactic/vision layers stay 100% crisp on top).
+ *  - Tier 1 ('protect'): warm crimson-orange (#ef4444 fill / #f97316 thin inner stroke, fill-opacity ~0.20..0.30)
+ *  - Tier 2 ('occupy'):  warm amber-gold    (#f59e0b fill / #eab308 thin inner stroke, fill-opacity ~0.14..0.22)
+ * Flip-aware, pointer-events none, respects prefers-reduced-motion.
+ */
+export function drawBoardHeat(boardEl, cells, docOrOpts = boardEl?.ownerDocument, maybeOpts = {}) {
+  if (!boardEl) return null;
+  if (!Array.isArray(cells) || !cells.length) {
+    clearBoardHeat(boardEl);
+    return null;
+  }
+
+  let doc = boardEl.ownerDocument;
+  let opts = {};
+  if (typeof docOrOpts === 'boolean') {
+    opts = { ...(maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {}), flipped: docOrOpts };
+  } else if (docOrOpts && typeof docOrOpts.createElementNS === 'function') {
+    doc = docOrOpts;
+    opts = typeof maybeOpts === 'boolean' ? { flipped: maybeOpts } : (maybeOpts || {});
+  } else if (docOrOpts && typeof docOrOpts === 'object') {
+    opts = docOrOpts;
+  }
+  if (!doc || typeof doc.createElementNS !== 'function') return null;
+
+  const orient = (opts.flipped === true || opts.flipped === 'b')
+    ? 'b'
+    : ((opts.flipped === false || opts.flipped === 'w') ? 'w' : orientation(boardEl.className || ''));
+  const reduced = opts.reducedMotion ?? prefersReducedMotion(doc);
+  const f = (n) => Math.round(n * 100) / 100;
+
+  const items = [];
+  for (const c of cells) {
+    if (!c || typeof c !== 'object') continue;
+    const rawSq = typeof c.square === 'string'
+      ? c.square.trim().toLowerCase()
+      : (typeof c.sq === 'string' ? c.sq.trim().toLowerCase() : '');
+    const box = squareBox(rawSq, orient);
+    if (!box) continue;
+    const kind = c.kind === 'protect' ? 'protect' : 'occupy';
+    const tier = kind === 'protect' ? 1 : 2;
+    const rawInt = Number(c.intensity);
+    const intensity = Number.isFinite(rawInt) ? Math.max(0.1, Math.min(1, rawInt)) : (tier === 1 ? 0.75 : 0.65);
+    items.push({ sq: rawSq, box, kind, tier, intensity });
+  }
+  if (!items.length) {
+    clearBoardHeat(boardEl);
+    return null;
+  }
+
+  const svg = createOverlay(boardEl, doc);
+  dropChild(svg, HEATMAP_ATTR);
+  const g = doc.createElementNS(NS, 'g');
+  g.setAttribute(HEATMAP_ATTR, '1');
+  g.setAttribute('pointer-events', 'none');
+
+  const inset = 0.55;
+  for (const it of items) {
+    const isProtect = it.tier === 1;
+    const fill = isProtect ? '#ef4444' : '#f59e0b';
+    const stroke = isProtect ? '#f97316' : '#eab308';
+    const fillOp = isProtect
+      ? f(0.20 + it.intensity * 0.10)
+      : f(0.14 + it.intensity * 0.08);
+    const strokeOp = isProtect ? '0.55' : '0.45';
+    const strokeWidth = isProtect ? '0.75' : '0.65';
+
+    const rect = doc.createElementNS(NS, 'rect');
+    rect.setAttribute('data-chessmate-heat-sq', it.sq);
+    rect.setAttribute('data-chessmate-heat-kind', it.kind);
+    rect.setAttribute('data-chessmate-heat-tier', String(it.tier));
+    rect.setAttribute('x', String(f(it.box.x + inset)));
+    rect.setAttribute('y', String(f(it.box.y + inset)));
+    rect.setAttribute('width', String(f(it.box.size - inset * 2)));
+    rect.setAttribute('height', String(f(it.box.size - inset * 2)));
+    rect.setAttribute('rx', '1.2');
+    rect.setAttribute('fill', fill);
+    rect.setAttribute('fill-opacity', String(fillOp));
+    rect.setAttribute('stroke', stroke);
+    rect.setAttribute('stroke-width', strokeWidth);
+    rect.setAttribute('stroke-opacity', strokeOp);
+    rect.setAttribute('pointer-events', 'none');
+    if (isProtect && !reduced) {
+      const hiOp = f(Math.min(0.32, fillOp + 0.05));
+      rect.appendChild(anim(doc, 'animate', {
+        attributeName: 'fill-opacity',
+        values: `${fillOp};${hiOp};${fillOp}`,
+        dur: '2.2s',
+        repeatCount: 'indefinite',
+      }));
+    }
+    g.appendChild(rect);
+  }
+
+  // Always insert as the first (bottom-most) child <g> inside the overlay SVG
+  const first = svg.firstChild || svg.children?.[0] || null;
+  if (first && typeof svg.insertBefore === 'function') {
+    svg.insertBefore(g, first);
+  } else {
+    svg.appendChild(g);
+    if (first && Array.isArray(svg.childNodes) && svg.childNodes.length > 1) {
+      const idx = svg.childNodes.indexOf(g);
+      if (idx > 0) {
+        svg.childNodes.splice(idx, 1);
+        svg.childNodes.unshift(g);
+      }
+    } else if (first && Array.isArray(svg.children) && svg.children.length > 1) {
+      const idx = svg.children.indexOf(g);
+      if (idx > 0) {
+        svg.children.splice(idx, 1);
+        svg.children.unshift(g);
+      }
+    }
+  }
+  return svg;
+}
+
+/** Stateful overlay controller wrapping all nine independent SVG layers (heatmap, arrow, blunder marks, threats, planned threats, mate sequence, tactic sequence, piece hint, vision branches). */
 export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
   return {
+    drawBoardHeat: (cells, flipped, opts = {}) => {
+      const o = typeof flipped === 'boolean'
+        ? { ...opts, flipped }
+        : (flipped && typeof flipped === 'object' ? { ...flipped, ...opts } : opts);
+      return drawBoardHeat(boardEl, cells, doc, o);
+    },
+    clearBoardHeat: () => clearBoardHeat(boardEl),
     updateArrow: (move, opts = {}) => updateArrow(boardEl, move, doc, opts),
     removeArrow: () => removeArrow(boardEl),
     showBlunderMarks: (mark, flipped, opts = {}) => {
@@ -1251,6 +1389,7 @@ export function createOverlayController(boardEl, doc = boardEl?.ownerDocument) {
     },
     clearVisionBranches: () => clearVisionBranches(boardEl),
     clear: () => {
+      clearBoardHeat(boardEl);
       removeArrow(boardEl);
       clearBlunderMarks(boardEl);
       clearThreats(boardEl);

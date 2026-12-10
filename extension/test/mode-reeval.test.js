@@ -532,7 +532,7 @@ test('Issue #72 cancellation races: move played (pre- and post-debounce), rapid 
     await tick(); await tick();
     assert.equal(arrowMoveOf(p1.board), 'c2c3', 'stale MultiPV=10 result discarded and must not overwrite before debounce');
     await settle(clock1, 400);
-    assert.equal(findOverlay(p1.board), null, 'debounced turn transition clears overlay cleanly');
+    assert.equal(findOverlay(p1.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'debounced turn transition clears overlay cleanly');
     w1.stop();
 
     // Race 3: neg:game-over modal appears mid-re-eval -> stale MultiPV=10 discarded

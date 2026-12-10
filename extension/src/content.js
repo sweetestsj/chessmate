@@ -1,4 +1,4 @@
-import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint, drawVisionBranches, clearVisionBranches } from './overlay.js';
+import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint, drawVisionBranches, clearVisionBranches, drawBoardHeat, clearBoardHeat } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching, PANEL_POS_KEY, normalizePanelPos, loadPanelPos, savePanelPos, clearPanelPos } from './panel.js';
 import { explainMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
@@ -13,6 +13,7 @@ import { LANG_KEY, DEFAULT_LANG, normalizeLang, loadLang, saveLang, t } from './
 import { createAnalysisScheduler } from './analysis.js';
 import { BLUNDER_KEY, bannerText, appraiseAlternativeMove, loadBlunderEnabled, normalizeBlunderEnabled, createBlunderTracker, scoreOf, negate } from './blunder.js';
 import { EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, createEvalBar } from './evalbar.js';
+import { HEATMAP_KEY, DEFAULT_HEATMAP_ENABLED, HEATMAP_MAX_SQUARES, normalizeHeatmapEnabled, loadHeatmapEnabled, computeBoardHeat } from './heatmap.js';
 import { createGameRecorder, buildRecap } from './recap.js';
 import {
   FEEDBACK_MODE_KEY, normalizeFeedbackMode,
@@ -222,6 +223,54 @@ export function start(doc = document, opts = {}) {
     try {
       evalBar.update(src.res, src.fen, { orient: curOrient, board, lang: currentLang });
     } catch { /* ignore */ }
+  };
+  let heatmapOn = DEFAULT_HEATMAP_ENABLED;
+  let heatmapReady = typeof storage?.get !== 'function';
+  let heatmapTouched = false;
+  let heatmapActive = false;
+  let lastHeatmapSig = null;
+  const isHeatmapAllowed = () => (
+    !disabled && active && coachingModeReady
+    && (coachingMode === 'full' || coachingMode === 'mastermind' || coachingMode === 'point')
+    && heatmapReady && heatmapOn && !!board
+  );
+  const clearHeatmapUi = () => {
+    if (!heatmapActive && lastHeatmapSig === null) return;
+    heatmapActive = false;
+    lastHeatmapSig = null;
+    if (board) {
+      try { clearBoardHeat(board); } catch { /* ignore */ }
+    }
+  };
+  const syncHeatmap = (state = lastState) => {
+    if (!isHeatmapAllowed()) {
+      if (board && (heatmapActive || lastHeatmapSig !== null)) clearHeatmapUi();
+      return;
+    }
+    const curState = state || (board ? safe(() => readState(board, doc)) : null);
+    const fen = curState?.fen;
+    if (!fen) {
+      clearHeatmapUi();
+      return;
+    }
+    const curOrient = orientation(board?.className || curState?.className || '');
+    const flipped = curOrient === 'b';
+    const userColor = flipped ? 'b' : 'w';
+    const key = positionKey(fen) || fen;
+    const sig = `${key}|${userColor}|${flipped ? 1 : 0}`;
+    if (sig === lastHeatmapSig) return;
+    const cells = safe(() => computeBoardHeat(fen, userColor, { maxSquares: HEATMAP_MAX_SQUARES }));
+    if (!Array.isArray(cells) || cells.length === 0) {
+      lastHeatmapSig = sig;
+      if (heatmapActive && board) {
+        try { clearBoardHeat(board); } catch { /* ignore */ }
+      }
+      heatmapActive = false;
+      return;
+    }
+    lastHeatmapSig = sig;
+    heatmapActive = true;
+    try { drawBoardHeat(board, cells, doc, { flipped }); } catch { /* ignore */ }
   };
   const isPointHintRevealed = (state = lastState) => (
     !disabled && active && coachingModeReady && coachingMode === 'point'
@@ -1726,6 +1775,12 @@ export function start(doc = document, opts = {}) {
       evalBarOn = normalizeEvalBar(ch[EVAL_BAR_KEY].newValue);
       syncEvalBar(lastState);
     });
+    if (ch?.[HEATMAP_KEY]) safe(() => {
+      heatmapTouched = true;
+      heatmapReady = true;
+      heatmapOn = normalizeHeatmapEnabled(ch[HEATMAP_KEY].newValue);
+      syncHeatmap(lastState);
+    });
   }));
 
   const showVerdict = (v) => {
@@ -1903,6 +1958,15 @@ export function start(doc = document, opts = {}) {
   }).catch(() => {
     evalBarReady = true;
     if (!disabled) syncEvalBar(lastState);
+  });
+  Promise.resolve(safe(() => loadHeatmapEnabled(storage))).then((v) => {
+    heatmapReady = true;
+    if (disabled) return;
+    if (!heatmapTouched && typeof v === 'boolean') heatmapOn = v;
+    syncHeatmap(lastState);
+  }).catch(() => {
+    heatmapReady = true;
+    if (!disabled) syncHeatmap(lastState);
   });
   safe(() => api?.storage?.onChanged?.addListener?.((ch, area) => {
     if (disabled || area !== 'local') return;
@@ -2253,6 +2317,7 @@ export function start(doc = document, opts = {}) {
     pointHintResult = null;
     lastEvalSnapshot = null;
     try { evalBar.hide(); } catch { /* ignore */ }
+    clearHeatmapUi();
     try { panel.setPointHintButton({ visible: false, loading: false }); } catch { /* ignore */ }
     clearPreMoveAssist();
     clearVisionUi();
@@ -2380,16 +2445,19 @@ export function start(doc = document, opts = {}) {
         }
         syncPointHintButton(lastState);
         syncEvalBar(lastState);
+        syncHeatmap(lastState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
         cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
+        syncHeatmap(null);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else {
         cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
+        syncHeatmap(null);
       }
       return;
     }
@@ -2446,12 +2514,14 @@ export function start(doc = document, opts = {}) {
       if (lastState?.userTurn) syncVision(lastState);
       syncPlannedThreats(lastState);
       syncEvalBar(lastState);
+      syncHeatmap(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (board && (active || barActive)) {
       clearVisionUi();
       try {
         refreshBlunderBanner();
         syncEvalBar(null);
+        syncHeatmap(null);
         if (changed) {
           panel.setOpeningVisible(true);
           if (!controlsFoldManual) panel.setControlsFolded(false);
@@ -2462,6 +2532,7 @@ export function start(doc = document, opts = {}) {
     } else {
       clearVisionUi();
       syncEvalBar(null);
+      syncHeatmap(null);
     }
   }
 
@@ -2608,6 +2679,7 @@ export function start(doc = document, opts = {}) {
     clearTacticUi();
     clearPlannedUi();
     clearVisionUi();
+    clearHeatmapUi();
     if (!keepRecap) {
       lastFeedbackData = null;
       recorder.reset();
@@ -2646,6 +2718,7 @@ export function start(doc = document, opts = {}) {
       try { clearTacticSequence(board); } catch { /* ignore */ }
       try { clearPieceHint(board); } catch { /* ignore */ }
       try { clearVisionBranches(board); } catch { /* ignore */ }
+      try { clearBoardHeat(board); } catch { /* ignore */ }
     }
     stopLoadedEngine(() => disabled || (!active && !postGameActive && activeEpoch === myEpoch));
   }
@@ -2717,6 +2790,9 @@ export function start(doc = document, opts = {}) {
       tacticActive = false;
       lastPieceHintSig = null;
       pieceHintActive = false;
+      lastHeatmapSig = null;
+      heatmapActive = false;
+      try { clearBoardHeat(b); } catch { /* ignore */ }
       visionGen++;
       visionActive = false;
       visionPosKey = null;
@@ -2741,7 +2817,9 @@ export function start(doc = document, opts = {}) {
       cancelPostGame({ clearUi: true });
       deactivate({ keepBar: false });
       try { evalBar.destroy(); } catch { /* ignore */ }
-      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearTacticSequence(b); clearPieceHint(b); clearVisionBranches(b); } catch { /* ignore */ }
+      lastHeatmapSig = null;
+      heatmapActive = false;
+      try { clearBlunderMarks(b); removeArrow(b); clearThreats(b); clearPlannedThreats(b); clearMateSequence(b); clearTacticSequence(b); clearPieceHint(b); clearVisionBranches(b); clearBoardHeat(b); } catch { /* ignore */ }
       board = null;
     },
     onIdle: () => {
@@ -2866,6 +2944,7 @@ export function start(doc = document, opts = {}) {
           }
           syncPointHintButton(lastState);
           syncEvalBar(lastState);
+          syncHeatmap(lastState);
           updateBar(true, computeBarStatus());
           panel.reposition();
           return;
@@ -2910,6 +2989,7 @@ export function start(doc = document, opts = {}) {
         if (lastState?.userTurn) syncVision(lastState);
         syncPlannedThreats(lastState);
         syncEvalBar(lastState);
+        syncHeatmap(lastState);
         updateBar(true, computeBarStatus());
         panel.reposition();
       });

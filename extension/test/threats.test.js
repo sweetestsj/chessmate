@@ -424,7 +424,7 @@ test('content.js integration: 0ms threat alert on user turn, clears on opp turn 
     page.addMove('g6');
     await tick();
     await settle(clock, 400);
-    assert.equal(findOverlay(page.board), null, 'opponent turn clears threat SVG layer and overlay');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'opponent turn clears threat SVG layer and overlay');
     assert.equal(dom.doc.querySelector('[data-chessmate-threat]')?.style.display, 'none', 'opponent turn clears THREAT callout');
 
     // Return to user turn with hanging/mate threat, then end game -> #22 fail-closed gate clears threats immediately
@@ -561,7 +561,7 @@ test('regression: board/panel threats stay synced across onClear() during engine
     pageB.addMove('g6');
     await tick();
     await settle(clockB, 300);
-    assert.equal(findOverlay(pageB.board), null, 'Repro B: opponent turn still clears threat SVG');
+    assert.equal(findOverlay(pageB.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'Repro B: opponent turn still clears threat SVG');
     assert.equal(domB.doc.querySelector('[data-chessmate-threat]')?.style.display, 'none', 'Repro B: opponent turn still clears THREAT callout');
     wB.stop();
   } finally {

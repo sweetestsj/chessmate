@@ -784,7 +784,7 @@ test('real Stockfish WASM in content.js point mode: Move 1 e4 okay, soft blunder
       () => findPanel(dom2.doc)?.querySelector('[data-chessmate-banner]')?.getAttribute('data-chessmate-banner') === 'ok',
       { clock: clock2, label: 'real Stockfish 6... Qxb2 clears soft mark -> ok' },
     );
-    assert.equal(findOverlay(page2.board), null);
+    assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null);
     assert.equal(findPanel(dom2.doc).querySelector('[data-chessmate-banner]').textContent, '✓ Opponent played okay (Qxb2)');
     w2.stop();
 

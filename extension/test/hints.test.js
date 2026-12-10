@@ -388,7 +388,7 @@ test('content.js integration: Hint Ladder (Piece | Idea | Arrow), 0-cost live to
     assert.equal(goCalls, 1, 'Idea switch uses cached analysis (0 extra engine calls)');
     assert.equal(llmCalls, 1, 'Idea switch reuses cached LLM rationale (0 extra LLM calls)');
     assert.equal(store[HINT_LEVEL_KEY], 'principle');
-    assert.equal(findOverlay(page.board), null, 'principle: arrow, piece-hint, and planned-threats all cleared');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'principle: arrow, piece-hint, and planned-threats all cleared');
     assert.equal(moveEl(dom).textContent, 'Hint · Idea');
     assert.equal(bodyEl(dom).style.display, 'block');
     assert.doesNotMatch(bodyEl(dom).textContent, /\bh5\b|\bf7\b|Qh5/i, 'principle: algebraic squares and SAN redacted');
@@ -425,7 +425,7 @@ test('content.js integration: Hint Ladder (Piece | Idea | Arrow), 0-cost live to
     page.addMove('Qh5');
     await tick();
     await settle(clock, 300);
-    assert.equal(findOverlay(page.board), null, 'opponent turn clears piece-hint overlay');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'opponent turn clears piece-hint overlay');
     const goBeforeOppPill = goCalls;
     hintPill(dom, 'principle').click();
     await tick();

@@ -424,7 +424,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     assert.equal(btnOf(dom.doc)?.style.display, 'none', 'hidden on Black move 2');
     dom.movePiece('b8', 'c6'); page.addMove('Nc6'); await settle(clock, 350);
     assert.equal(btnOf(dom.doc)?.style.display, 'block', 'visible on White move 3');
-    assert.equal(findOverlay(page.board), null, '0 visible overlay before click');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, '0 visible overlay before click');
 
     // ---- B. Click Hint next move while uncached -> loading guard (double-click ignored) -> full guidance (arrow + SAN + WHY + AI + PLANTS) ----
     const goBeforeClick = goCalls;
@@ -633,7 +633,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
       loc: { pathname: '/game/live/6605' }, chromeApi: api, storage,
     });
     await settle(clockM, 400);
-    assert.equal(findOverlay(pageM.board), null, '0 mate-seq before click');
+    assert.equal(findOverlay(pageM.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, '0 mate-seq before click');
     btnOf(domM.doc).click();
     await settle(clockM, 300);
     assert.ok(findOverlay(pageM.board)?.querySelector('[data-chessmate-mate-seq]'), 'mate-seq SVG rendered');
@@ -777,7 +777,7 @@ test('content.js E2E: one-shot Hint next move visibility, full guidance (arrow/S
     selC.dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clockC, 200);
     assert.equal(btnOf(domC.doc)?.style.display, 'block');
-    assert.equal(findOverlay(pageC.board), null);
+    assert.equal(findOverlay(pageC.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null);
 
     // Click Hint next move -> reuses cached MultiPV=5 with 0 extra Stockfish calls, even with blunderAlerts=false!
     btnOf(domC.doc).click();
@@ -896,7 +896,7 @@ test('regression: 120ms-debounce races for Hint next move (move mid-analysis, ga
 
     assert.equal(btnOf(domA.doc)?.style.display, 'none', 'Repro A: button hides immediately (<120ms) on opponent turn');
     assert.equal(btnOf(domA.doc)?.disabled, false, 'Repro A: loading cleared cleanly');
-    assert.equal(findOverlay(pageA.board), null, 'Repro A: zero overlay leaked');
+    assert.equal(findOverlay(pageA.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'Repro A: zero overlay leaked');
     assert.equal(moveElOf(domA.doc)?.style.display, 'none', 'Repro A: zero SAN leaked');
     assert.equal(llmExplainCalls, 0, 'Repro A: zero LLM calls');
     await settle(clockA, 300);
@@ -1131,7 +1131,7 @@ test('real Stockfish WASM in content.js point mode: Hint next move renders full 
       () => findPanel(dom.doc)?.querySelector('[data-chessmate-banner]')?.getAttribute('data-chessmate-banner') === 'ok',
       { clock, label: 'real Stockfish 3. Bxg5 clears hint & shows ok banner' },
     );
-    assert.equal(findOverlay(page.board), null, 'arrow and marks cleared after 3. Bxg5');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'arrow and marks cleared after 3. Bxg5');
     assert.equal(panel.querySelector('[data-chessmate-move]').style.display, 'none');
     assert.equal(panel.querySelector('[data-chessmate-body]').style.display, 'none');
     assert.equal(btn.style.display, 'none', 'hidden on opponent turn');

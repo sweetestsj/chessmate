@@ -15,6 +15,9 @@ import {
   EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, saveEvalBar,
 } from './evalbar.js';
 import {
+  HEATMAP_KEY, DEFAULT_HEATMAP_ENABLED, normalizeHeatmapEnabled, loadHeatmapEnabled, saveHeatmapEnabled,
+} from './heatmap.js';
+import {
   LANG_KEY, DEFAULT_LANG, normalizeLang, t,
 } from './i18n.js';
 
@@ -25,6 +28,7 @@ export {
   COACHING_MODE_KEY, DEFAULT_COACHING_MODE, COACHING_MODES, normalizeCoachingMode, coachingModeList, loadCoachingMode, saveCoachingMode,
   LIVE_WARNING_KEY, DEFAULT_LIVE_WARNING, normalizeLiveWarning, loadLiveWarning, saveLiveWarning,
   EVAL_BAR_KEY, DEFAULT_EVAL_BAR, normalizeEvalBar, loadEvalBar, saveEvalBar,
+  HEATMAP_KEY, DEFAULT_HEATMAP_ENABLED, normalizeHeatmapEnabled, loadHeatmapEnabled, saveHeatmapEnabled,
   LANG_KEY, DEFAULT_LANG, normalizeLang,
 };
 
