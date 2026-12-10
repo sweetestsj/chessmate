@@ -287,7 +287,7 @@ test('content.js integration: mate sequence renders on mate > 0, suppresses plan
     page.addMove('Qxd8+');
     await tick();
     await settle(clock, 300);
-    assert.equal(findOverlay(page.board), null, 'opponent turn clears mate-seq overlay');
+    assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'opponent turn clears mate-seq overlay');
     assert.equal(dom.doc.querySelector('[data-chessmate-mate]')?.style.display, 'none', 'opponent turn hides MATE IN 3');
     assert.equal(dom.runaway, false);
     watcher.stop();

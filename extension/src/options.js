@@ -7,6 +7,7 @@ import {
 } from './feedback.js';
 import { fairplayCopy, LIVE_WARNING_KEY, normalizeLiveWarning, loadLiveWarning, saveLiveWarning } from './fairplay.js';
 import { EVAL_BAR_KEY, normalizeEvalBar, loadEvalBar, saveEvalBar } from './evalbar.js';
+import { HEATMAP_KEY, normalizeHeatmapEnabled, loadHeatmapEnabled, saveHeatmapEnabled } from './heatmap.js';
 import { LANG_KEY, DEFAULT_LANG, LANGUAGES, normalizeLang, loadLang, saveLang, t } from './i18n.js';
 
 const FIELDS = ['provider', 'endpoint', 'model', 'apiKey'];
@@ -45,6 +46,7 @@ function applyOptionsLang(lang) {
   setTxt('threatAlertsText', t('options.threatAlerts', {}, l));
   setTxt('threatPlannerText', t('options.threatPlanner', {}, l));
   setTxt('evalBarText', t('options.evalBar', {}, l));
+  setTxt('boardHeatmapText', t('options.boardHeatmap', {}, l));
   setTxt('coachingModeLabel', t('options.coachingModeLabel', {}, l));
   setTxt('coachingModeDesc', t('options.coachingModeDesc', {}, l));
   setTxt('liveWarningText', t('options.liveWarning', {}, l));
@@ -101,6 +103,9 @@ async function init() {
       if (ch?.[EVAL_BAR_KEY] && $('evalBar')) {
         $('evalBar').checked = normalizeEvalBar(ch[EVAL_BAR_KEY].newValue);
       }
+      if (ch?.[HEATMAP_KEY] && $('boardHeatmap')) {
+        $('boardHeatmap').checked = normalizeHeatmapEnabled(ch[HEATMAP_KEY].newValue);
+      }
     });
   } catch { /* ignore */ }
 
@@ -134,6 +139,14 @@ async function init() {
     evalBarEl.addEventListener('change', () => {
       saveEvalBar(evalBarEl.checked);
       setStatus(t(evalBarEl.checked ? 'options.evalBarOn' : 'options.evalBarOff', {}, currentLang), 'ok');
+    });
+  }
+  const heatmapEl = $('boardHeatmap');
+  if (heatmapEl) {
+    heatmapEl.checked = await loadHeatmapEnabled();
+    heatmapEl.addEventListener('change', () => {
+      saveHeatmapEnabled(heatmapEl.checked);
+      setStatus(t(heatmapEl.checked ? 'options.boardHeatmapOn' : 'options.boardHeatmapOff', {}, currentLang), 'ok');
     });
   }
   const coachingEl = $('coachingMode');

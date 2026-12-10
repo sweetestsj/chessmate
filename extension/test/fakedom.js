@@ -71,6 +71,16 @@ export class Element {
     this.dom._record({ type: 'childList', target: this, addedNodes: [c], removedNodes: [] });
     return c;
   }
+  insertBefore(c, ref) {
+    if (!ref) return this.appendChild(c);
+    if (c === ref) return c;
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) return this.appendChild(c);
+    c.parentNode = this; this.childNodes.splice(idx, 0, c);
+    this.dom._record({ type: 'childList', target: this, addedNodes: [c], removedNodes: [] });
+    return c;
+  }
   append(...cs) { for (const c of cs) this.appendChild(typeof c === 'string' ? this.dom.createTextNode(c) : c); }
   removeChild(c) {
     const i = this.childNodes.indexOf(c); if (i < 0) return c;

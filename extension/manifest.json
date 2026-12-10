@@ -38,6 +38,7 @@
         "src/recap.js",
         "src/feedback.js",
         "src/evalbar.js",
+        "src/heatmap.js",
         "src/vision.js",
         "src/i18n.js",
         "vendor/stockfish/stockfish-lite-single.js",

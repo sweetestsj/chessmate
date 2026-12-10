@@ -685,7 +685,7 @@ test('content.js E2E: TACTIC +X amber badge & dimmed SVG sequence, planned-threa
     });
     await settle(clockPt, 600);
     assert.ok(ptMultipvCalls.includes(5), `Point mode precomputes MultiPV=5 in background cleanly (got ${JSON.stringify(ptMultipvCalls)})`);
-    assert.equal(findOverlay(pagePt.board), null, 'Point mode hides tactic-seq pre-move');
+    assert.equal(findOverlay(pagePt.board)?.querySelector('[data-chessmate-arrow],[data-chessmate-marks],[data-chessmate-threats],[data-chessmate-planned-threats],[data-chessmate-mate-seq],[data-chessmate-tactic-seq],[data-chessmate-piece-hint],[data-chessmate-vision]') || null, null, 'Point mode hides tactic-seq pre-move');
     assert.equal(domPt.doc.querySelector('[data-chessmate-tactic]'), null, 'Point mode hides TACTIC +X pre-move');
 
     const callsBeforeHintClick = ptMultipvCalls.length;
