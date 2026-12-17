@@ -1,6 +1,6 @@
 import { updateArrow, removeArrow, showBlunderMarks, clearBlunderMarks, drawThreats, clearThreats, drawPlannedThreats, clearPlannedThreats, drawMateSequence, clearMateSequence, drawTacticSequence, clearTacticSequence, drawPieceHint, clearPieceHint, drawVisionBranches, clearVisionBranches, drawBoardHeat, clearBoardHeat } from './overlay.js';
 import { createPanel, createPanelFlow, requestRationale, requestPostGameCoaching, PANEL_POS_KEY, normalizePanelPos, loadPanelPos, savePanelPos, clearPanelPos } from './panel.js';
-import { explainMove } from './explainer.js';
+import { explainMove, explainOpponentMove } from './explainer.js';
 import { fallbackText, getSettings, SETTINGS_KEY } from './rationale.js';
 import {
   maybeShowBanner, findBanner, updateBannerLang,
@@ -30,7 +30,7 @@ import { orientation } from './board.js';
 import { readState, createTurnController, watchBoard } from './turn.js';
 import { createWatchdog, isLiveGameVsPerson } from './guard.js';
 import { evaluateGameState, logGameState, formatDiagnostics, safePathname } from './gamestate.js';
-import { parseFen, positionKey, legalMoves, sanOf, applyMove } from './san.js';
+import { parseFen, positionKey, legalMoves, sanOf, applyMove, findMovePath } from './san.js';
 
 export const NOTICE_ATTR = 'data-chessmate-notice';
 const ENGINE_TIMEOUT_MS = 20000; // a search that never answers (worker blocked/crashed) must not wedge every later analysis
@@ -272,6 +272,135 @@ export function start(doc = document, opts = {}) {
     heatmapActive = true;
     try { drawBoardHeat(board, cells, doc, { flipped }); } catch { /* ignore */ }
   };
+  let oppObsState = null; // { fen, key, moves, orient, userTurn }
+  let lastOppMoveRec = null; // { fenBefore, uci, san, keyAfter }
+  let lastOppIntentSig = null;
+  const isOppIntentModeAllowed = () => (
+    !disabled
+    && active
+    && coachingModeReady
+    && (coachingMode === 'full' || coachingMode === 'mastermind' || coachingMode === 'point')
+    && !!board
+  );
+  const clearOppIntentDisplay = () => {
+    lastOppIntentSig = null;
+    try { panel.setOppIntent(null); } catch { /* ignore */ }
+  };
+  const resetOppIntentState = () => {
+    oppObsState = null;
+    lastOppMoveRec = null;
+    clearOppIntentDisplay();
+  };
+  const recoverMidgameOppMove = (state, curKey, orient) => {
+    if (!state?.userTurn || !Array.isArray(state.moves) || state.moves.length === 0) return null;
+    const positions = safe(() => buildGamePositions(state.moves, orient));
+    if (!Array.isArray(positions) || !positions.length) return null;
+    const last = positions[positions.length - 1];
+    if (!last || last.mover !== 'opp') return null;
+    if ((positionKey(last.fenAfter) || last.fenAfter) !== curKey) return null;
+    return { fenBefore: last.fenBefore, uci: last.uci, san: last.san, keyAfter: curKey };
+  };
+  const recordOppMoveTransition = (state) => {
+    if (!state || !state.fen) return;
+    const curKey = positionKey(state.fen);
+    if (!curKey || !Array.isArray(state.moves)) return;
+    const orient = orientation(board?.className || state.className || '');
+    if (orient !== 'w' && orient !== 'b') return;
+
+    if (!oppObsState) {
+      oppObsState = { fen: state.fen, key: curKey, moves: state.moves.slice(), orient, userTurn: Boolean(state.userTurn) };
+      lastOppMoveRec = recoverMidgameOppMove(state, curKey, orient);
+      return;
+    }
+
+    if (oppObsState.key === curKey && oppObsState.orient === orient) {
+      if (oppObsState.moves.length !== state.moves.length || oppObsState.moves.some((m, i) => m !== state.moves[i])) {
+        oppObsState = { ...oppObsState, moves: state.moves.slice(), userTurn: Boolean(state.userTurn) };
+        if (state.moves.length === 0) lastOppMoveRec = null;
+        else if (!lastOppMoveRec) lastOppMoveRec = recoverMidgameOppMove(state, curKey, orient);
+      }
+      return;
+    }
+
+    const sameOrient = oppObsState.orient === orient;
+    const gap = state.moves.length - oppObsState.moves.length;
+    const prefixMatch = sameOrient && gap >= 0 && oppObsState.moves.every((m, i) => m === state.moves[i]);
+
+    if (prefixMatch && gap >= 1 && gap <= 2) {
+      const path = safe(() => findMovePath(oppObsState.fen, state.fen, gap));
+      if (Array.isArray(path) && path.length === gap) {
+        let fenCursor = oppObsState.fen;
+        let nextRec = null;
+        for (const uci of path) {
+          const mover = parseFen(fenCursor)?.turn;
+          const after = applyMove(fenCursor, uci);
+          if (!after) { nextRec = null; break; }
+          if (mover && mover !== orient) {
+            nextRec = { fenBefore: fenCursor, uci, san: sanOf(fenCursor, uci) || uci, keyAfter: positionKey(after) || after };
+          } else {
+            nextRec = null;
+          }
+          fenCursor = after;
+        }
+        lastOppMoveRec = state.userTurn ? nextRec : null;
+        oppObsState = { fen: state.fen, key: curKey, moves: state.moves.slice(), orient, userTurn: Boolean(state.userTurn) };
+        return;
+      }
+    }
+
+    if (prefixMatch && gap === 0) {
+      const path = safe(() => findMovePath(oppObsState.fen, state.fen, 1));
+      if (Array.isArray(path) && path.length === 1) {
+        const mover = parseFen(oppObsState.fen)?.turn;
+        const after = applyMove(oppObsState.fen, path[0]);
+        if (after && mover && mover !== orient && state.userTurn) {
+          lastOppMoveRec = {
+            fenBefore: oppObsState.fen,
+            uci: path[0],
+            san: sanOf(oppObsState.fen, path[0]) || path[0],
+            keyAfter: positionKey(after) || after,
+          };
+        } else {
+          lastOppMoveRec = null;
+        }
+        oppObsState = { fen: state.fen, key: curKey, moves: state.moves.slice(), orient, userTurn: Boolean(state.userTurn) };
+        return;
+      }
+    }
+
+    oppObsState = { fen: state.fen, key: curKey, moves: state.moves.slice(), orient, userTurn: Boolean(state.userTurn) };
+    lastOppMoveRec = recoverMidgameOppMove(state, curKey, orient);
+  };
+  const syncOppIntent = (state = lastState) => {
+    if (state && !disabled && active && board) {
+      recordOppMoveTransition(state);
+    }
+    if (!isOppIntentModeAllowed() || !state || !state.fen || !state.userTurn || !Array.isArray(state.moves) || state.moves.length === 0) {
+      if (lastOppIntentSig !== null || panel.getOppIntent?.()) clearOppIntentDisplay();
+      return;
+    }
+    const curKey = positionKey(state.fen) || state.fen;
+    if (!lastOppMoveRec || lastOppMoveRec.keyAfter !== curKey) {
+      if (lastOppIntentSig !== null || panel.getOppIntent?.()) clearOppIntentDisplay();
+      return;
+    }
+    const res = safe(() => explainOpponentMove(lastOppMoveRec.fenBefore, lastOppMoveRec.uci, { lang: currentLang }));
+    if (!res?.text) {
+      if (lastOppIntentSig !== null || panel.getOppIntent?.()) clearOppIntentDisplay();
+      return;
+    }
+    const sig = `${lastOppMoveRec.fenBefore}|${lastOppMoveRec.uci}|${currentLang}`;
+    if (sig === lastOppIntentSig && panel.getOppIntent?.()) return;
+    lastOppIntentSig = sig;
+    try {
+      panel.setOppIntent({
+        fenBefore: lastOppMoveRec.fenBefore,
+        uci: lastOppMoveRec.uci,
+        san: res.san,
+        text: res.text,
+      });
+    } catch { /* ignore */ }
+  };
   const isPointHintRevealed = (state = lastState) => (
     !disabled && active && coachingModeReady && coachingMode === 'point'
     && !pointHintLoading && pointHintKey !== null && Boolean(state?.userTurn) && curPosKey(state) === pointHintKey
@@ -447,6 +576,7 @@ export function start(doc = document, opts = {}) {
       try { panel.setWarning(t('panel.liveWarning', {}, l)); } catch { /* ignore */ }
     }
     refreshBlunderBanner();
+    syncOppIntent(lastState);
     if (redraw) {
       if (board && isSuggestionAllowed()) {
         lastThreatSig = null;
@@ -2333,6 +2463,7 @@ export function start(doc = document, opts = {}) {
     try {
       panel.setWarning(null);
       panel.setBanner(null);
+      resetOppIntentState();
       if (clearRecap) {
         lastFeedbackData = null;
         panel.setRecap(null);
@@ -2446,18 +2577,21 @@ export function start(doc = document, opts = {}) {
         syncPointHintButton(lastState);
         syncEvalBar(lastState);
         syncHeatmap(lastState);
+        syncOppIntent(lastState);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else if (board && (active || barActive)) {
         cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
         syncHeatmap(null);
+        syncOppIntent(null);
         try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
       } else {
         cancelBgPrecompute({ dropUser: true, dropOpp: true });
         syncPointHintButton(null);
         syncEvalBar(null);
         syncHeatmap(null);
+        syncOppIntent(null);
       }
       return;
     }
@@ -2515,6 +2649,7 @@ export function start(doc = document, opts = {}) {
       syncPlannedThreats(lastState);
       syncEvalBar(lastState);
       syncHeatmap(lastState);
+      syncOppIntent(lastState);
       try { updateBar(true, computeBarStatus()); panel.reposition(); } catch { /* ignore */ }
     } else if (board && (active || barActive)) {
       clearVisionUi();
@@ -2522,6 +2657,7 @@ export function start(doc = document, opts = {}) {
         refreshBlunderBanner();
         syncEvalBar(null);
         syncHeatmap(null);
+        syncOppIntent(null);
         if (changed) {
           panel.setOpeningVisible(true);
           if (!controlsFoldManual) panel.setControlsFolded(false);
@@ -2533,6 +2669,7 @@ export function start(doc = document, opts = {}) {
       clearVisionUi();
       syncEvalBar(null);
       syncHeatmap(null);
+      syncOppIntent(null);
     }
   }
 
@@ -2692,6 +2829,7 @@ export function start(doc = document, opts = {}) {
       panel.setPointHintButton({ visible: false, loading: false });
       panel.setWarning(null);
       panel.setBanner(null);
+      resetOppIntentState();
       panel.setThreats([]);
       panel.setPlannedThreats([]);
       panel.setMateSequence(null);
@@ -2945,6 +3083,7 @@ export function start(doc = document, opts = {}) {
           syncPointHintButton(lastState);
           syncEvalBar(lastState);
           syncHeatmap(lastState);
+          syncOppIntent(lastState);
           updateBar(true, computeBarStatus());
           panel.reposition();
           return;
@@ -2990,6 +3129,7 @@ export function start(doc = document, opts = {}) {
         syncPlannedThreats(lastState);
         syncEvalBar(lastState);
         syncHeatmap(lastState);
+        syncOppIntent(lastState);
         updateBar(true, computeBarStatus());
         panel.reposition();
       });

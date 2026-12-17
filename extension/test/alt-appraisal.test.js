@@ -490,7 +490,7 @@ test('content.js E2E: cached MultiPV reuse, exact match suppression, low-priorit
     page.playMove('d3', 'g6', 'Qg6');
     await settle(clock, 400);
     assert.equal(b1.getAttribute('data-chessmate-banner'), 'user', 'hard blunder shows red user banner');
-    assert.ok(b1.textContent.includes('Blunder:'), 'hard blunder text preserved');
+    assert.ok(b1.textContent.includes('Blunder —'), 'hard blunder text preserved');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-marks]')?.textContent?.includes('??'), true, '?? mark drawn');
 
     assert.equal(dom.runaway, false);

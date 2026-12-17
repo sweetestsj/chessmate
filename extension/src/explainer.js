@@ -7,6 +7,7 @@ import { normalizeLang, pieceName, josa } from './i18n.js';
 
 export const MAX_CHARS = 180;
 export const MAX_WORDS = 25; // hard cap: the 'why' is <= 25 words
+export const OPP_INTENT_MAX_WORDS = 16; // 1-line opponent last-move intent cap
 
 export const NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 export const VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
@@ -1247,4 +1248,429 @@ export function explainMove(input, opts = {}) {
   }
 
   return out(t);
+}
+
+function clampOppIntent(text, maxWords = OPP_INTENT_MAX_WORDS) {
+  if (typeof text !== 'string') return '';
+  let t = text.replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  const words = t.split(' ').filter(Boolean);
+  if (words.length > maxWords) {
+    t = words.slice(0, maxWords).join(' ').replace(/[,;:\s—-]+$/, '');
+    if (!/[.!?。！？]$/.test(t)) t += '.';
+  }
+  return t;
+}
+
+/**
+ * Pure 0ms opponent last-move intent explanation (0 Stockfish calls, <= 16 words, 1 line).
+ * Returns `{ san, text }` or `null` on invalid FEN / UCI / illegal move. Never throws.
+ */
+export function explainOpponentMove(fenBefore, uci, opts = {}) {
+  try {
+    if (typeof fenBefore !== 'string' || typeof uci !== 'string') return null;
+    const u = uci.trim().toLowerCase();
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)) return null;
+    const pos = parseFen(fenBefore);
+    if (!pos) return null;
+    const afterFen = applyMove(fenBefore, u);
+    if (!afterFen) return null;
+    const afterPos = parseFen(afterFen);
+    const f = moveFacts(fenBefore, u);
+    if (!afterPos || !f) return null;
+
+    const lang = normalizeLang(opts?.lang);
+    const ko = lang === 'ko';
+    const kp = (p) => pieceName(p, 'ko');
+    const afterMoves = legalMoves(afterFen);
+    const isMate = f.check && afterMoves.length === 0;
+    const san = isMate && !f.san.endsWith('#')
+      ? f.san.replace(/\+?$/, '#')
+      : (!isMate && f.san.endsWith('#') ? f.san.slice(0, -1) + (f.check ? '+' : '') : f.san);
+
+    const beforeBoard = pos.board;
+    const afterBoard = afterPos.board;
+    const oppColor = f.color;
+    const userColor = oppColor === 'w' ? 'b' : 'w';
+    const toSq = sqName(f.toFile, f.toRank);
+    const promoType = f.promotion ? Object.entries(NAMES).find(([, n]) => n === f.promotion)?.[0] || null : null;
+    const effectiveType = promoType || f.type;
+    const moverVal = VALUES[effectiveType] ?? 0;
+    const movKo = kp(f.piece);
+    const capKo = f.captured ? kp(f.captured) : '';
+    const proKo = f.promotion ? kp(f.promotion) : '';
+
+    const prefix = (clause) => clampOppIntent(ko ? `상대 ${san} — ${clause}` : `Opp played ${san} — ${clause}`);
+
+    // 1. Checkmate
+    if (isMate) {
+      return {
+        san,
+        text: prefix(ko ? '당신의 킹을 체크메이트합니다.' : 'delivers checkmate.'),
+      };
+    }
+
+    // 2. Promotion
+    if (f.promotion) {
+      const clause = f.check
+        ? (ko ? `당신의 킹을 체크하며 ${proKo}${josa(proKo, '으로/로')} 승진합니다.` : `promotes to a ${f.promotion} with check.`)
+        : (ko ? `폰을 ${proKo}${josa(proKo, '으로/로')} 승진시킵니다.` : `promotes a pawn to a ${f.promotion}.`);
+      return { san, text: prefix(clause) };
+    }
+
+    // Safety & tactical context on afterBoard
+    const recaptures = afterMoves.filter((m) => m.slice(2, 4) === toSq);
+    const pieceAt = (b, sq) => b[+sq[1] - 1]?.[FILES.indexOf(sq[0])] || null;
+    const hasOppRecap = (recapUci) => {
+      const next = applyMove(afterFen, recapUci);
+      return next ? legalMoves(next).some((m) => m.slice(2, 4) === toSq) : false;
+    };
+    let hangingFree = false, lostToLower = false, lostToEqual = false;
+    for (const rUci of recaptures) {
+      const rp = pieceAt(afterBoard, rUci.slice(0, 2));
+      const rt = rp ? rp.toLowerCase() : null;
+      if (!rt) continue;
+      if (!hasOppRecap(rUci)) hangingFree = true;
+      if (rt !== 'k' && VALUES[rt] < moverVal) lostToLower = true;
+      if (rt !== 'k' && VALUES[rt] <= moverVal) lostToEqual = true;
+    }
+    const canRecapture = recaptures.length > 0;
+    const moverSafe = !hangingFree && !lostToLower;
+    const moverNoEqualLoss = !hangingFree && !lostToEqual;
+
+    // Best attacked user piece from the landing square
+    const movedPieceAfter = afterBoard[f.toRank]?.[f.toFile];
+    let bestTarget = null;
+    if (!f.castle && movedPieceAfter) {
+      for (const [tx, ty] of attacks(afterBoard, f.toFile, f.toRank, movedPieceAfter)) {
+        const tp = afterBoard[ty][tx];
+        if (!tp || colorOf(tp) !== userColor) continue;
+        const tType = tp.toLowerCase();
+        if (tType === 'k') continue;
+        const tVal = VALUES[tType];
+        const undef = squareAttackers(afterBoard, tx, ty, userColor).length === 0;
+        if (!undef && tVal <= moverVal && !(moverSafe && tVal >= 3)) continue;
+        const prio = (undef && tVal >= 3 ? 120 : tVal > moverVal ? 100 : undef ? 70 : 35) + tVal * 5;
+        if (!bestTarget || prio > bestTarget.prio) {
+          bestTarget = { type: tType, name: NAMES[tType], sq: sqName(tx, ty), val: tVal, undef, prio };
+        }
+      }
+    }
+
+    // 3. Discovered check / Fork / Skewer / Pin
+    const disc = detectDiscoveredCheck(beforeBoard, afterBoard, f, oppColor, userColor);
+    if (disc) {
+      const clause = disc.doubleCheck
+        ? (ko ? '당신의 킹에 더블 체크를 겁니다.' : 'delivers a double check on your king.')
+        : (ko ? '당신의 킹에 디스커버드 체크를 겁니다.' : 'unleashes a discovered check on your king.');
+      return { san, text: prefix(clause) };
+    }
+
+    if (!f.castle && moverNoEqualLoss) {
+      const fork = detectFork(afterBoard, f, oppColor, userColor, recaptures, afterMoves);
+      if (fork) {
+        const p1 = NAMES[fork.targets[0].tt];
+        const p2 = NAMES[fork.targets[1].tt];
+        const kp1 = kp(p1);
+        const kp2 = kp(p2);
+        const clause = p1 === p2
+          ? (ko ? `당신의 ${kp1} 둘을 동시에 포크합니다.` : `forks two of your ${p1}s.`)
+          : (ko ? `당신의 ${kp1}${josa(kp1, '과/와')} ${kp2}${josa(kp2, '을/를')} 동시에 포크합니다.` : `forks your ${p1} and ${p2}.`);
+        return { san, text: prefix(clause) };
+      }
+
+      const ps = detectPinOrSkewer(afterBoard, f, oppColor, userColor, toSq, recaptures, moverVal);
+      if (ps?.kind === 'skewer') {
+        const p1 = NAMES[ps.first], p2 = NAMES[ps.second];
+        const kp1 = kp(p1), kp2 = kp(p2);
+        return {
+          san,
+          text: prefix(ko
+            ? `당신의 ${kp1}${josa(kp1, '을/를')} 스큐어해 뒤의 ${kp2}${josa(kp2, '을/를')} 노립니다.`
+            : `skewers your ${p1} to win your ${p2}.`),
+        };
+      }
+      if (ps?.kind === 'pin') {
+        const p1 = NAMES[ps.first], p2 = NAMES[ps.second];
+        const kp1 = kp(p1), kp2 = kp(p2);
+        return {
+          san,
+          text: prefix(ko
+            ? `당신의 ${kp1}${josa(kp1, '을/를')} ${kp2}에 핀으로 묶습니다.`
+            : `pins your ${p1} to your ${p2}.`),
+        };
+      }
+    }
+
+    // 4. Check (with capture, secondary target, development, or pure check)
+    if (f.check) {
+      let clause;
+      if (f.captured) {
+        clause = ko
+          ? `당신의 ${capKo}${josa(capKo, '을/를')} 잡으며 체크합니다.`
+          : `takes your ${f.captured} with check.`;
+      } else if (bestTarget && bestTarget.val >= 3) {
+        const tKo = kp(bestTarget.name);
+        clause = ko
+          ? `당신의 킹을 체크하며 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 노립니다.`
+          : `checks your king and targets your ${bestTarget.sq} ${bestTarget.name}.`;
+      } else if (f.develops) {
+        clause = ko
+          ? '기물을 전개하며 당신의 킹에 체크합니다.'
+          : 'develops with check to seize the initiative.';
+      } else {
+        clause = ko
+          ? '당신의 킹에 체크를 걸어 응수를 강제합니다.'
+          : 'checks your king to force a reply.';
+      }
+      return { san, text: prefix(clause) };
+    }
+
+    // 5. Capture (noting undefended / winning / trades / en passant / secondary threats)
+    if (f.captured) {
+      const see = canRecapture ? seeMoveGain(beforeBoard, f) : f.capturedValue;
+      let clause;
+      if (!canRecapture) {
+        if (bestTarget && bestTarget.val >= 3 && moverSafe) {
+          const tKo = kp(bestTarget.name);
+          clause = ko
+            ? `무방비 ${capKo}${josa(capKo, '을/를')} 잡고 당신의 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 겨냥합니다.`
+            : `takes your free ${f.captured} and threatens your ${bestTarget.sq} ${bestTarget.name}.`;
+        } else {
+          clause = ko
+            ? `${toSq}의 무방비 ${capKo}${josa(capKo, '을/를')} 공짜로 잡습니다.`
+            : `takes your undefended ${f.captured} on ${toSq}.`;
+        }
+      } else if (see > 0 || f.capturedValue > moverVal) {
+        if (f.captured === 'rook' && moverVal === 3 && see === 2) {
+          clause = ko
+            ? `${toSq}에서 익스체인지 이득을 거둡니다.`
+            : `wins the exchange on ${toSq}.`;
+        } else {
+          clause = ko
+            ? `당신의 ${capKo}${josa(capKo, '을/를')} 잡아 기물 이득을 봅니다.`
+            : `wins material by capturing your ${f.captured}.`;
+        }
+      } else if (f.capturedValue === moverVal && f.capturedValue >= 3) {
+        if (bestTarget && bestTarget.val >= 3 && moverSafe) {
+          const tKo = kp(bestTarget.name);
+          clause = ko
+            ? `${capKo} 맞교환 후 당신의 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 압박합니다.`
+            : `trades ${f.captured}s and attacks your ${bestTarget.sq} ${bestTarget.name}.`;
+        } else {
+          clause = ko
+            ? `${toSq}에서 ${capKo}${josa(capKo, '을/를')} 맞교환합니다.`
+            : `trades ${f.captured}s on ${toSq}.`;
+        }
+      } else if (f.captured === 'pawn' && f.type === 'p') {
+        clause = ko
+          ? `${f.enPassant ? '앙파상 ' : ''}폰 교환으로 라인을 엽니다.`
+          : `exchanges pawns${f.enPassant ? ' en passant' : ''} to open lines.`;
+      } else if (bestTarget && bestTarget.val >= 3 && (see === 0 || moverSafe)) {
+        const tKo = kp(bestTarget.name);
+        clause = ko
+          ? `당신의 ${capKo}${josa(capKo, '을/를')} 잡고 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 노립니다.`
+          : `takes your ${f.captured} and threatens your ${bestTarget.sq} ${bestTarget.name}.`;
+      } else if (see < 0) {
+        clause = ko
+          ? `${toSq}에서 희생하며 당신의 진영을 흔듭니다.`
+          : `sacrifices on ${toSq} to crack open your camp.`;
+      } else {
+        clause = ko
+          ? `${toSq}에서 당신의 ${capKo}${josa(capKo, '을/를')} 잡습니다.`
+          : `captures your ${f.captured} on ${toSq}.`;
+      }
+      return { san, text: prefix(clause) };
+    }
+
+    // 6. Castling
+    if (f.castle) {
+      return {
+        san,
+        text: prefix(ko
+          ? `${f.castle === 'kingside' ? '킹사이드' : '퀸사이드'} 캐슬링으로 킹을 지키고 룩을 투입합니다.`
+          : `castles ${f.castle} for king safety and rook activation.`),
+      };
+    }
+
+    // 7. Direct attack on an undefended/valuable user piece or user king-zone target
+    if (bestTarget) {
+      const tKo = kp(bestTarget.name);
+      let clause;
+      if (f.develops) {
+        clause = ko
+          ? `${movKo} 전개 및 당신의 ${bestTarget.sq} ${tKo} 공격.`
+          : `develops the ${f.piece} and attacks your ${bestTarget.sq} ${bestTarget.name}.`;
+      } else if (bestTarget.undef && bestTarget.val >= 3) {
+        clause = ko
+          ? `당신의 무방비 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 노립니다.`
+          : `attacks your undefended ${bestTarget.sq} ${bestTarget.name}.`;
+      } else {
+        clause = ko
+          ? `당신의 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 직접 공격합니다.`
+          : `attacks your ${bestTarget.sq} ${bestTarget.name}.`;
+      }
+      return { san, text: prefix(clause) };
+    }
+
+    const userKing = findKing(afterBoard, userColor);
+    if (userKing && f.type !== 'p' && moverSafe && movedPieceAfter) {
+      const [ukx, uky] = userKing;
+      const kingCampMaxR = userColor === 'w' ? 2 : 7;
+      const kingCampMinR = userColor === 'w' ? 0 : 5;
+      const kzSquares = attacks(afterBoard, f.toFile, f.toRank, movedPieceAfter).filter(([kx, ky]) => (
+        Math.max(Math.abs(kx - ukx), Math.abs(ky - uky)) <= 1
+        && (kx !== ukx || ky !== uky)
+        && ky >= kingCampMinR && ky <= kingCampMaxR
+      ));
+      const targetsWeakF = kzSquares.some(([kx, ky]) => (
+        kx === 5 && ky === (userColor === 'w' ? 1 : 6) && afterBoard[ky][kx]?.toLowerCase() === 'p'
+      ));
+      if (kzSquares.length >= 2 || targetsWeakF) {
+        const clause = f.develops
+          ? (ko ? `${movKo} 전개로 당신의 킹 주변을 겨냥합니다.` : `develops the ${f.piece} and eyes your king zone.`)
+          : (ko ? '당신의 킹 주변을 직접 압박합니다.' : 'targets your king zone for an attack.');
+        return { san, text: prefix(clause) };
+      }
+    }
+
+    // 8. Retreat / saving an attacked piece OR defending their own piece
+    if (f.type !== 'p' && f.type !== 'k' && moverSafe) {
+      const beforeAtks = squareAttackers(beforeBoard, f.fromFile, f.fromRank, userColor).filter((a) => {
+        const b = beforeBoard.map((row) => row.slice());
+        b[f.fromRank][f.fromFile] = b[a.r][a.f];
+        b[a.r][a.f] = null;
+        return !inCheck(b, userColor);
+      });
+      const defendedBefore = squareAttackers(beforeBoard, f.fromFile, f.fromRank, oppColor).length > 0;
+      const dangerouslyAttacked = beforeAtks.some((a) => (a.type !== 'k' && VALUES[a.type] < moverVal) || !defendedBefore);
+      if (dangerouslyAttacked) {
+        const steppedBack = oppColor === 'w' ? f.toRank < f.fromRank : f.toRank > f.fromRank;
+        const clause = steppedBack
+          ? (ko ? `공격받던 ${movKo}${josa(movKo, '을/를')} 안전한 칸으로 뺍니다.` : `retreats their attacked ${f.piece} to safety.`)
+          : (ko ? `위협받던 ${movKo}${josa(movKo, '을/를')} 안전한 칸으로 피합니다.` : `moves their threatened ${f.piece} to safety.`);
+        return { san, text: prefix(clause) };
+      }
+    }
+
+    // Check newly defended friendly piece (prioritize pieces under user attack or undefended before)
+    if (movedPieceAfter && !f.castle) {
+      const fromPieceBefore = beforeBoard[f.fromRank]?.[f.fromFile];
+      const defendedNow = attacks(afterBoard, f.toFile, f.toRank, movedPieceAfter);
+      let bestDef = null;
+      for (const [dx, dy] of defendedNow) {
+        if (dx === f.toFile && dy === f.toRank) continue;
+        const dp = afterBoard[dy][dx];
+        if (!dp || colorOf(dp) !== oppColor) continue;
+        const dt = dp.toLowerCase();
+        if (dt === 'k') continue;
+        const wasAttacked = squareAttackers(beforeBoard, dx, dy, userColor).length > 0;
+        const oppDefsBefore = squareAttackers(beforeBoard, dx, dy, oppColor).length;
+        const wasAlreadyDefendedByMover = fromPieceBefore
+          ? attacks(beforeBoard, f.fromFile, f.fromRank, fromPieceBefore).some(([ax, ay]) => ax === dx && ay === dy)
+          : false;
+        if (wasAlreadyDefendedByMover) continue;
+        if (!wasAttacked && oppDefsBefore > 0) continue;
+        const prio = (wasAttacked ? 100 : 20) + VALUES[dt] * 5 + (oppDefsBefore === 0 ? 15 : 0);
+        if (!bestDef || prio > bestDef.prio) {
+          bestDef = { type: dt, name: NAMES[dt], sq: sqName(dx, dy), wasAttacked, prio };
+        }
+      }
+      if (bestDef && (bestDef.wasAttacked || (!f.develops && !f.centre && bestDef.prio >= 30))) {
+        const dKo = kp(bestDef.name);
+        let clause;
+        if (f.develops) {
+          clause = ko
+            ? `${movKo} 전개 및 ${bestDef.sq} ${dKo} 수비.`
+            : `develops the ${f.piece} and defends their ${bestDef.sq} ${bestDef.name}.`;
+        } else if (bestDef.wasAttacked) {
+          clause = ko
+            ? `공격받는 ${bestDef.sq} ${dKo}${josa(dKo, '을/를')} 방어합니다.`
+            : `defends their attacked ${bestDef.name} on ${bestDef.sq}.`;
+        } else {
+          clause = ko
+            ? `무방비였던 ${bestDef.sq} ${dKo}${josa(dKo, '을/를')} 지켜줍니다.`
+            : `defends their ${bestDef.name} on ${bestDef.sq}.`;
+        }
+        return { san, text: prefix(clause) };
+      }
+    }
+
+    // 9. Passed pawn push
+    if (isPassedPawnPush(afterBoard, f, userColor)) {
+      return {
+        san,
+        text: prefix(ko ? '패스트 폰을 승진 쪽으로 전진시킵니다.' : 'pushes a passed pawn toward promotion.'),
+      };
+    }
+
+    // 10. Development + center control
+    if (f.develops) {
+      const centerControl = movedPieceAfter
+        ? attacks(afterBoard, f.toFile, f.toRank, movedPieceAfter).some(([x, y]) => (x === 3 || x === 4) && (y === 3 || y === 4))
+        : false;
+      const clause = (centerControl || f.centre)
+        ? (ko ? `${movKo} 전개로 중앙 주도권을 다툽니다.` : `develops the ${f.piece} and fights for the center.`)
+        : (ko ? `${movKo}${josa(movKo, '을/를')} 활발한 칸으로 전개합니다.` : `develops the ${f.piece} into active play.`);
+      return { san, text: prefix(clause) };
+    }
+
+    if (f.type === 'p' && f.centre) {
+      return {
+        san,
+        text: prefix(ko ? '중앙 폰 전진으로 공간을 확보합니다.' : 'stakes out central space with a pawn.'),
+      };
+    }
+
+    // 11. Claiming an open / semi-open file or 7th rank (rook)
+    if (f.type === 'r') {
+      const { mine, opp } = filePawnCounts(afterBoard, f.toFile, oppColor);
+      const fileChar = FILES[f.toFile];
+      const relRank = oppColor === 'w' ? f.toRank : 7 - f.toRank;
+      let clause;
+      if (f.fromFile !== f.toFile && mine === 0 && opp === 0) {
+        clause = ko
+          ? `열린 ${fileChar}열에 룩을 배치해 라인을 장악합니다.`
+          : `places a rook on the open ${fileChar}-file.`;
+      } else if (f.fromFile !== f.toFile && mine === 0 && opp > 0) {
+        clause = ko
+          ? `반열린 ${fileChar}열에 룩을 두어 압박합니다.`
+          : `puts a rook on the semi-open ${fileChar}-file.`;
+      } else if (relRank === 6) {
+        clause = ko
+          ? '당신의 2랭크로 룩을 침투시킵니다.'
+          : 'invades your second rank with a rook.';
+      } else {
+        clause = ko
+          ? '룩을 더 활발한 칸으로 재배치합니다.'
+          : 'improves the rook to a more active square.';
+      }
+      return { san, text: prefix(clause) };
+    }
+
+    // 12. General piece / pawn / king activity
+    if (f.type === 'k') {
+      const clause = f.pieceCount <= 12
+        ? (ko ? '엔드게임에서 킹을 전선으로 활성화합니다.' : 'activates the king for the endgame.')
+        : (ko ? '킹을 더 안전한 칸으로 옮깁니다.' : 'steps the king toward safer ground.');
+      return { san, text: prefix(clause) };
+    }
+
+    if (f.type === 'p') {
+      const challengesCenter = movedPieceAfter
+        ? attacks(afterBoard, f.toFile, f.toRank, movedPieceAfter).some(([x, y]) => (x === 3 || x === 4) && (y === 3 || y === 4))
+        : false;
+      const clause = challengesCenter
+        ? (ko ? '측면 폰 전진으로 당신의 중앙에 도전합니다.' : 'challenges your central control with a pawn push.')
+        : (ko ? '폰을 전진시켜 공간을 넓힙니다.' : 'advances a pawn to claim more space.');
+      return { san, text: prefix(clause) };
+    }
+
+    const clause = f.centre
+      ? (ko ? `${movKo}${josa(movKo, '을/를')} 중앙으로 옮겨 영향력을 높입니다.` : `centralizes the ${f.piece} for greater influence.`)
+      : (ko ? `${movKo}${josa(movKo, '을/를')} 더 활발한 칸으로 배치합니다.` : `repositions the ${f.piece} to an active square.`);
+    return { san, text: prefix(clause) };
+  } catch {
+    return null;
+  }
 }

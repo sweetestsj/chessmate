@@ -76,8 +76,8 @@ test('decided positions never flag, both sides, even for a huge swing within dec
 test('banner text never claims garbage for odd verdicts', () => {
   assert.equal(bannerText(null), ''); assert.equal(lossText(null), '');
   assert.equal(lossText({ lossCp: 99999 }), '~10+ pawns');
-  assert.match(bannerText({ kind: 'user', classification: { lossCp: 450 }, best: null }), /^Blunder: you lost ~4.5 pawns$/);
-  assert.equal(bannerText({ kind: 'opp', best: null }), 'Opponent blundered! Take the gain');
+  assert.equal(bannerText({ kind: 'user', classification: { lossCp: 450 }, best: null }), 'Blunder — gives up a decisive advantage');
+  assert.equal(bannerText({ kind: 'opp', best: null }), 'Opponent blundered — weakens their position!');
 });
 
 // ---------- legal move generation sanity (perft) ----------

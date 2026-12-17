@@ -57,7 +57,7 @@ test('real Stockfish: opponent hangs the queen -> opponent blunder, Bxg5 is the 
   const { seen } = await run(AFTER_D4_E5_DXE5, [], ['d8g5'], 'w'); // user is white; black's Qg5 is the opponent's move
   const v = seen.at(-1);
   console.log('hanging queen (opponent):', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, text: v.text }));
-  assert.equal(v?.kind, 'opp'); assert.equal(v.best.san, 'Bxg5'); assert.equal(v.text, 'Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
+  assert.equal(v?.kind, 'opp'); assert.equal(v.best.san, 'Bxg5'); assert.equal(v.text, 'Opponent blundered — left their queen undefended! Play Bxg5');
 });
 
 test('real Stockfish: missed mate that throws the queen away -> blunder "a forced mate"', async () => {
@@ -65,7 +65,7 @@ test('real Stockfish: missed mate that throws the queen away -> blunder "a force
   const { seen } = await run(fen, [], ['g2g3'], 'w');
   const v = seen.at(-1);
   console.log('missed mate:', v && JSON.stringify({ kind: v.kind, san: v.move.san, best: v.best, text: v.text }));
-  assert.equal(v?.kind, 'user'); assert.equal(v.best.san, 'Qxd8#'); assert.match(v.text, /^Blunder: missed forced mate, better was Qxd8#$/);
+  assert.equal(v?.kind, 'user'); assert.equal(v.best.san, 'Qxd8#'); assert.match(v.text, /^Blunder — missed forced mate \(better: Qxd8#\)$/);
 });
 
 test('real Stockfish: sound moves are not flagged (opening moves, slower-but-still-winning mate)', async () => {
@@ -192,8 +192,10 @@ test('real Stockfish: user soft blunder (~1.5 pawn tactical slip Bd3) -> soft_bl
   assert.equal(v?.markKind, 'user_soft');
   assert.equal(v?.move?.san, 'Bd3');
   assert.ok(v?.best?.san && v.best.san !== 'Bd3');
-  assert.match(v.text, /^Soft blunder: lost ~\d+\.\d pawns, better was /);
-  assert.match(bannerText(v, { lang: 'ko' }), /^경미한 실수: ~\d+\.\d 폰 손실, 최선수는 /);
+  assert.match(v.text, /^Soft blunder — .+ \(better: /);
+  assert.doesNotMatch(v.text, /~\d+(?:\.\d+)?\s*pawns/i);
+  assert.match(bannerText(v, { lang: 'ko' }), /^경미한 실수 — .+ \(최선: /);
+  assert.doesNotMatch(bannerText(v, { lang: 'ko' }), /폰 손실/);
 });
 
 test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder, opp_soft mark & EN/KO banners (revealed + redacted)', async () => {
@@ -206,11 +208,13 @@ test('real Stockfish: opponent soft blunder (~1.5 pawn slip Bd6) -> soft_blunder
   assert.equal(v?.markKind, 'opp_soft');
   assert.equal(v?.move?.san, 'Bd6');
   assert.ok(v?.best?.san);
-  assert.match(v.text, /^Opponent slipped! Press the edge: /);
-  assert.match(bannerText(v, { revealMove: false, lang: 'en' }), /^Opponent slipped! Look for the best reply — /);
+  assert.match(v.text, /^Opponent slipped — .+! Play /);
+  assert.doesNotMatch(v.text, /~\d+(?:\.\d+)?\s*pawns/i);
+  assert.match(bannerText(v, { revealMove: false, lang: 'en' }), /^Opponent slipped — .+\. Find the best reply!$/);
   assert.doesNotMatch(bannerText(v, { revealMove: false, lang: 'en' }), new RegExp(v.best.san.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(bannerText(v, { revealMove: true, lang: 'ko' }), /^상대 실수! 이점을 잡으세요: /);
-  assert.match(bannerText(v, { revealMove: false, lang: 'ko' }), /^상대 실수! 최선수를 찾아보세요 — /);
+  assert.match(bannerText(v, { revealMove: true, lang: 'ko' }), /^상대 실수 — .+! 최선수: /);
+  assert.match(bannerText(v, { revealMove: false, lang: 'ko' }), /^상대 실수 — .+\. 최선수를 찾아보세요!$/);
+  assert.doesNotMatch(bannerText(v, { revealMove: false, lang: 'ko' }), /폰 손실/);
 });
 
 test('real Stockfish (#96): Dominate suppresses blunder when skipping M1 (1. e4 f5 2. exf5 g5 3. d4) while Orthodox flags it, and stalemate still flags', { timeout: 60000 }, async () => {

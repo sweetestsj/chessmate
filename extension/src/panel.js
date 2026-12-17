@@ -1,7 +1,7 @@
 // Side panel (M3) + always-reachable compact control bar (issue #35). All text goes through textContent, never innerHTML.
 import { moveFacts } from './san.js';
 import { prefersReducedMotion } from './overlay.js';
-import { explainMove } from './explainer.js';
+import { explainMove, explainOpponentMove } from './explainer.js';
 import { normalizeLang, DEFAULT_LANG, t } from './i18n.js';
 import { DEFAULT_COACHING_MODE, normalizeCoachingMode, coachingModeList } from './feedback.js';
 
@@ -20,6 +20,7 @@ export const BAR_HEIGHT = BAR_BASE_HEIGHT + COACHING_ROW_HEIGHT + MODE_LABEL_HEI
 let nextModeLabelId = 0;
 const WARN_EST_HEIGHT = 56;
 const BANNER_EST_HEIGHT = 48;
+export const OPP_INTENT_EST_HEIGHT = 28;
 const THREAT_EST_HEIGHT = 44;
 const MATE_EST_HEIGHT = 40;
 const TACTIC_EST_HEIGHT = 40;
@@ -312,7 +313,7 @@ export function createPanel({
   clearTimer = clearTimeout,
 } = {}) {
   const win = doc.defaultView;
-  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, visionBranches = [], visionPhase = 'vision', hoveredVisionBranch = null, recapSpec = null, animKey = null;
+  let root = null, els = null, collapsed = false, activeMode = null, activeOpening = null, activeHintLevel = null, hasSuggestion = false, bodyHidden = false, isThinking = false, lastSource = null, lastReason = null, bannerSpec = null, oppIntentSpec = null, warningText = null, threatList = [], plannedList = [], mateSeq = null, tacticSeq = null, visionBranches = [], visionPhase = 'vision', hoveredVisionBranch = null, recapSpec = null, animKey = null;
   let barVisible = false, barStatus = '', openingVisible = true, controlsFolded = false;
   let pointHintVisible = false, pointHintLoading = false;
   let openingGroups = [], openingOpts = [], coachingOpts = [];
@@ -419,9 +420,19 @@ export function createPanel({
     return activeCoachingMode === 'full' || activeCoachingMode === 'mastermind' || activeCoachingMode === 'point';
   };
   const isBannerShown = () => !isDisabledCoaching() && !!bannerSpec && isBannerVariantAllowed(bannerSpec.variant);
+  const isOppIntentAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'mastermind' || activeCoachingMode === 'point';
+  const resolveOppIntentSpec = () => {
+    if (!oppIntentSpec) return null;
+    if (oppIntentSpec.fenBefore && oppIntentSpec.uci) {
+      const res = explainOpponentMove(oppIntentSpec.fenBefore, oppIntentSpec.uci, { lang: activeLang });
+      if (res?.text) return { ...oppIntentSpec, san: res.san, text: res.text };
+    }
+    return oppIntentSpec.text ? oppIntentSpec : null;
+  };
+  const isOppIntentShown = () => !isDisabledCoaching() && isOppIntentAllowed() && !collapsed && !!resolveOppIntentSpec();
   const sticky = () => !isDisabledCoaching() && !!(isBannerShown() || warningText || (isHintAllowed() && threatList.length) || recapSpec);
   const useFlex = () => !isDisabledCoaching() && !!(sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isVisionShown());
-  const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown() || isVisionShown()) ? 'block' : 'none'));
+  const idleDisplay = () => (useFlex() ? 'flex' : ((barVisible || isPointHintShown() || isVisionShown() || isOppIntentShown()) ? 'block' : 'none'));
   const modeLabelById = (id) => {
     const dyn = typeof getModes === 'function' ? getModes(activeLang) : null;
     const hit = dyn?.find((m) => m.id === id) || modes.find((m) => m.id === id);
@@ -859,6 +870,7 @@ export function createPanel({
     applyOpening(activeOpening ?? getOpening() ?? 'any');
     applyHintLevel(activeHintLevel ?? getHintLevel() ?? 'full');
     applyBanner();
+    applyOppIntent();
     applyThreat();
     applyMate();
     applyTactic();
@@ -994,6 +1006,12 @@ export function createPanel({
     setStyleIfChanged(els.hintRow, 'display', hintShown ? 'flex' : 'none');
     syncTitle(els.hintRowLabel, els.hintRowLabel?.textContent, hintShown);
     if (els.mate) setStyleIfChanged(els.mate, 'display', !collapsed && isHintMode && mateSeq ? 'flex' : 'none');
+    if (els.oppIntent) {
+      const oppShown = isOppIntentShown();
+      const oppResolved = oppShown ? resolveOppIntentSpec() : null;
+      setStyleIfChanged(els.oppIntent, 'display', oppShown && oppResolved ? 'block' : 'none');
+      syncTitle(els.oppIntent, oppResolved?.text || '', !!(oppShown && oppResolved));
+    }
     if (els.tactic) setStyleIfChanged(els.tactic, 'display', !collapsed && isTacticShown() ? 'flex' : 'none');
     if (els.planned) setStyleIfChanged(els.planned, 'display', !collapsed && isHintMode && plannedList.length > 0 ? 'flex' : 'none');
     if (els.vision) setStyleIfChanged(els.vision, 'display', isVisionShown() ? 'flex' : 'none');
@@ -1076,6 +1094,7 @@ export function createPanel({
     setStyleIfChanged(els.head, 'order', flex ? '-2' : '');
     if (els.coachingRow) setStyleIfChanged(els.coachingRow, 'order', flex ? '-1' : '');
     if (els.warn) setStyleIfChanged(els.warn, 'order', flex ? '0' : '');
+    if (els.oppIntent) setStyleIfChanged(els.oppIntent, 'order', flex ? '0' : '');
     if (els.recap) setStyleIfChanged(els.recap, 'order', flex ? '1' : '');
     setStyleIfChanged(els.move, 'order', flex ? '1' : '');
     if (els.mate) setStyleIfChanged(els.mate, 'order', flex ? '2' : '');
@@ -1180,6 +1199,89 @@ export function createPanel({
     applyCollapsed();
     if (!showB && !(isHintAllowed() && hasSuggestion)) setStyleIfChanged(root, 'display', idleDisplay());
     else if (!showB) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
+    if (root.style.display !== 'none') place();
+  }
+
+  function normalizeOppIntentSpec(spec) {
+    if (!spec) return null;
+    if (typeof spec === 'string') {
+      const text = spec.replace(/\s+/g, ' ').trim();
+      return text ? { san: '', text, fenBefore: null, uci: null } : null;
+    }
+    if (typeof spec !== 'object') return null;
+    const fenBefore = typeof spec.fenBefore === 'string' && spec.fenBefore.trim() ? spec.fenBefore.trim() : null;
+    const uci = typeof spec.uci === 'string' && spec.uci.trim() ? spec.uci.trim().toLowerCase() : null;
+    let san = typeof spec.san === 'string' ? spec.san.trim() : '';
+    let text = typeof spec.text === 'string' ? spec.text.replace(/\s+/g, ' ').trim() : '';
+    if (fenBefore && uci) {
+      const res = explainOpponentMove(fenBefore, uci, { lang: activeLang });
+      if (!res) {
+        if (!text) return null;
+      } else {
+        san = res.san;
+        text = res.text;
+      }
+    }
+    if (!text) return null;
+    return { san, text, fenBefore, uci };
+  }
+
+  function applyOppIntent() {
+    if (!els) return;
+    const resolved = isOppIntentShown() ? resolveOppIntentSpec() : null;
+    if (!els.oppIntent) {
+      if (!resolved) { applyLayout(); return; }
+      els.oppIntent = doc.createElement('div');
+      Object.assign(els.oppIntent.style, {
+        display: 'none', margin: '4px 0 2px', padding: '4px 7px', borderRadius: '5px',
+        background: 'rgba(148,163,184,0.12)', border: '1px solid rgba(148,163,184,0.32)',
+        borderLeft: '3px solid #64748b', color: '#e2e8f0',
+        fontSize: '11px', lineHeight: '1.3', fontWeight: '600',
+        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        order: '0', pointerEvents: 'auto', cursor: 'default', userSelect: 'text',
+      });
+      if (els.move && els.move.parentNode === root) root.insertBefore(els.oppIntent, els.move);
+      else root.appendChild(els.oppIntent);
+    }
+    applyLayout();
+    if (!resolved) {
+      setStyleIfChanged(els.oppIntent, 'display', 'none');
+      setTextIfChanged(els.oppIntent, '');
+      syncTitle(els.oppIntent, '', false);
+      setAttrIfChanged(els.oppIntent, 'data-chessmate-opp-intent', '');
+      return;
+    }
+    setTextIfChanged(els.oppIntent, resolved.text);
+    syncTitle(els.oppIntent, resolved.text, true);
+    setStyleIfChanged(els.oppIntent, 'display', 'block');
+    setAttrIfChanged(els.oppIntent, 'role', 'status');
+    setAttrIfChanged(els.oppIntent, 'aria-label', t('panel.oppIntentAria', {}, activeLang));
+    setAttrIfChanged(els.oppIntent, 'data-chessmate-opp-intent', resolved.san || 'true');
+  }
+
+  function setOppIntent(spec) {
+    const next = normalizeOppIntentSpec(spec);
+    const sig = (s) => (s ? `${s.fenBefore || ''}|${s.uci || ''}|${s.san || ''}|${s.text || ''}` : '');
+    const allow = isOppIntentAllowed() && !isDisabledCoaching() && !collapsed;
+    const showSug = isHintAllowed() && hasSuggestion;
+    const nextShown = !!next && allow;
+    const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
+    if (
+      sig(next) === sig(oppIntentSpec)
+      && (!nextShown
+        ? (!root || (root.style.display === expectedDisp && (!els?.oppIntent || els.oppIntent.style.display === 'none')))
+        : (root && root.style.display !== 'none' && els?.oppIntent?.style.display === 'block'))
+    ) {
+      return;
+    }
+    oppIntentSpec = next;
+    if (nextShown && !root) build();
+    if (!root) return;
+    if (nextShown) show();
+    applyOppIntent();
+    applyCollapsed();
+    if (!nextShown && !showSug) setStyleIfChanged(root, 'display', idleDisplay());
+    else if (!nextShown) setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     if (root.style.display !== 'none') place();
   }
 
@@ -2266,6 +2368,7 @@ export function createPanel({
     collapsed = !!v;
     if (els) {
       applyCollapsed();
+      applyOppIntent();
       applyMate();
       applyTactic();
       applyPlanned();
@@ -2347,6 +2450,9 @@ export function createPanel({
       pointHintVisible = false;
       pointHintLoading = false;
     }
+    if (next === 'disabled' || next === 'post_game') {
+      oppIntentSpec = null;
+    }
     if (next !== 'mastermind') {
       visionBranches = [];
       visionPhase = 'vision';
@@ -2358,6 +2464,7 @@ export function createPanel({
     if (!root) return next;
     applyWarning();
     applyBanner();
+    applyOppIntent();
     applyThreat();
     applyMate();
     applyTactic();
@@ -2368,7 +2475,7 @@ export function createPanel({
     applyLayout();
     applyCollapsed();
     const showSug = isHintAllowed() && hasSuggestion;
-    setStyleIfChanged(root, 'display', showSug || useFlex() || isPointHintShown() || isVisionShown() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
+    setStyleIfChanged(root, 'display', showSug || useFlex() || isPointHintShown() || isVisionShown() || isOppIntentShown() ? (useFlex() ? 'flex' : 'block') : idleDisplay());
     if (root.style.display !== 'none') place();
     return next;
   }
@@ -2470,6 +2577,7 @@ export function createPanel({
     }
 
     applyBanner();
+    applyOppIntent();
     applyThreat();
     applyMate();
     applyTactic();
@@ -2501,7 +2609,7 @@ export function createPanel({
     barStatus = s;
     if (barVisible && !root) build();
     if (!root) return;
-    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isPointHintShown() || isVisionShown()) {
+    if (barVisible || (isHintAllowed() && hasSuggestion) || sticky() || (isHintAllowed() && (plannedList.length || mateSeq)) || isTacticShown() || isPointHintShown() || isVisionShown() || isOppIntentShown()) {
       place();
       setStyleIfChanged(root, 'display', useFlex() ? 'flex' : 'block');
     } else {
@@ -2545,10 +2653,12 @@ export function createPanel({
     const bannerH = isBannerShown()
       ? ((bannerSpec?.text?.length || 0) > 85 ? 80 : ((bannerSpec?.text?.length || 0) > 52 ? 68 : BANNER_EST_HEIGHT))
       : 0;
+    const oppIntentH = isOppIntentShown() ? OPP_INTENT_EST_HEIGHT : 0;
     const stickyExtra = isDisabled
       ? 0
       : ((warningText ? WARN_EST_HEIGHT : 0)
         + bannerH
+        + oppIntentH
         + (isHintMode && threatList.length ? THREAT_EST_HEIGHT : 0)
         + (isHintMode && mateSeq && !collapsed ? MATE_EST_HEIGHT : 0)
         + (isTacticShown() && !collapsed ? TACTIC_EST_HEIGHT : 0)
@@ -2702,6 +2812,7 @@ export function createPanel({
     getLang: () => activeLang,
     setBarVisible,
     setBanner,
+    setOppIntent,
     setWarning,
     setThreats,
     setPlannedThreats,
@@ -2711,6 +2822,10 @@ export function createPanel({
     setRecap,
     getWarning: () => warningText,
     getBanner: () => bannerSpec,
+    getOppIntent: () => {
+      const resolved = resolveOppIntentSpec();
+      return resolved ? { ...resolved } : null;
+    },
     getThreats: () => threatList.map((item) => ({ ...item })),
     getPlannedThreats: () => plannedList.map((item) => ({ ...item })),
     getMateSequence: () => (mateSeq ? { ...mateSeq, steps: mateSeq.steps.map((s) => ({ ...s })) } : null),
@@ -2775,6 +2890,7 @@ export function createPanel({
       dragging = false;
       stopDragListeners();
       clearRecapCopyTimers();
+      oppIntentSpec = null;
       visionBranches = [];
       visionPhase = 'vision';
       hoveredVisionBranch = null;
