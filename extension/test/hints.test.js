@@ -231,8 +231,8 @@ test('formatPrincipleHint redacts algebraic squares, UCI, and SAN tokens cleanly
   assert.notEqual(formatPrincipleHint('1... c5', { move: 'c7c5' }), 'Key squares.');
 
   // bannerText withhold SAN option
-  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }, { revealMove: false }), 'Opponent blundered! Find the winning move.');
-  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered! Take the gain: Bxg5');
+  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }, { revealMove: false }), 'Opponent blundered — weakens their position. Find the winning move!');
+  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered — weakens their position! Play Bxg5');
 });
 
 // ---- 4. End-to-end content.js integration ----
@@ -696,7 +696,7 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     await settle(clock, 900);
 
     assert.equal(bannerEl(dom)?.style.display, 'block');
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered — left their queen undefended\. Find the winning move!/);
     assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/, 'piece mode must not leak : Bxg5 or target square in banner');
     assert.equal(moveEl(dom)?.textContent, 'Move your bishop');
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-piece-hint]')?.getAttribute('data-chessmate-piece-square'), 'c1');
@@ -707,7 +707,7 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     hintPill(dom, 'principle').click();
     await tick();
     assert.equal(goCalls, baseGoCalls);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered — left their queen undefended\. Find the winning move!/);
     assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/, 'principle mode must not leak : Bxg5 or target square in banner');
     assert.equal(moveEl(dom)?.textContent, 'Hint · Idea');
 
@@ -715,23 +715,23 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     hintPill(dom, 'full').click();
     await tick();
     assert.equal(goCalls, baseGoCalls);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Take the gain: Bxg5 — left their queen undefended/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered — left their queen undefended! Play Bxg5/);
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'));
 
     // Live click Arrow -> Piece: banner immediately strips ": Bxg5"
     hintPill(dom, 'piece').click();
     await tick();
     assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered — left their queen undefended\. Find the winning move!/);
 
     // Cross-tab storage.onChanged Arrow -> Idea sync strips ": Bxg5"
     for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'full' } }, 'local');
     await tick();
-    assert.match(bannerEl(dom)?.textContent || '', /Take the gain: Bxg5/);
+    assert.match(bannerEl(dom)?.textContent || '', /Play Bxg5/);
     for (const fn of storageListeners) fn({ [HINT_LEVEL_KEY]: { newValue: 'principle' } }, 'local');
     await tick();
     assert.doesNotMatch(bannerEl(dom)?.textContent || '', /Bxg5|g5/);
-    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.match(bannerEl(dom)?.textContent || '', /Opponent blundered — left their queen undefended\. Find the winning move!/);
     w.stop();
 
     // Part B: Deferred loadHintLevel resolving AFTER opponent blunder arrives never flashes ": Bxg5" while pending
@@ -767,12 +767,12 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
 
     // While hintLevelReady is false: banner does NOT leak : Bxg5 even though hintLevel defaults to 'full'
     assert.doesNotMatch(bannerEl(domDef)?.textContent || '', /Bxg5|g5/, 'deferred pending: zero : Bxg5 banner flash');
-    assert.match(bannerEl(domDef)?.textContent || '', /Opponent blundered! Find the winning move — left their queen undefended/);
+    assert.match(bannerEl(domDef)?.textContent || '', /Opponent blundered — left their queen undefended\. Find the winning move!/);
 
     // Once deferred storage resolves to 'full', banner immediately updates to include ": Bxg5"
     resolveHintGet({ [HINT_LEVEL_KEY]: 'full' });
     await tick();
-    assert.match(bannerEl(domDef)?.textContent || '', /Take the gain: Bxg5/);
+    assert.match(bannerEl(domDef)?.textContent || '', /Play Bxg5/);
     wDef.stop();
 
     // Part C: Early user click on 'full' while deferred storage is pending (!wasReady && next === prev) reveals banner cleanly
@@ -805,11 +805,11 @@ test('content.js opponent-blunder banner: hides ": <SAN>" in Piece & Idea modes,
     hintPill(domEarly, 'full').click();
     await tick();
     assert.equal(goCalls, goBeforeClick);
-    assert.match(bannerEl(domEarly)?.textContent || '', /Take the gain: Bxg5/);
+    assert.match(bannerEl(domEarly)?.textContent || '', /Play Bxg5/);
     assert.ok(findOverlay(pageEarly.board)?.querySelector('[data-chessmate-arrow]'));
     resolvePending({ [HINT_LEVEL_KEY]: 'piece' });
     await tick();
-    assert.match(bannerEl(domEarly)?.textContent || '', /Take the gain: Bxg5/, 'early user click preserved');
+    assert.match(bannerEl(domEarly)?.textContent || '', /Play Bxg5/, 'early user click preserved');
     wEarly.stop();
   } finally {
     content.__resetEngine();

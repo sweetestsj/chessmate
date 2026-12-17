@@ -3,7 +3,7 @@
 import { findMovePath, applyMove, positionKey, sanOf, parseFen, moveFacts, legalMoves } from './san.js';
 import { normalizeLang, pieceName, josa, t } from './i18n.js';
 import {
-  NAMES, VALUES, squareAttackers, makeAfterBoard, pvMaterialGain,
+  NAMES, VALUES, attacks, findKing, squareAttackers, makeAfterBoard, pvMaterialGain,
   detectDiscoveredCheck, detectPinOrSkewer, detectFork, seeMoveGain,
 } from './explainer.js';
 
@@ -132,12 +132,51 @@ function reasonPiece(pieceKey, lang, asObject = false) {
   return asObject ? `${kp}${josa(kp, '을/를')}` : kp;
 }
 
-function formatPawnDrop(pawnsRaw, lang) {
-  const pStr = pawnsRaw >= 9.95
-    ? '10+'
-    : (Math.abs(pawnsRaw - Math.round(pawnsRaw)) < 0.15 ? String(Math.round(pawnsRaw)) : pawnsRaw.toFixed(1));
-  const key = pStr === '1' ? 'blunder.reason.dropsPawn' : 'blunder.reason.dropsPawns';
-  return t(key, { pawns: pStr }, lang);
+function isKingZoneAttack(board, mf, kingSq, targetColor) {
+  if (!board || !mf || mf.castle || !kingSq) return false;
+  const mp = board[mf.toRank]?.[mf.toFile];
+  if (!mp) return false;
+  const mType = mf.promotion
+    ? (Object.entries(NAMES).find(([, n]) => n === mf.promotion)?.[0] || mf.type)
+    : mf.type;
+  if (mType === 'k') return false;
+  const [kx, ky] = kingSq;
+  const campMinR = targetColor === 'w' ? 0 : 4;
+  const campMaxR = targetColor === 'w' ? 3 : 7;
+  const kz = attacks(board, mf.toFile, mf.toRank, mp).filter(([ax, ay]) => (
+    Math.max(Math.abs(ax - kx), Math.abs(ay - ky)) <= 1
+    && (ax !== kx || ay !== ky)
+    && ay >= campMinR && ay <= campMaxR
+  ));
+  if (kz.length >= 2) return true;
+  if (mType !== 'p') {
+    return kz.some(([ax, ay]) => (
+      board[ay][ax]?.toLowerCase() === 'p'
+      && squareAttackers(board, ax, ay, targetColor).length <= 1
+    ));
+  }
+  return false;
+}
+
+function inspectPvConsequences(fenAfter, pv, refuterColor) {
+  if (!fenAfter || !Array.isArray(pv) || !pv.length) return { hasPromotion: false, hasFollowupCheck: false };
+  let cur = fenAfter;
+  let hasPromotion = false;
+  let hasFollowupCheck = false;
+  for (let i = 0; i < Math.min(pv.length, 5); i++) {
+    const u = pv[i];
+    if (typeof u !== 'string') break;
+    const mf = moveFacts(cur, u);
+    if (!mf) break;
+    if (mf.color === refuterColor) {
+      if (mf.promotion) hasPromotion = true;
+      if (i >= 1 && mf.check) hasFollowupCheck = true;
+    }
+    const nx = applyMove(cur, mf.uci);
+    if (!nx) break;
+    cur = nx;
+  }
+  return { hasPromotion, hasFollowupCheck };
 }
 
 function analyzeMoveSafety(afterRefuteFen, afterRefuteBoard, rf, refuterColor) {
@@ -209,6 +248,12 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
   const c = v.classification || {};
   const mk = (kind, key, params = {}) => ({ kind, text: t(key, params, l) });
 
+  const beforeCp = v.before ? scoreToCp(v.before) : null;
+  const afterCp = v.after ? scoreToCp(v.after) : null;
+  const lossCp = Number.isFinite(c.lossCp)
+    ? c.lossCp
+    : (beforeCp != null && afterCp != null ? Math.max(0, beforeCp - afterCp) : null);
+
   const fenAfter = typeof v.fen === 'string' ? v.fen : (typeof v.fenAfter === 'string' ? v.fenAfter : null);
   const posAfter = fenAfter ? parseFen(fenAfter) : null;
   const moveUci = uciOf(v.move) || (typeof v.uci === 'string' ? v.uci : '');
@@ -265,6 +310,8 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
       : mk('hung_piece', 'blunder.reason.leftUser', { piece: pieceArg });
   };
 
+  let rfSeizesActivity = false;
+
   // 3. Tactical analysis on fenAfter + refutation/PV
   if (posAfter) {
     const refuterColor = posAfter.turn;
@@ -274,6 +321,11 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
       const afterRefuteFen = applyMove(fenAfter, rf.uci);
       const afterRefuteBoard = afterRefuteFen ? parseFen(afterRefuteFen)?.board : makeAfterBoard(posAfter.board, rf);
       const safety = analyzeMoveSafety(afterRefuteFen, afterRefuteBoard, rf, refuterColor);
+
+      // 3a0. Immediate pawn promotion when not capturing a major/minor piece
+      if (rf.promotion && (!rf.captured || rf.capturedValue < 5)) {
+        return mk('allows_promotion', 'blunder.reason.allowsPromotion');
+      }
 
       // 3a. Immediate non-pawn capture: undefended piece or losing trade (positive SEE >= 2)
       if (rf.captured && rf.capturedValue >= 3) {
@@ -289,6 +341,10 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
           }
           return mk('loses_piece', 'blunder.reason.losesPiece', { piece: reasonPiece(rf.captured, l, false) });
         }
+      }
+
+      if (rf.promotion) {
+        return mk('allows_promotion', 'blunder.reason.allowsPromotion');
       }
 
       // 3b. Fork -> Skewer -> Pin -> Discovered check on refutation move
@@ -335,10 +391,41 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
         if (topPiece && valOfName(topPiece) >= 3 && pvInfo.net >= valOfName(topPiece) - 1) {
           return mk('loses_piece', 'blunder.reason.losesPiece', { piece: reasonPiece(topPiece, l, false) });
         }
-        if (!Number.isFinite(c.lossCp) || c.lossCp < 100) {
-          return { kind: 'material_drop', text: formatPawnDrop(pvInfo.net, l) };
+      }
+
+      // 3e. Multi-ply PV pawn promotion
+      const pvConseq = inspectPvConsequences(fenAfter, pvOnAfter, refuterColor);
+      if (pvConseq.hasPromotion) {
+        return mk('allows_promotion', 'blunder.reason.allowsPromotion');
+      }
+
+      // 3f. Clean free pawn capture (SEE === 1 or undefended pawn)
+      if (rf.captured === 'pawn') {
+        const moverHasRecap = safety.recaps.length > 0;
+        const see = seeMoveGain(posAfter.board, rf);
+        if (!moverHasRecap || see === 1) {
+          return mk('drops_free_pawn', isOpp ? 'blunder.reason.dropsFreePawnOpp' : 'blunder.reason.dropsFreePawnUser');
         }
       }
+
+      // 3g. Exposes king to strong attack (check, king-zone pressure, or follow-up check in PV)
+      const blundererKing = findKing(afterRefuteBoard, blundererColor);
+      const kzAttack = safety.safeNotHung && isKingZoneAttack(afterRefuteBoard, rf, blundererKing, blundererColor);
+      const mildSoftCheck = (variant === 'soft_blunder' || c.level === 'soft_blunder')
+        && lossCp != null
+        && lossCp < 180
+        && !kzAttack
+        && !pvConseq.hasFollowupCheck
+        && rf.type !== 'q';
+      if ((rf.check && !mildSoftCheck) || kzAttack || (pvConseq.hasFollowupCheck && (lossCp == null || lossCp >= 120))) {
+        return mk('exposes_king', isOpp ? 'blunder.reason.exposesKingOpp' : 'blunder.reason.exposesKingUser');
+      }
+
+      const movedP = afterRefuteBoard?.[rf.toRank]?.[rf.toFile];
+      const rfTargetsCenter = movedP
+        ? attacks(afterRefuteBoard, rf.toFile, rf.toRank, movedP).some(([x, y]) => (x === 3 || x === 4) && (y === 3 || y === 4))
+        : false;
+      rfSeizesActivity = Boolean(rf.check || rf.develops || rf.centre || rf.threatens || rfTargetsCenter);
     } else {
       // No refutation move supplied (e.g. lightweight unit test): scan legal captures & checking forks safely
       let bestCap = null;
@@ -375,11 +462,36 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
     }
   }
 
-  // 4. Fallback to engine centipawn material drop
-  if (Number.isFinite(c.lossCp) && c.lossCp >= 100) {
-    return { kind: 'material_drop', text: formatPawnDrop(c.lossCp / 100, l) };
+  // 4. Human-language eval-swing impact fallbacks (never raw ~X.Y pawns)
+  if (beforeCp != null && beforeCp >= 200 && afterCp != null && afterCp <= 50) {
+    return mk('throws_winning_edge', isOpp ? 'blunder.reason.throwsWinningEdgeOpp' : 'blunder.reason.throwsWinningEdgeUser');
   }
-  return { kind: null, text: '' };
+  if ((afterCp != null && afterCp <= -250) || (lossCp != null && lossCp >= 300)) {
+    return mk('decisive_advantage', isOpp ? 'blunder.reason.decisiveAdvantageOpp' : 'blunder.reason.decisiveAdvantageUser');
+  }
+  if (rfSeizesActivity) {
+    return mk('initiative', isOpp ? 'blunder.reason.initiativeOpp' : 'blunder.reason.initiativeUser');
+  }
+  if ((lossCp != null && lossCp >= 110) || variant === 'soft_blunder' || c.level === 'soft_blunder') {
+    return mk('clear_advantage', isOpp ? 'blunder.reason.clearAdvantageOpp' : 'blunder.reason.clearAdvantageUser');
+  }
+  const hasVerdictSignal = Boolean(
+    posAfter
+    || beforeCp != null
+    || afterCp != null
+    || lossCp != null
+    || beforeMate != null
+    || afterMate != null
+    || curMate != null
+    || c.allowedMate
+    || c.missedMate
+    || variant === 'blunder'
+    || variant === 'soft_blunder'
+    || c.level === 'blunder'
+    || c.level === 'soft_blunder',
+  );
+  if (!hasVerdictSignal) return { kind: null, text: '' };
+  return mk('weakness', isOpp ? 'blunder.reason.weaknessOpp' : 'blunder.reason.weaknessUser');
 }
 
 /**
@@ -419,60 +531,32 @@ export function bannerText(v, { revealMove = true, lang = 'en' } = {}) {
     return bestSan ? t('alt.inaccuracy', { san, bestSan }, l) : t('alt.inaccuracyNoBest', { san }, l);
   }
   const reasonInfo = classifyBlunderReason(v, { lang: l, revealMove });
-  const isMateReason = reasonInfo.kind === 'allowed_mate' || reasonInfo.kind === 'missed_mate';
-  const appendReason = (base, { includeDrop = true } = {}) => {
-    if (!reasonInfo.text) return base;
-    if (!includeDrop && reasonInfo.kind === 'material_drop') return base;
-    const cleanBase = base.endsWith('.') ? base.slice(0, -1) : base;
-    return `${cleanBase} — ${reasonInfo.text}`;
-  };
+  const isOpp = v.kind === 'opp' || v.mover === 'opp';
+  const reasonText = reasonInfo.text || t(isOpp ? 'blunder.reason.weaknessOpp' : 'blunder.reason.weaknessUser', {}, l);
   const isSoft = (v.severity || v.level || v.classification?.level) === 'soft_blunder';
-  if (isSoft) {
-    if (v.kind === 'user') {
-      if (isMateReason && reasonInfo.text) {
-        const better = v.best?.san ? t('banner.userSoftBetter', { san: v.best.san }, l) : '';
-        return t('banner.userSoftMate', { reason: reasonInfo.text, better }, l);
-      }
-      const loss = lossText(v.classification, l);
-      const better = v.best?.san ? t('banner.userSoftBetter', { san: v.best.san }, l) : '';
-      const base = loss
-        ? t('banner.userSoft', { loss, better }, l)
-        : t('banner.userSoftNoLoss', { better }, l);
-      return appendReason(base, { includeDrop: !loss });
+  const isMateReason = reasonInfo.kind === 'allowed_mate' || reasonInfo.kind === 'missed_mate';
+  const bestSan = v.best?.san || '';
+
+  if (!isOpp) {
+    if (isSoft) {
+      const better = bestSan ? t('banner.userSoftBetter', { san: bestSan }, l) : '';
+      return isMateReason
+        ? t('banner.userSoftMate', { reason: reasonText, better }, l)
+        : t('banner.userSoft', { reason: reasonText, better }, l);
     }
-    const base = !revealMove
-      ? t('banner.oppSoftHidden', {}, l)
-      : t('banner.oppSoftReveal', { san: v.best?.san ? `: ${v.best.san}` : '' }, l);
-    return appendReason(base, { includeDrop: true });
+    const better = bestSan
+      ? t(isMateReason ? 'banner.userMateBetter' : 'banner.userBetter', { san: bestSan }, l)
+      : '';
+    return isMateReason
+      ? t('banner.userMate', { reason: reasonText, better }, l)
+      : t('banner.userBlunder', { reason: reasonText, better }, l);
   }
-  if (l === 'ko') {
-    if (v.kind === 'user') {
-      if (isMateReason && reasonInfo.text) {
-        const better = v.best?.san ? t('banner.userMateBetter', { san: v.best.san }, 'ko') : '';
-        return t('banner.userMate', { reason: reasonInfo.text, better }, 'ko');
-      }
-      const better = v.best?.san ? ` (최선: ${v.best.san})` : '';
-      const loss = lossText(v.classification, 'ko');
-      return appendReason(`블런더: ${loss} 손실${better}`, { includeDrop: !loss });
-    }
-    const base = !revealMove
-      ? '상대 블런더! 이기는 수를 찾아보세요.'
-      : `상대 블런더! 이득을 취하세요${v.best?.san ? `: ${v.best.san}` : ''}`;
-    return appendReason(base, { includeDrop: true });
+
+  if (!revealMove) {
+    return t(isSoft ? 'banner.oppSoftHidden' : 'banner.oppBlunderHidden', { reason: reasonText }, l);
   }
-  if (v.kind === 'user') {
-    if (isMateReason && reasonInfo.text) {
-      const better = v.best?.san ? t('banner.userMateBetter', { san: v.best.san }, 'en') : '';
-      return t('banner.userMate', { reason: reasonInfo.text, better }, 'en');
-    }
-    const better = v.best?.san ? `, better was ${v.best.san}` : '';
-    const loss = lossText(v.classification);
-    return appendReason(`Blunder: you lost ${loss}${better}`, { includeDrop: !loss });
-  }
-  const base = !revealMove
-    ? 'Opponent blundered! Find the winning move.'
-    : `Opponent blundered! Take the gain${v.best?.san ? `: ${v.best.san}` : ''}`;
-  return appendReason(base, { includeDrop: true });
+  const play = bestSan ? t('banner.oppPlay', { san: bestSan }, l) : '!';
+  return t(isSoft ? 'banner.oppSoftReveal' : 'banner.oppBlunderReveal', { reason: reasonText, play }, l);
 }
 
 // ---- settings persistence (chrome.storage.local, key chessmate.blunderAlerts, default on) ----

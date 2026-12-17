@@ -172,22 +172,22 @@ test('threats, mate, blunder, recap, feedback, modes, openings, hints: Korean ph
   assert.equal(lossText({ missedMate: true, lossCp: 0 }, 'ko'), '강제 메이트 기회');
   assert.equal(lossText({ allowedMate: true, lossCp: 0 }, 'ko'), '경기 (메이트 허용)');
   const userBannerKo = bannerText({ kind: 'user', classification: { lossCp: 320 }, best: { san: 'Nf3' } }, { lang: 'ko' });
-  assert.match(userBannerKo, /^블런더:.*3\.2 폰.*최선: Nf3/);
+  assert.equal(userBannerKo, '블런더 — 결정적 우세를 내줌 (최선: Nf3)');
   const oppBannerHiddenKo = bannerText({ kind: 'opp', best: { san: 'Qxh5' } }, { revealMove: false, lang: 'ko' });
   assert.ok(HANGUL_RE.test(oppBannerHiddenKo) && !oppBannerHiddenKo.includes('Qxh5'));
   const oppBannerShownKo = bannerText({ kind: 'opp', best: { san: 'Qxh5' } }, { revealMove: true, lang: 'ko' });
   assert.match(oppBannerShownKo, /상대 블런더.*Qxh5/);
   assert.equal(
     bannerText({ kind: 'user', severity: 'soft_blunder', classification: { level: 'soft_blunder', lossCp: 150 }, best: { san: 'Qc2' } }, { lang: 'ko' }),
-    '경미한 실수: ~1.5 폰 손실, 최선수는 Qc2',
+    '경미한 실수 — 분명한 이점을 내줌 (최선: Qc2)',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: true, lang: 'ko' }),
-    '상대 실수! 이점을 잡으세요: Qxb2',
+    '상대 실수 — 분명한 이점을 넘겨줌! 최선수: Qxb2',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false, lang: 'ko' }),
-    '상대 실수! 최선수를 찾아보세요.',
+    '상대 실수 — 분명한 이점을 넘겨줌. 최선수를 찾아보세요!',
   );
   assert.equal(t('banner.userSoftLabel', {}, 'en'), 'Your soft blunder');
   assert.equal(t('banner.userSoftLabel', {}, 'ko'), '내 경미한 실수');

@@ -93,36 +93,36 @@ test('text', () => {
   assert.equal(lossText(cl({ cp: 0 }, { cp: -5000 })), '~10+ pawns');
   assert.equal(lossText(cl({ mate: 1 }, { cp: -900 })), 'a forced mate');
   assert.match(lossText(cl({ cp: 0 }, { mate: -1 })), /allowed mate/);
-  assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: { san: 'Qxd5' } }), 'Blunder: you lost ~4.5 pawns, better was Qxd5');
-  assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: null }), 'Blunder: you lost ~4.5 pawns');
-  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered! Take the gain: Bxg5');
+  assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: { san: 'Qxd5' } }), 'Blunder — gives up a decisive advantage (better: Qxd5)');
+  assert.equal(bannerText({ kind: 'user', classification: cl({ cp: 0 }, { cp: -450 }), best: null }), 'Blunder — gives up a decisive advantage');
+  assert.equal(bannerText({ kind: 'opp', best: { san: 'Bxg5' } }), 'Opponent blundered — weakens their position! Play Bxg5');
   assert.equal(
     bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: { san: 'Qc2' } }),
-    'Soft blunder: lost ~1.6 pawns, better was Qc2',
+    'Soft blunder — gives up a clear advantage (better: Qc2)',
   );
   assert.equal(
     bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: null }),
-    'Soft blunder: lost ~1.6 pawns',
+    'Soft blunder — gives up a clear advantage',
   );
   assert.equal(
     bannerText({ kind: 'user', severity: 'soft_blunder', classification: cl({ cp: 0 }, { cp: -160 }), best: { san: 'Qc2' } }, { lang: 'ko' }),
-    '경미한 실수: ~1.6 폰 손실, 최선수는 Qc2',
+    '경미한 실수 — 분명한 이점을 내줌 (최선: Qc2)',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }),
-    'Opponent slipped! Press the edge: Qxb2',
+    'Opponent slipped — hands you a clear advantage! Play Qxb2',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false }),
-    'Opponent slipped! Look for the best reply.',
+    'Opponent slipped — hands you a clear advantage. Find the best reply!',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { lang: 'ko' }),
-    '상대 실수! 이점을 잡으세요: Qxb2',
+    '상대 실수 — 분명한 이점을 넘겨줌! 최선수: Qxb2',
   );
   assert.equal(
     bannerText({ kind: 'opp', severity: 'soft_blunder', best: { san: 'Qxb2' } }, { revealMove: false, lang: 'ko' }),
-    '상대 실수! 최선수를 찾아보세요.',
+    '상대 실수 — 분명한 이점을 넘겨줌. 최선수를 찾아보세요!',
   );
   assert.equal(bannerText(null), '');
 });
@@ -193,7 +193,7 @@ test('tracker: user blunder -> verdict with best SAN; opponent reply keeps it, n
   await h.flush(); await h.flush();
   const v = h.verdicts.at(-1);
   assert.equal(v.kind, 'user'); assert.equal(v.move.to, 'h5'); assert.equal(v.best.san, 'Nf3');
-  assert.match(v.text, /^Blunder: you lost ~5\.3 pawns, better was Nf3$/);
+  assert.equal(v.text, 'Blunder — gives up a decisive advantage (better: Nf3)');
   // opponent replies: verdict persists
   h.known.set(key(g.fens[4]), { evalCp: -490, best: 'h5f7' });
   h.tr.observe({ fen: g.fens[4], moves: g.sans.slice(0, 4), orient: 'w' });
@@ -217,7 +217,7 @@ test('tracker: opponent blunder -> opp verdict with the user\'s best reply; clea
   const v = h.tr.verdict;
   assert.equal(v?.kind, 'opp'); assert.equal(v.move.to, 'g5'); assert.equal(v.best.san, 'Bxg5');
   assert.equal(v.reason, 'left their queen undefended');
-  assert.equal(v.text, 'Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
+  assert.equal(v.text, 'Opponent blundered — left their queen undefended! Play Bxg5');
   const g2 = game(['d2d4', 'e7e5', 'd4e5', 'd8g5', 'c1g5']);
   h.tr.observe({ fen: g2.fens[5], moves: g2.sans, orient: 'w' });
   assert.equal(h.tr.verdict, null);
@@ -579,7 +579,7 @@ test('tracker: user & opponent soft_blunder (~1.5-2 pawns) emit distinct severit
   assert.equal(uv?.level, 'soft_blunder');
   assert.equal(uv?.markKind, 'user_soft');
   assert.equal(uv?.best?.san, 'Nf3');
-  assert.equal(uv?.text, 'Soft blunder: lost ~1.7 pawns, better was Nf3');
+  assert.equal(uv?.text, 'Soft blunder — hands over the initiative (better: Nf3)');
   assert.equal(judged.at(-1)?.classification, 'soft_blunder');
 
   // Opponent replies soundly: user soft verdict lives 2 plies
@@ -605,8 +605,8 @@ test('tracker: user & opponent soft_blunder (~1.5-2 pawns) emit distinct severit
   assert.equal(ov?.level, 'soft_blunder');
   assert.equal(ov?.markKind, 'opp_soft');
   assert.equal(ov?.best?.san, 'dxe5');
-  assert.equal(ov?.reason, 'drops ~1.6 pawns');
-  assert.equal(ov?.text, 'Opponent slipped! Press the edge: dxe5 — drops ~1.6 pawns');
+  assert.equal(ov?.reason, 'gives up a free pawn');
+  assert.equal(ov?.text, 'Opponent slipped — gives up a free pawn! Play dxe5');
 });
 
 test('content.js integration: user/opp soft_blunder marks & banners, no gold-arrow override on opp soft blunder, Hint Ladder & EN/KO live switch', async () => {
@@ -740,14 +740,14 @@ test('content.js integration: user/opp soft_blunder marks & banners, no gold-arr
     assert.equal(marks1?.querySelector('text')?.textContent, '?');
     assert.equal(banner?.getAttribute('data-chessmate-banner'), 'user_soft');
     assert.equal(banner?.style.border, '2px dashed #f59f00');
-    assert.match(banner?.textContent || '', /^⚠ Soft blunder: lost ~1\.6 pawns, better was Nf3$/);
+    assert.equal(banner?.textContent || '', '⚠ Soft blunder — hands over the initiative (better: Nf3)');
 
     // Live EN -> KO on user soft blunder with 0 extra engine calls
     const goAtUserSoft = goCalls;
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
     assert.equal(goCalls, goAtUserSoft);
-    assert.match(banner?.textContent || '', /^⚠ 경미한 실수: ~1\.6 폰 손실, 최선수는 Nf3$/);
+    assert.equal(banner?.textContent || '', '⚠ 경미한 실수 — 주도권을 넘겨줌 (최선: Nf3)');
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
 
@@ -769,7 +769,7 @@ test('content.js integration: user/opp soft_blunder marks & banners, no gold-arr
     assert.equal(marks2?.querySelector('text')?.textContent, '?!');
     assert.equal(banner?.getAttribute('data-chessmate-banner'), 'opp_soft');
     assert.equal(banner?.style.border, '2px dashed #20c997');
-    assert.match(banner?.textContent || '', /^⚡ Opponent slipped! Press the edge: Bc4 — drops ~1\.6 pawns$/);
+    assert.equal(banner?.textContent || '', '⚡ Opponent slipped — exposes their king to a strong attack! Play Bc4');
     // Soft blunder must NOT force thick pulsing gold-outlined arrow or Orthodox override (gimmicky a3 stays!)
     assert.equal(line2?.getAttribute('stroke-width'), '2.6', 'opp soft blunder keeps normal arrow width');
     assert.equal(head2?.getAttribute('stroke'), null, 'opp soft blunder does not add gold outline');
@@ -780,13 +780,13 @@ test('content.js integration: user/opp soft_blunder marks & banners, no gold-arr
     dom.doc.querySelector('[data-chessmate-hint-level="principle"]').click();
     await tick();
     assert.equal(goCalls, goAtOppSoft);
-    assert.equal(banner?.textContent, '⚡ Opponent slipped! Look for the best reply — drops ~1.6 pawns');
+    assert.equal(banner?.textContent, '⚡ Opponent slipped — exposes their king to a strong attack. Find the best reply!');
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
-    assert.equal(banner?.textContent, '⚡ 상대 실수! 최선수를 찾아보세요 — 약 1.6폰 손실');
+    assert.equal(banner?.textContent, '⚡ 상대 실수 — 킹이 강한 공격에 노출됨. 최선수를 찾아보세요!');
     dom.doc.querySelector('[data-chessmate-hint-level="full"]').click();
     await tick();
-    assert.equal(banner?.textContent, '⚡ 상대 실수! 이점을 잡으세요: Bc4 — 약 1.6폰 손실');
+    assert.equal(banner?.textContent, '⚡ 상대 실수 — 킹이 강한 공격에 노출됨! 최선수: Bc4');
     dom.doc.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
 
@@ -800,7 +800,7 @@ test('content.js integration: user/opp soft_blunder marks & banners, no gold-arr
     assert.equal(marks3?.getAttribute('data-chessmate-marks'), 'opp');
     assert.equal(marks3?.querySelector('text')?.textContent, '!');
     assert.equal(banner?.getAttribute('data-chessmate-banner'), 'opp');
-    assert.match(banner?.textContent || '', /^🎯 Opponent blundered! Take the gain: Nxh4 — left their queen undefended$/);
+    assert.equal(banner?.textContent || '', '🎯 Opponent blundered — left their queen undefended! Play Nxh4');
     assert.equal(arrow3?.children?.[0]?.getAttribute('stroke-width'), '4', 'hard opp blunder keeps thick emphasised arrow');
     assert.equal(arrow3?.children?.[1]?.getAttribute('stroke'), '#ffd43b', 'hard opp blunder keeps gold outline');
     assert.equal(dom.doc.querySelector('[data-chessmate-move]')?.textContent, 'Nxh4', 'hard opp blunder forces Orthodox best move');

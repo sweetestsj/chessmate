@@ -88,10 +88,10 @@ test('blunder.js: bannerText ok/soft/hard + onReset + onMoveJudged on every move
   // opponent soft & hard blunder withholds : <SAN> when revealMove: false
   const oppHard = { kind: 'opp', severity: 'blunder', best: { san: 'Nxh4' }, classification: { level: 'blunder', drop: 0.45, lossCp: 450 } };
   const oppSoft = { kind: 'opp', severity: 'soft_blunder', best: { san: 'd4' }, classification: { level: 'soft_blunder', drop: 0.16, lossCp: 145 } };
-  assert.equal(bannerText(oppHard, { revealMove: false, lang: 'en' }), 'Opponent blundered! Find the winning move — drops ~4.5 pawns');
-  assert.equal(bannerText(oppHard, { revealMove: false, lang: 'ko' }), '상대 블런더! 이기는 수를 찾아보세요 — 약 4.5폰 손실');
-  assert.equal(bannerText(oppSoft, { revealMove: false, lang: 'en' }), 'Opponent slipped! Look for the best reply — drops ~1.4 pawns');
-  assert.equal(bannerText(oppSoft, { revealMove: false, lang: 'ko' }), '상대 실수! 최선수를 찾아보세요 — 약 1.4폰 손실');
+  assert.equal(bannerText(oppHard, { revealMove: false, lang: 'en' }), 'Opponent blundered — hands you a winning advantage. Find the winning move!');
+  assert.equal(bannerText(oppHard, { revealMove: false, lang: 'ko' }), '상대 블런더 — 결정적 승기를 넘겨줌. 이기는 수를 찾아보세요!');
+  assert.equal(bannerText(oppSoft, { revealMove: false, lang: 'en' }), 'Opponent slipped — hands you a clear advantage. Find the best reply!');
+  assert.equal(bannerText(oppSoft, { revealMove: false, lang: 'ko' }), '상대 실수 — 분명한 이점을 넘겨줌. 최선수를 찾아보세요!');
 
   // createBlunderTracker: onReset + every-move onMoveJudged + passive flushCached({ allowRequest: true })
   const line = playMoves(START_FEN, ['e2e4', 'e7e5', 'g1f3']);
@@ -423,7 +423,7 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     assertIndependentNoAssist();
     assert.equal(markEl()?.getAttribute('data-chessmate-marks'), 'user_soft');
     assert.equal(bannerEl()?.getAttribute('data-chessmate-banner'), 'user_soft');
-    assert.match(bannerEl()?.textContent || '', /^⚠ Soft blunder: lost ~1\.5 pawns, better was Nf3$/);
+    assert.equal(bannerEl()?.textContent || '', '⚠ Soft blunder — exposes your king to a strong attack (better: Nf3)');
 
     // Move 4: 2... Bc5 (opp okay -> immediately clears user_soft '?' mark and shows ok banner!)
     dom.movePiece('f8', 'c5');
@@ -449,7 +449,7 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     assertIndependentNoAssist();
     assert.equal(markEl()?.getAttribute('data-chessmate-marks'), 'opp_soft');
     assert.equal(bannerEl()?.getAttribute('data-chessmate-banner'), 'opp_soft');
-    assert.equal(bannerEl()?.textContent, '⚡ Opponent slipped! Look for the best reply — drops ~1.6 pawns');
+    assert.equal(bannerEl()?.textContent, '⚡ Opponent slipped — gives you the initiative. Find the best reply!');
     assert.doesNotMatch(bannerEl()?.textContent || '', /d4/);
 
     // Move 7: 4. d4 (user okay) -> clears '?!' mark, shows ok banner
@@ -468,7 +468,7 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     assertIndependentNoAssist();
     assert.equal(markEl()?.getAttribute('data-chessmate-marks'), 'opp');
     assert.equal(bannerEl()?.getAttribute('data-chessmate-banner'), 'opp');
-    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
     assert.doesNotMatch(bannerEl()?.textContent || '', /Nxh4|h4/);
 
     // Live EN <-> KO language toggle on hard opp blunder -> 0 extra Stockfish calls!
@@ -477,11 +477,11 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     langBtn.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
     await settle(clock, 150);
     assert.equal(goCalls, callsBeforeLang1, 'EN -> KO in point mode makes 0 extra Stockfish calls');
-    assert.equal(bannerEl()?.textContent, '🎯 상대 블런더! 이기는 수를 찾아보세요 — 퀸을 무방비로 노출');
+    assert.equal(bannerEl()?.textContent, '🎯 상대 블런더 — 퀸을 무방비로 노출. 이기는 수를 찾아보세요!');
     langBtn.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
     await settle(clock, 150);
     assert.equal(goCalls, callsBeforeLang1, 'KO -> EN in point mode makes 0 extra Stockfish calls');
-    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
 
     // Switching point -> full on active opp blunder reveals ': Nxh4' and draws pre-move arrow
     const coachingSel = panel.querySelector('[data-chessmate-coaching]');
@@ -489,7 +489,7 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     coachingSel.dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clock, 600);
     assert.ok(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]'), 'point -> full draws arrow');
-    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered! Take the gain: Nxh4 — left their queen undefended');
+    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered — left their queen undefended! Play Nxh4');
     assert.equal(panel.querySelector('[data-chessmate-mode-row]')?.style.display, 'flex');
 
     // Switching full -> point clears arrow, threats, WHY, controls, and hides ': Nxh4' again
@@ -498,7 +498,7 @@ test('content.js E2E: point mode judges Move 1 & every move (ok / soft_blunder /
     await settle(clock, 300);
     assert.equal(findOverlay(page.board)?.querySelector('[data-chessmate-arrow]') || null, null);
     assert.equal(panel.querySelector('[data-chessmate-mode-row]')?.style.display, 'none');
-    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(bannerEl()?.textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
     assert.equal(dom.runaway, false);
 
     // Move 9: 5. Nxh4 (user okay capture) -> clears '!' mark, shows ok banner
@@ -771,7 +771,8 @@ test('real Stockfish WASM in content.js point mode: Move 1 e4 okay, soft blunder
       { clock: clock2, label: 'real Stockfish 6. Bd3 soft blunder' },
     );
     assert.equal(findOverlay(page2.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks'), 'user_soft');
-    assert.match(findPanel(dom2.doc).querySelector('[data-chessmate-banner]').textContent, /^⚠ Soft blunder: lost ~\d+\.\d pawns, better was /);
+    assert.match(findPanel(dom2.doc).querySelector('[data-chessmate-banner]').textContent, /^⚠ Soft blunder — .+ \(better: /);
+    assert.doesNotMatch(findPanel(dom2.doc).querySelector('[data-chessmate-banner]').textContent, /~\d+(?:\.\d+)?\s*pawns/i);
 
     // Opponent plays 6... Qxb2 (strongest punishing capture, 0cp loss) -> okay move clears '?' mark and shows ok banner
     dom2.pieces.b2?.remove?.();
@@ -816,7 +817,7 @@ test('real Stockfish WASM in content.js point mode: Move 1 e4 okay, soft blunder
       { clock: clock3, label: 'real Stockfish 2... Qg5?? opp hard blunder' },
     );
     assert.equal(findOverlay(page3.board)?.querySelector('[data-chessmate-marks]')?.getAttribute('data-chessmate-marks'), 'opp');
-    assert.equal(findPanel(dom3.doc).querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(findPanel(dom3.doc).querySelector('[data-chessmate-banner]').textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
     assert.doesNotMatch(findPanel(dom3.doc).querySelector('[data-chessmate-banner]').textContent, /Bxg5|g5/);
     w3.stop();
 

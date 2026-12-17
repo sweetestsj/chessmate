@@ -186,12 +186,12 @@ test('explainBlunderReason: allowed mate in N, missed mate, hung pieces, fork, p
   assert.equal(explainBlunderReason(exchOpp, { lang: 'en' }), 'loses an exchange');
   assert.equal(explainBlunderReason(exchUser, { lang: 'ko' }), '익스체인지 손실');
 
-  // 1i. Pure positional/cp drop (~2 pawns)
+  // 1i. Pure positional/eval drop (human-language impact, zero ~X.Y pawns)
   const drop2 = { kind: 'opp', classification: { level: 'soft_blunder', lossCp: 205 } };
   const drop1 = { kind: 'opp', classification: { level: 'soft_blunder', lossCp: 105 } };
-  assert.equal(explainBlunderReason(drop2, { lang: 'en' }), 'drops ~2 pawns');
-  assert.equal(explainBlunderReason(drop2, { lang: 'ko' }), '약 2폰 손실');
-  assert.equal(explainBlunderReason(drop1, { lang: 'en' }), 'drops ~1 pawn');
+  assert.equal(explainBlunderReason(drop2, { lang: 'en' }), 'hands you a clear advantage');
+  assert.equal(explainBlunderReason(drop2, { lang: 'ko' }), '분명한 이점을 넘겨줌');
+  assert.equal(explainBlunderReason(drop1, { lang: 'en' }), 'hands you a clear advantage');
 
   // 1j. Length cap <= 12 words across ALL examples in EN and KO
   const samples = [
@@ -227,8 +227,8 @@ test('bannerText: incorporates concise why explanation cleanly for user & opp ha
     best: { san: 'Kg1' },
     classification: classify({ cp: 50 }, { mate: -2 }),
   };
-  assert.equal(bannerText(userMate2, { lang: 'en' }), 'Blunder: allows mate in 2, better was Kg1');
-  assert.equal(bannerText(userMate2, { lang: 'ko' }), '블런더: 2수 메이트 허용 (최선: Kg1)');
+  assert.equal(bannerText(userMate2, { lang: 'en' }), 'Blunder — allows mate in 2 (better: Kg1)');
+  assert.equal(bannerText(userMate2, { lang: 'ko' }), '블런더 — 2수 메이트 허용 (최선: Kg1)');
 
   const forkFen = 'r3k3/pp1p1ppp/6n1/1N6/8/8/PPP2PPP/3RK3 w - - 1 2';
   const oppForkSoft = {
@@ -240,15 +240,15 @@ test('bannerText: incorporates concise why explanation cleanly for user & opp ha
   };
   assert.equal(
     bannerText(oppForkSoft, { revealMove: false, lang: 'en' }),
-    'Opponent slipped! Look for the best reply — allows a fork',
+    'Opponent slipped — allows a fork. Find the best reply!',
   );
   assert.equal(
     bannerText(oppForkSoft, { revealMove: false, lang: 'ko' }),
-    '상대 실수! 최선수를 찾아보세요 — 포크 허용',
+    '상대 실수 — 포크 허용. 최선수를 찾아보세요!',
   );
   assert.equal(
     bannerText(oppForkSoft, { revealMove: true, lang: 'en' }),
-    'Opponent slipped! Press the edge: Nc7+ — allows a fork',
+    'Opponent slipped — allows a fork! Play Nc7+',
   );
   assert.doesNotMatch(bannerText(oppForkSoft, { revealMove: false, lang: 'en' }), /Nc7|c7/);
 
@@ -262,8 +262,8 @@ test('bannerText: incorporates concise why explanation cleanly for user & opp ha
     refutation: { uci: 'c1g5', san: 'Bxg5' },
     classification: { level: 'blunder', lossCp: 850, drop: 0.45 },
   };
-  assert.equal(bannerText(qUser, { revealMove: true, lang: 'en' }), 'Blunder: you lost ~8.5 pawns, better was Nc6 — hung your queen on g5');
-  assert.equal(bannerText(qUser, { revealMove: false, lang: 'en' }), 'Blunder: you lost ~8.5 pawns, better was Nc6 — hung your queen');
+  assert.equal(bannerText(qUser, { revealMove: true, lang: 'en' }), 'Blunder — hung your queen on g5 (better: Nc6)');
+  assert.equal(bannerText(qUser, { revealMove: false, lang: 'en' }), 'Blunder — hung your queen (better: Nc6)');
   assert.doesNotMatch(bannerText(qUser, { revealMove: false, lang: 'en' }), /Bxg5|\bg5\b/);
 });
 
@@ -278,10 +278,10 @@ test('panel.js: wrapped blunder+reason banner keeps banner plain-text, syncs too
 
   const panel = createPanel({ doc: dom.doc, getBoard: () => board });
   panel.setWarning('Live game vs a person: engine help violates chess.com fair-play policy');
-  panel.setBanner({ kind: 'user', text: 'Blunder: you lost ~4.5 pawns' });
+  panel.setBanner({ kind: 'user', text: 'Blunder — gives up a decisive advantage' });
   const shortTop = parseFloat(findPanel(dom.doc).style.top);
 
-  const longText = 'Blunder: you lost ~8.4 pawns, better was Nc6 — hung your queen on g5';
+  const longText = 'Blunder — hung your queen on g5 while exposing your king to an attack (better: Nc6)';
   panel.setBanner({ kind: 'user', text: longText });
 
   const root = findPanel(dom.doc);
@@ -384,37 +384,37 @@ test('content.js E2E: user & opp blunder reasons work across Hint Ladder (Piece/
     dom.movePiece('d8', 'g5'); page.addMove('Qg5');
     await settle(clock, 900);
     const banner = panel.querySelector('[data-chessmate-banner]');
-    assert.equal(banner?.textContent, '🎯 Opponent blundered! Take the gain: Bxg5 — left their queen undefended');
+    assert.equal(banner?.textContent, '🎯 Opponent blundered — left their queen undefended! Play Bxg5');
 
     // Live Hint Ladder Piece & Idea modes hide ': Bxg5' AND target square while keeping why reason!
     const callsBeforeToggle = goCalls;
     panel.querySelector('[data-chessmate-hint-level="piece"]').click();
     await tick();
     assert.equal(goCalls, callsBeforeToggle, 'Hint Ladder Piece toggle makes 0 extra engine calls');
-    assert.equal(banner?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(banner?.textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
     assert.doesNotMatch(banner?.textContent || '', /Bxg5|\bg5\b/);
 
     panel.querySelector('[data-chessmate-hint-level="principle"]').click();
     await tick();
     assert.equal(goCalls, callsBeforeToggle, 'Hint Ladder Idea toggle makes 0 extra engine calls');
-    assert.equal(banner?.textContent, '🎯 Opponent blundered! Find the winning move — left their queen undefended');
+    assert.equal(banner?.textContent, '🎯 Opponent blundered — left their queen undefended. Find the winning move!');
 
     // Live EN -> KO switch updates reason with 0 extra engine calls!
     panel.querySelector('[data-chessmate-lang-toggle]').click();
     await tick();
     assert.equal(goCalls, callsBeforeToggle, 'EN -> KO toggle makes 0 extra engine calls');
-    assert.equal(banner?.textContent, '🎯 상대 블런더! 이기는 수를 찾아보세요 — 퀸을 무방비로 노출');
+    assert.equal(banner?.textContent, '🎯 상대 블런더 — 퀸을 무방비로 노출. 이기는 수를 찾아보세요!');
 
     // Restore Arrow -> KO revealed
     panel.querySelector('[data-chessmate-hint-level="full"]').click();
     await tick();
-    assert.equal(banner?.textContent, '🎯 상대 블런더! 이득을 취하세요: Bxg5 — 퀸을 무방비로 노출');
+    assert.equal(banner?.textContent, '🎯 상대 블런더 — 퀸을 무방비로 노출! 최선수: Bxg5');
 
     // Switch to Point coaching mode -> hides ': Bxg5', preserves concise reason
     panel.querySelector('[data-chessmate-coaching]').value = 'point';
     panel.querySelector('[data-chessmate-coaching]').dispatchEvent({ type: 'change', stopPropagation() {} });
     await settle(clock, 150);
-    assert.equal(banner?.textContent, '🎯 상대 블런더! 이기는 수를 찾아보세요 — 퀸을 무방비로 노출');
+    assert.equal(banner?.textContent, '🎯 상대 블런더 — 퀸을 무방비로 노출. 이기는 수를 찾아보세요!');
     w.stop();
   } finally {
     content.__resetEngine();
@@ -476,7 +476,7 @@ test('real Stockfish WASM: allowed mate in 1 & 2, fork refutation, hanging queen
   assert.equal(vMate2.best?.san, 'Qe8+');
   assert.equal(vMate2.reason, 'allows mate in 2');
   assert.equal(explainBlunderReason(vMate2, { lang: 'ko', revealMove: false }), '2수 메이트 허용');
-  assert.equal(bannerText(vMate2, { revealMove: false, lang: 'en' }), 'Opponent blundered! Find the winning move — allows mate in 2');
+  assert.equal(bannerText(vMate2, { revealMove: false, lang: 'en' }), 'Opponent blundered — allows mate in 2. Find the winning move!');
   assert.doesNotMatch(bannerText(vMate2, { revealMove: false, lang: 'en' }), /Qe8|e8/);
 
   // 5c. Knight fork allowed (1... Ng6?? allows Nc7+ forking King e8 & Rook a8)
@@ -494,4 +494,203 @@ test('real Stockfish WASM: allowed mate in 1 & 2, fork refutation, hanging queen
   assert.equal(explainBlunderReason(vHungQ, { lang: 'en', revealMove: false }), 'hung your queen');
   assert.equal(explainBlunderReason(vHungQ, { lang: 'ko', revealMove: true }), 'g5에 퀸을 공짜로 내줌');
   assert.equal(explainBlunderReason(vHungQ, { lang: 'ko', revealMove: false }), '퀸을 공짜로 내줌');
+});
+
+test('M7.13 human-language blunder impact: allows_promotion, exposes_king, drops_free_pawn, eval-swing tiers, zero ~pawns, and strict revealMove:false spoiler safety (EN & KO)', async () => {
+  // 1. Allows pawn promotion (immediate and multi-ply PV)
+  const promoFen2 = '6k1/4P3/8/8/8/8/8/4K2r b - - 0 1';
+  const fenAllowPromo = applyMove(promoFen2, 'h1h6'); // White promotes e7e8q next!
+  const vPromoUser = { kind: 'user', fen: fenAllowPromo, move: 'h1h6', refutation: { uci: 'e7e8q', san: 'e8=Q+' }, best: { san: 'Re1+' } };
+  const vPromoOpp = { kind: 'opp', fen: fenAllowPromo, move: 'h1h6', best: { uci: 'e7e8q', san: 'e8=Q+' } };
+  assert.equal(explainBlunderReason(vPromoUser, { lang: 'en', revealMove: true }), 'allows a pawn promotion');
+  assert.equal(explainBlunderReason(vPromoUser, { lang: 'ko', revealMove: false }), '폰 승진 허용');
+  assert.equal(bannerText(vPromoOpp, { lang: 'en', revealMove: false }), 'Opponent blundered — allows a pawn promotion. Find the winning move!');
+  assert.doesNotMatch(bannerText(vPromoOpp, { lang: 'en', revealMove: false }), /e8|e7e8q/);
+
+  // Multi-ply PV promotion
+  const pvPromoFen = applyMove('6k1/8/4P3/8/8/8/8/4K3 b - - 0 1', 'g8f8');
+  const vPvPromo = {
+    kind: 'user',
+    fen: pvPromoFen,
+    move: 'g8f8',
+    refutation: 'e6e7',
+    pv: ['e6e7', 'f8g7', 'e7e8q'],
+  };
+  assert.equal(explainBlunderReason(vPvPromo, { lang: 'en' }), 'allows a pawn promotion');
+
+  // 2. Drops a free pawn (clean SEE === 1 / undefended pawn)
+  const freePawnFen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2';
+  const fenBadA6 = applyMove(freePawnFen, 'a7a6'); // leaves e5 undefended for Nxe5
+  const vFreePawnUser = {
+    kind: 'user',
+    fen: fenBadA6,
+    move: 'a7a6',
+    refutation: 'f3e5',
+    classification: { level: 'soft_blunder', lossCp: 130 },
+    best: { san: 'Nc6' },
+  };
+  const vFreePawnOpp = {
+    kind: 'opp',
+    severity: 'soft_blunder',
+    fen: fenBadA6,
+    move: 'a7a6',
+    best: { uci: 'f3e5', san: 'Nxe5' },
+    classification: { level: 'soft_blunder', lossCp: 130 },
+  };
+  assert.equal(explainBlunderReason(vFreePawnUser, { lang: 'en', revealMove: false }), 'drops a free pawn');
+  assert.equal(explainBlunderReason(vFreePawnOpp, { lang: 'en', revealMove: false }), 'gives up a free pawn');
+  assert.equal(explainBlunderReason(vFreePawnUser, { lang: 'ko', revealMove: false }), '폰을 공짜로 내줌');
+  assert.equal(explainBlunderReason(vFreePawnOpp, { lang: 'ko', revealMove: false }), '폰을 무방비로 내줌');
+  assert.doesNotMatch(bannerText(vFreePawnOpp, { lang: 'en', revealMove: false }), /Nxe5|e5/);
+
+  // 2b. En passant trade (SEE === 0, e.g. e5d6 recapturable by c7d6) must NOT falsely classify as drops_free_pawn
+  const epTradeFen = '4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1';
+  const vEpTradeOpp = {
+    kind: 'opp',
+    severity: 'soft_blunder',
+    fen: epTradeFen,
+    move: 'd7d5',
+    best: { uci: 'e5d6', san: 'exd6' },
+    classification: { level: 'soft_blunder', lossCp: 130 },
+  };
+  const vEpTradeUser = {
+    kind: 'user',
+    severity: 'soft_blunder',
+    fen: epTradeFen,
+    move: 'd7d5',
+    refutation: { uci: 'e5d6', san: 'exd6' },
+    classification: { level: 'soft_blunder', lossCp: 130 },
+    best: { san: 'd6' },
+  };
+  assert.equal(explainBlunderReason(vEpTradeOpp, { lang: 'en', revealMove: false }), 'hands you a clear advantage');
+  assert.equal(explainBlunderReason(vEpTradeUser, { lang: 'en', revealMove: false }), 'gives up a clear advantage');
+  assert.equal(explainBlunderReason(vEpTradeOpp, { lang: 'ko', revealMove: false }), '분명한 이점을 넘겨줌');
+  assert.equal(explainBlunderReason(vEpTradeUser, { lang: 'ko', revealMove: false }), '분명한 이점을 내줌');
+
+  // Contrast: non-recapturable en passant (SEE === 1) STILL classifies as drops_free_pawn
+  const epFreeFen = '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1';
+  const vEpFreeOpp = { ...vEpTradeOpp, fen: epFreeFen };
+  const vEpFreeUser = { ...vEpTradeUser, fen: epFreeFen };
+  assert.equal(explainBlunderReason(vEpFreeOpp, { lang: 'en', revealMove: false }), 'gives up a free pawn');
+  assert.equal(explainBlunderReason(vEpFreeUser, { lang: 'en', revealMove: false }), 'drops a free pawn');
+
+  // 3. Exposes king to strong attack (check refutation, king-zone attack, and PV follow-up check e.g. 2... f6?!)
+  const afterNf3 = applyMove('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'g1f3');
+  const afterF6 = applyMove(afterNf3, 'f7f6');
+  const vKingF6Opp = {
+    kind: 'opp',
+    severity: 'blunder',
+    fen: afterF6,
+    move: 'f7f6',
+    best: { uci: 'f3e5', san: 'Nxe5' },
+    pv: ['f3e5', 'f6e5', 'd1h5'],
+    classification: { level: 'blunder', lossCp: 320 },
+  };
+  assert.equal(explainBlunderReason(vKingF6Opp, { lang: 'en', revealMove: false }), 'exposes their king to a strong attack');
+  assert.equal(explainBlunderReason(vKingF6Opp, { lang: 'ko', revealMove: false }), '킹이 강한 공격에 노출됨');
+  assert.equal(bannerText(vKingF6Opp, { lang: 'en', revealMove: false }), 'Opponent blundered — exposes their king to a strong attack. Find the winning move!');
+  assert.doesNotMatch(bannerText(vKingF6Opp, { lang: 'en', revealMove: false }), /Nxe5|e5|Qh5|h5/);
+
+  const vKingUser = {
+    kind: 'user',
+    severity: 'blunder',
+    fen: afterF6,
+    move: 'f7f6',
+    refutation: 'f3e5',
+    pv: ['f3e5', 'f6e5', 'd1h5'],
+    best: { san: 'Nc6' },
+    classification: { level: 'blunder', lossCp: 320 },
+  };
+  assert.equal(explainBlunderReason(vKingUser, { lang: 'en' }), 'exposes your king to a strong attack');
+  assert.equal(bannerText(vKingUser, { lang: 'en' }), 'Blunder — exposes your king to a strong attack (better: Nc6)');
+
+  // 4. Human-language eval-swing fallback tiers (never raw ~X.Y pawns)
+  const vWinningEdgeUser = {
+    kind: 'user',
+    severity: 'blunder',
+    before: { cp: 260, mate: null },
+    after: { cp: 10, mate: null },
+    classification: { level: 'blunder', lossCp: 250 },
+    best: { san: 'Be2' },
+  };
+  const vWinningEdgeOpp = { ...vWinningEdgeUser, kind: 'opp', best: { san: 'Qd4' } };
+  assert.equal(explainBlunderReason(vWinningEdgeUser, { lang: 'en' }), 'throws away a winning edge');
+  assert.equal(explainBlunderReason(vWinningEdgeOpp, { lang: 'en' }), 'throws away their winning edge');
+  assert.equal(explainBlunderReason(vWinningEdgeUser, { lang: 'ko' }), '승리할 유리함을 날림');
+  assert.equal(explainBlunderReason(vWinningEdgeOpp, { lang: 'ko' }), '유리한 승기를 놓침');
+
+  const vDecisiveUser = {
+    kind: 'user',
+    before: { cp: 20, mate: null },
+    after: { cp: -280, mate: null },
+    classification: { level: 'blunder', lossCp: 300 },
+    best: { san: 'Nf3' },
+  };
+  const vDecisiveOpp = { ...vDecisiveUser, kind: 'opp', best: { san: 'Nd5' } };
+  assert.equal(explainBlunderReason(vDecisiveUser, { lang: 'en' }), 'gives up a decisive advantage');
+  assert.equal(explainBlunderReason(vDecisiveOpp, { lang: 'en' }), 'hands you a winning advantage');
+  assert.equal(explainBlunderReason(vDecisiveUser, { lang: 'ko' }), '결정적 우세를 내줌');
+  assert.equal(explainBlunderReason(vDecisiveOpp, { lang: 'ko' }), '결정적 승기를 넘겨줌');
+
+  // Hands over the initiative (soft blunder where refutation occupies/targets center or checks mildly)
+  const vInitOpp = {
+    kind: 'opp',
+    severity: 'soft_blunder',
+    fen: 'rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3',
+    best: { uci: 'd2d4', san: 'd4' },
+    classification: { level: 'soft_blunder', lossCp: 135 },
+  };
+  const vInitUser = { ...vInitOpp, kind: 'user', refutation: 'd2d4', best: { san: 'Nc6' } };
+  assert.equal(explainBlunderReason(vInitOpp, { lang: 'en', revealMove: false }), 'gives you the initiative');
+  assert.equal(explainBlunderReason(vInitUser, { lang: 'en', revealMove: false }), 'hands over the initiative');
+  assert.equal(explainBlunderReason(vInitOpp, { lang: 'ko', revealMove: false }), '주도권을 내줌');
+  assert.equal(explainBlunderReason(vInitUser, { lang: 'ko', revealMove: false }), '주도권을 넘겨줌');
+
+  const vClearUser = { kind: 'user', severity: 'soft_blunder', classification: { level: 'soft_blunder', lossCp: 140 }, best: { san: 'd5' } };
+  const vClearOpp = { kind: 'opp', severity: 'soft_blunder', classification: { level: 'soft_blunder', lossCp: 140 }, best: { san: 'd5' } };
+  assert.equal(explainBlunderReason(vClearUser, { lang: 'en' }), 'gives up a clear advantage');
+  assert.equal(explainBlunderReason(vClearOpp, { lang: 'en' }), 'hands you a clear advantage');
+  assert.equal(bannerText(vClearOpp, { lang: 'en', revealMove: true }), 'Opponent slipped — hands you a clear advantage! Play d5');
+
+  const vWeakUser = { kind: 'user', severity: 'blunder', classification: { level: 'blunder', lossCp: 50 }, best: { san: 'h3' } };
+  const vWeakOpp = { kind: 'opp', severity: 'blunder', classification: { level: 'blunder', lossCp: 50 }, best: { san: 'h3' } };
+  assert.equal(explainBlunderReason(vWeakUser, { lang: 'en' }), 'creates a serious weakness');
+  assert.equal(explainBlunderReason(vWeakOpp, { lang: 'en' }), 'weakens their position');
+  assert.equal(explainBlunderReason(vWeakUser, { lang: 'ko' }), '심각한 약점을 만듦');
+  assert.equal(explainBlunderReason(vWeakOpp, { lang: 'ko' }), '진영에 약점이 생김');
+
+  // 5. Global zero-~pawns & zero-spoiler audit across all new and classic verdicts
+  const allVerdicts = [
+    vPromoUser, vPromoOpp, vPvPromo,
+    vFreePawnUser, vFreePawnOpp,
+    vKingF6Opp, vKingUser,
+    vWinningEdgeUser, vWinningEdgeOpp,
+    vDecisiveUser, vDecisiveOpp,
+    vInitOpp, vInitUser,
+    vClearUser, vClearOpp,
+    vWeakUser, vWeakOpp,
+  ];
+  for (const v of allVerdicts) {
+    for (const lang of ['en', 'ko']) {
+      for (const revealMove of [true, false]) {
+        const reason = explainBlunderReason(v, { lang, revealMove });
+        const banner = bannerText(v, { lang, revealMove });
+        for (const text of [reason, banner]) {
+          assert.doesNotMatch(text, /~\d+(?:\.\d+)?\s*pawns/i, `raw decimal pawns found in "${text}"`);
+          assert.doesNotMatch(text, /\b(?:you lost|drops)\s*~/i, `raw loss prefix found in "${text}"`);
+          assert.doesNotMatch(text, /약\s*\d+(?:\.\d+)?\s*폰/, `raw Korean pawns found in "${text}"`);
+        }
+        if (!revealMove && (v.kind === 'opp' || v.mover === 'opp')) {
+          assert.equal(hasSquareToken(banner), false, `revealMove:false opp banner leaked square: "${banner}"`);
+          if (v.best?.san) {
+            assert.equal(banner.includes(v.best.san), false, `revealMove:false opp banner leaked best.san: "${banner}"`);
+          }
+        }
+        if (!revealMove) {
+          assert.equal(hasSquareToken(reason), false, `revealMove:false reason leaked square: "${reason}"`);
+          assert.equal(hasMoveSanToken(reason), false, `revealMove:false reason leaked SAN: "${reason}"`);
+        }
+      }
+    }
+  }
 });
