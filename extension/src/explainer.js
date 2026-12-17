@@ -1262,6 +1262,109 @@ function clampOppIntent(text, maxWords = OPP_INTENT_MAX_WORDS) {
   return t;
 }
 
+function canPieceReach(board, f1, r1, f2, r2, t) {
+  const df = f2 - f1, dr = r2 - r1;
+  if (!df && !dr) return false;
+  if (t === 'n') return df * df + dr * dr === 5;
+  if (t === 'k') return Math.abs(df) <= 1 && Math.abs(dr) <= 1;
+  const adf = Math.abs(df), adr = Math.abs(dr);
+  if (t === 'b' && adf !== adr) return false;
+  if (t === 'r' && df !== 0 && dr !== 0) return false;
+  if (t === 'q' && adf !== adr && df !== 0 && dr !== 0) return false;
+  const sf = Math.sign(df), sr = Math.sign(dr);
+  for (let x = f1 + sf, y = r1 + sr; x !== f2 || y !== r2; x += sf, y += sr) {
+    if (board[y][x]) return false;
+  }
+  return true;
+}
+
+function applyLegalUciFast(pos, u) {
+  if (!pos) return null;
+  const f1 = u.charCodeAt(0) - 97;
+  const r1 = u.charCodeAt(1) - 49;
+  const f2 = u.charCodeAt(2) - 97;
+  const r2 = u.charCodeAt(3) - 49;
+  const promoChar = u[4] || null;
+  const { board, turn: color, castling, ep } = pos;
+  const piece = board[r1]?.[f1];
+  if (!piece || colorOf(piece) !== color) return null;
+  const t = piece.toLowerCase();
+  const promoting = t === 'p' && (r2 === 7 || r2 === 0);
+  if (!promoting && promoChar) return null;
+  const promo = promoting ? (promoChar || 'q') : null;
+  const target = board[r2][f2];
+  if (target && colorOf(target) === color) return null;
+
+  let isEp = false;
+  let isCastle = false;
+  if (t === 'p') {
+    const dr = color === 'w' ? 1 : -1;
+    if (f1 === f2) {
+      if (target) return null;
+      if (r2 === r1 + dr) { /* single push */ }
+      else if (r1 === (color === 'w' ? 1 : 6) && r2 === r1 + 2 * dr && board[r1 + dr][f1] === null) { /* double push */ }
+      else return null;
+    } else if (Math.abs(f2 - f1) === 1 && r2 === r1 + dr) {
+      if (target) { /* normal pawn capture */ }
+      else if (sqName(f2, r2) === ep && r2 === (color === 'w' ? 5 : 2)) isEp = true;
+      else return null;
+    } else {
+      return null;
+    }
+  } else if (t === 'k' && Math.abs(f2 - f1) === 2 && r1 === r2) {
+    const homeR = color === 'w' ? 0 : 7;
+    if (f1 !== 4 || r1 !== homeR || inCheck(board, color)) return null;
+    const dir = f2 > f1 ? 1 : -1;
+    const right = color === 'w' ? (dir === 1 ? 'K' : 'Q') : (dir === 1 ? 'k' : 'q');
+    const rookF = dir === 1 ? 7 : 0;
+    if (!castling.includes(right) || board[r1][rookF] !== (color === 'w' ? 'R' : 'r')) return null;
+    const between = dir === 1 ? [5, 6] : [1, 2, 3];
+    for (let i = 0; i < between.length; i++) if (board[r1][between[i]]) return null;
+    for (const x of [f1 + dir, f2]) {
+      const b = board.map((row) => row.slice());
+      b[r1][x] = piece;
+      b[r1][f1] = null;
+      if (inCheck(b, color)) return null;
+    }
+    isCastle = true;
+  } else if (!canPieceReach(board, f1, r1, f2, r2, t)) {
+    return null;
+  }
+
+  const afterBoard = board.map((row) => row.slice());
+  if (isEp) afterBoard[r1][f2] = null;
+  afterBoard[r2][f2] = promo ? (color === 'w' ? promo.toUpperCase() : promo) : piece;
+  afterBoard[r1][f1] = null;
+  if (isCastle) {
+    const rf = f2 > f1 ? 7 : 0;
+    afterBoard[r2][f2 > f1 ? 5 : 3] = afterBoard[r2][rf];
+    afterBoard[r2][rf] = null;
+  } else if (inCheck(afterBoard, color)) {
+    return null;
+  }
+  return afterBoard;
+}
+
+function legalRecaptures(board, tx, ty, moverColor) {
+  const out = [];
+  const toSq = sqName(tx, ty);
+  for (const a of squareAttackers(board, tx, ty, moverColor)) {
+    const p = board[a.r][a.f];
+    const b = board.map((row) => row.slice());
+    const promoting = a.type === 'p' && (ty === 7 || ty === 0);
+    b[ty][tx] = promoting ? (moverColor === 'w' ? 'Q' : 'q') : p;
+    b[a.r][a.f] = null;
+    if (inCheck(b, moverColor)) continue;
+    const base = sqName(a.f, a.r) + toSq;
+    if (promoting) {
+      for (const pr of ['q', 'r', 'b', 'n']) out.push(base + pr);
+    } else {
+      out.push(base);
+    }
+  }
+  return out;
+}
+
 /**
  * Pure 0ms opponent last-move intent explanation (0 Stockfish calls, <= 16 words, 1 line).
  * Returns `{ san, text }` or `null` on invalid FEN / UCI / illegal move. Never throws.
@@ -1273,23 +1376,24 @@ export function explainOpponentMove(fenBefore, uci, opts = {}) {
     if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)) return null;
     const pos = parseFen(fenBefore);
     if (!pos) return null;
-    const afterFen = applyMove(fenBefore, u);
-    if (!afterFen) return null;
-    const afterPos = parseFen(afterFen);
+    const afterBoard = applyLegalUciFast(pos, u);
+    if (!afterBoard) return null;
     const f = moveFacts(fenBefore, u);
-    if (!afterPos || !f) return null;
+    if (!f) return null;
 
     const lang = normalizeLang(opts?.lang);
     const ko = lang === 'ko';
     const kp = (p) => pieceName(p, 'ko');
-    const afterMoves = legalMoves(afterFen);
-    const isMate = f.check && afterMoves.length === 0;
+    const isMate = f.check && (
+      f.mate && f.type === 'p' && Math.abs(f.toRank - f.fromRank) === 2
+        ? legalMoves(applyMove(fenBefore, u)).length === 0
+        : f.mate
+    );
     const san = isMate && !f.san.endsWith('#')
       ? f.san.replace(/\+?$/, '#')
       : (!isMate && f.san.endsWith('#') ? f.san.slice(0, -1) + (f.check ? '+' : '') : f.san);
 
     const beforeBoard = pos.board;
-    const afterBoard = afterPos.board;
     const oppColor = f.color;
     const userColor = oppColor === 'w' ? 'b' : 'w';
     const toSq = sqName(f.toFile, f.toRank);
@@ -1319,15 +1423,34 @@ export function explainOpponentMove(fenBefore, uci, opts = {}) {
     }
 
     // Safety & tactical context on afterBoard
-    const recaptures = afterMoves.filter((m) => m.slice(2, 4) === toSq);
-    const pieceAt = (b, sq) => b[+sq[1] - 1]?.[FILES.indexOf(sq[0])] || null;
-    const hasOppRecap = (recapUci) => {
-      const next = applyMove(afterFen, recapUci);
-      return next ? legalMoves(next).some((m) => m.slice(2, 4) === toSq) : false;
+    const recaptures = legalRecaptures(afterBoard, f.toFile, f.toRank, userColor);
+    const hasOppRecap = (rUci) => {
+      const ff = rUci.charCodeAt(0) - 97;
+      const fr = rUci.charCodeAt(1) - 49;
+      const rp = afterBoard[fr]?.[ff];
+      if (!rp) return false;
+      const b = afterBoard.map((row) => row.slice());
+      const pr = rUci[4];
+      b[f.toRank][f.toFile] = pr ? (userColor === 'w' ? pr.toUpperCase() : pr) : rp;
+      b[fr][ff] = null;
+      for (const oa of squareAttackers(b, f.toFile, f.toRank, oppColor)) {
+        const b2 = b.map((row) => row.slice());
+        const op = b2[oa.r][oa.f];
+        b2[f.toRank][f.toFile] = (oa.type === 'p' && (f.toRank === 0 || f.toRank === 7))
+          ? (oppColor === 'w' ? 'Q' : 'q')
+          : op;
+        b2[oa.r][oa.f] = null;
+        if (!inCheck(b2, oppColor)) return true;
+      }
+      return false;
     };
     let hangingFree = false, lostToLower = false, lostToEqual = false;
+    const seenRecapFrom = new Set();
     for (const rUci of recaptures) {
-      const rp = pieceAt(afterBoard, rUci.slice(0, 2));
+      const fromSq = rUci.slice(0, 2);
+      if (seenRecapFrom.has(fromSq)) continue;
+      seenRecapFrom.add(fromSq);
+      const rp = afterBoard[rUci.charCodeAt(1) - 49]?.[rUci.charCodeAt(0) - 97];
       const rt = rp ? rp.toLowerCase() : null;
       if (!rt) continue;
       if (!hasOppRecap(rUci)) hangingFree = true;
@@ -1367,7 +1490,7 @@ export function explainOpponentMove(fenBefore, uci, opts = {}) {
     }
 
     if (!f.castle && moverNoEqualLoss) {
-      const fork = detectFork(afterBoard, f, oppColor, userColor, recaptures, afterMoves);
+      const fork = detectFork(afterBoard, f, oppColor, userColor, recaptures, true);
       if (fork) {
         const p1 = NAMES[fork.targets[0].tt];
         const p2 = NAMES[fork.targets[1].tt];
@@ -1436,6 +1559,11 @@ export function explainOpponentMove(fenBefore, uci, opts = {}) {
           clause = ko
             ? `무방비 ${capKo}${josa(capKo, '을/를')} 잡고 당신의 ${bestTarget.sq} ${tKo}${josa(tKo, '을/를')} 겨냥합니다.`
             : `takes your free ${f.captured} and threatens your ${bestTarget.sq} ${bestTarget.name}.`;
+        } else if (f.enPassant) {
+          const capSq = sqName(f.toFile, f.fromRank);
+          clause = ko
+            ? `${capSq}의 무방비 폰을 앙파상으로 잡습니다.`
+            : `takes your undefended ${capSq} pawn en passant.`;
         } else {
           clause = ko
             ? `${toSq}의 무방비 ${capKo}${josa(capKo, '을/를')} 공짜로 잡습니다.`

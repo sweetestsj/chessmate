@@ -401,8 +401,7 @@ function classifyBlunderReason(v, { lang = 'en', revealMove = true } = {}) {
 
       // 3f. Clean free pawn capture (SEE === 1 or undefended pawn)
       if (rf.captured === 'pawn') {
-        const victimSq = rf.enPassant ? FILES[rf.toFile] + (rf.fromRank + 1) : safety.refuteToSq;
-        const moverHasRecap = safety.afterRefuteMoves.some((u) => u.slice(2, 4) === victimSq);
+        const moverHasRecap = safety.recaps.length > 0;
         const see = seeMoveGain(posAfter.board, rf);
         if (!moverHasRecap || see === 1) {
           return mk('drops_free_pawn', isOpp ? 'blunder.reason.dropsFreePawnOpp' : 'blunder.reason.dropsFreePawnUser');

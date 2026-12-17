@@ -300,6 +300,15 @@ export function start(doc = document, opts = {}) {
     if ((positionKey(last.fenAfter) || last.fenAfter) !== curKey) return null;
     return { fenBefore: last.fenBefore, uci: last.uci, san: last.san, keyAfter: curKey };
   };
+  const placementSquareDiff = (a, b) => {
+    const expand = (p) => String(p || '').replace(/\d/g, (d) => '.'.repeat(+d)).replace(/\//g, '');
+    const ga = expand(a);
+    const gb = expand(b);
+    if (ga.length !== 64 || gb.length !== 64) return 64;
+    let n = 0;
+    for (let i = 0; i < 64; i++) if (ga[i] !== gb[i]) n++;
+    return n;
+  };
   const recordOppMoveTransition = (state) => {
     if (!state || !state.fen) return;
     const curKey = positionKey(state.fen);
@@ -313,8 +322,16 @@ export function start(doc = document, opts = {}) {
       return;
     }
 
+    const sameOrient = oppObsState.orient === orient;
+    const gap = state.moves.length - oppObsState.moves.length;
+    const prefixMatch = sameOrient && gap >= 0 && oppObsState.moves.every((m, i) => m === state.moves[i]);
+
     if (oppObsState.key === curKey && oppObsState.orient === orient) {
       if (oppObsState.moves.length !== state.moves.length || oppObsState.moves.some((m, i) => m !== state.moves[i])) {
+        if (prefixMatch && gap >= 1 && gap <= 2) {
+          lastOppMoveRec = null;
+          return;
+        }
         oppObsState = { ...oppObsState, moves: state.moves.slice(), userTurn: Boolean(state.userTurn) };
         if (state.moves.length === 0) lastOppMoveRec = null;
         else if (!lastOppMoveRec) lastOppMoveRec = recoverMidgameOppMove(state, curKey, orient);
@@ -322,11 +339,15 @@ export function start(doc = document, opts = {}) {
       return;
     }
 
-    const sameOrient = oppObsState.orient === orient;
-    const gap = state.moves.length - oppObsState.moves.length;
-    const prefixMatch = sameOrient && gap >= 0 && oppObsState.moves.every((m, i) => m === state.moves[i]);
+    const curPlacement = curKey.split(' ')[0];
+    const prevPlacement = oppObsState.key.split(' ')[0];
+    const placementSame = curPlacement === prevPlacement;
 
     if (prefixMatch && gap >= 1 && gap <= 2) {
+      if (placementSame) {
+        lastOppMoveRec = null;
+        return;
+      }
       const path = safe(() => findMovePath(oppObsState.fen, state.fen, gap));
       if (Array.isArray(path) && path.length === gap) {
         let fenCursor = oppObsState.fen;
@@ -364,6 +385,9 @@ export function start(doc = document, opts = {}) {
           lastOppMoveRec = null;
         }
         oppObsState = { fen: state.fen, key: curKey, moves: state.moves.slice(), orient, userTurn: Boolean(state.userTurn) };
+        return;
+      }
+      if (!placementSame && placementSquareDiff(prevPlacement, curPlacement) <= 8) {
         return;
       }
     }

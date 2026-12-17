@@ -543,6 +543,37 @@ test('M7.13 human-language blunder impact: allows_promotion, exposes_king, drops
   assert.equal(explainBlunderReason(vFreePawnOpp, { lang: 'ko', revealMove: false }), '폰을 무방비로 내줌');
   assert.doesNotMatch(bannerText(vFreePawnOpp, { lang: 'en', revealMove: false }), /Nxe5|e5/);
 
+  // 2b. En passant trade (SEE === 0, e.g. e5d6 recapturable by c7d6) must NOT falsely classify as drops_free_pawn
+  const epTradeFen = '4k3/2p5/8/3pP3/8/8/8/4K3 w - d6 0 1';
+  const vEpTradeOpp = {
+    kind: 'opp',
+    severity: 'soft_blunder',
+    fen: epTradeFen,
+    move: 'd7d5',
+    best: { uci: 'e5d6', san: 'exd6' },
+    classification: { level: 'soft_blunder', lossCp: 130 },
+  };
+  const vEpTradeUser = {
+    kind: 'user',
+    severity: 'soft_blunder',
+    fen: epTradeFen,
+    move: 'd7d5',
+    refutation: { uci: 'e5d6', san: 'exd6' },
+    classification: { level: 'soft_blunder', lossCp: 130 },
+    best: { san: 'd6' },
+  };
+  assert.equal(explainBlunderReason(vEpTradeOpp, { lang: 'en', revealMove: false }), 'hands you a clear advantage');
+  assert.equal(explainBlunderReason(vEpTradeUser, { lang: 'en', revealMove: false }), 'gives up a clear advantage');
+  assert.equal(explainBlunderReason(vEpTradeOpp, { lang: 'ko', revealMove: false }), '분명한 이점을 넘겨줌');
+  assert.equal(explainBlunderReason(vEpTradeUser, { lang: 'ko', revealMove: false }), '분명한 이점을 내줌');
+
+  // Contrast: non-recapturable en passant (SEE === 1) STILL classifies as drops_free_pawn
+  const epFreeFen = '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1';
+  const vEpFreeOpp = { ...vEpTradeOpp, fen: epFreeFen };
+  const vEpFreeUser = { ...vEpTradeUser, fen: epFreeFen };
+  assert.equal(explainBlunderReason(vEpFreeOpp, { lang: 'en', revealMove: false }), 'gives up a free pawn');
+  assert.equal(explainBlunderReason(vEpFreeUser, { lang: 'en', revealMove: false }), 'drops a free pawn');
+
   // 3. Exposes king to strong attack (check refutation, king-zone attack, and PV follow-up check e.g. 2... f6?!)
   const afterNf3 = applyMove('rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'g1f3');
   const afterF6 = applyMove(afterNf3, 'f7f6');

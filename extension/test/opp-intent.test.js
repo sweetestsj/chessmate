@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { explainOpponentMove, OPP_INTENT_MAX_WORDS } from '../src/explainer.js';
-import { applyMove, positionKey, sanOf } from '../src/san.js';
+import { applyMove, legalMoves, positionKey, sanOf } from '../src/san.js';
 import { createPanel, findPanel, OPP_INTENT_EST_HEIGHT } from '../src/panel.js';
 import { DEFAULT_COACHING_MODE, COACHING_MODE_KEY, START_FEN } from '../src/feedback.js';
 import { DEFAULT_MODE, MODE_KEY } from '../src/modes.js';
@@ -214,6 +214,27 @@ test('explainOpponentMove: covers all priority intents in EN & KO (<= 16 words, 
   assertOppIntentValid(rEpEn, 'exd6');
   assert.match(rEpEn.text, /en passant/i);
 
+  // Non-recapturable en passant must reference the actual captured pawn square (d5/d4), never the landing square (d6/d3)
+  const epFreeW = '4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1';
+  const rEpFreeWEn = explainOpponentMove(epFreeW, 'e5d6', { lang: 'en' });
+  const rEpFreeWKo = explainOpponentMove(epFreeW, 'e5d6', { lang: 'ko' });
+  assertOppIntentValid(rEpFreeWEn, 'exd6', { requireYour: true });
+  assertOppIntentValid(rEpFreeWKo, 'exd6');
+  assert.match(rEpFreeWEn.text, /\bd5\b.*en passant/i);
+  assert.doesNotMatch(rEpFreeWEn.text, /\bon d6\b/i);
+  assert.match(rEpFreeWKo.text, /\bd5\b.*앙파상/);
+  assert.doesNotMatch(rEpFreeWKo.text, /\bd6의/);
+
+  const epFreeB = '4k3/8/8/8/3Pp3/8/8/4K3 b - d3 0 1';
+  const rEpFreeBEn = explainOpponentMove(epFreeB, 'e4d3', { lang: 'en' });
+  const rEpFreeBKo = explainOpponentMove(epFreeB, 'e4d3', { lang: 'ko' });
+  assertOppIntentValid(rEpFreeBEn, 'exd3', { requireYour: true });
+  assertOppIntentValid(rEpFreeBKo, 'exd3');
+  assert.match(rEpFreeBEn.text, /\bd4\b.*en passant/i);
+  assert.doesNotMatch(rEpFreeBEn.text, /\bon d3\b/i);
+  assert.match(rEpFreeBKo.text, /\bd4\b.*앙파상/);
+  assert.doesNotMatch(rEpFreeBKo.text, /\bd3의/);
+
   // 8. Castling (O-O & O-O-O)
   const castleFen = 'r3k2r/pppqbppp/2np1n2/4p3/2B1P3/2NP1N2/PPPQ1PPP/R3K2R w KQkq - 0 7';
   const rCastleK = explainOpponentMove(castleFen, 'e1g1', { lang: 'en' });
@@ -280,6 +301,21 @@ test('explainOpponentMove: covers all priority intents in EN & KO (<= 16 words, 
 
   const elapsedMs = performance.now() - start;
   assert.ok(elapsedMs < 150, `all intent explanations ran synchronously fast (${elapsedMs.toFixed(1)}ms)`);
+
+  // Middlegame latency check: 43-move middlegame stays comfortably < 1 ms/call
+  const midMoves = legalMoves(castleFen);
+  assert.equal(midMoves.length, 43);
+  for (let i = 0; i < midMoves.length; i++) explainOpponentMove(castleFen, midMoves[i], { lang: 'en' });
+  const midIters = 10;
+  const midStart = performance.now();
+  for (let round = 0; round < midIters; round++) {
+    for (let i = 0; i < midMoves.length; i++) {
+      const r = explainOpponentMove(castleFen, midMoves[i], { lang: round % 2 === 0 ? 'en' : 'ko' });
+      assert.ok(r?.text && wordsOf(r.text).length <= OPP_INTENT_MAX_WORDS);
+    }
+  }
+  const midAvgMs = (performance.now() - midStart) / (midMoves.length * midIters);
+  assert.ok(midAvgMs < 1, `middlegame avg latency ${midAvgMs.toFixed(3)}ms/call must be < 1ms/call`);
 
   // 16. Bad inputs return null safely and never throw
   for (const [f, u] of [
@@ -367,6 +403,9 @@ test('panel.js: [data-chessmate-opp-intent] MO-idempotency, #80 tooltip sync, pl
   panel.setCoachingMode('post_game');
   assert.equal(row.style.display, 'none');
   assert.equal(panel.getOppIntent(), null);
+  panel.setOppIntent(spec);
+  assert.equal(row.style.display, 'none');
+  assert.equal(panel.getOppIntent(), null, 'setOppIntent in post_game must clear oppIntentSpec');
 
   panel.setCoachingMode('full');
   panel.setOppIntent(spec);
@@ -374,6 +413,9 @@ test('panel.js: [data-chessmate-opp-intent] MO-idempotency, #80 tooltip sync, pl
   panel.setCoachingMode('disabled');
   assert.equal(row.style.display, 'none');
   assert.equal(panel.getOppIntent(), null);
+  panel.setOppIntent(spec);
+  assert.equal(row.style.display, 'none');
+  assert.equal(panel.getOppIntent(), null, 'setOppIntent in disabled must clear oppIntentSpec');
 
   panel.setCoachingMode('full');
   panel.setOppIntent(spec);
@@ -584,6 +626,55 @@ test('content.js E2E: captures first observed opp move (0 extra SF calls), works
     assert.equal(row2?.style.display, 'block');
     assert.match(row2?.textContent || '', /^Opp played Rh1\+ — checks your king/);
     w2.stop();
+
+    // Regression: 1-tick board-before-movelist DOM lag on custom mid-game FEN must not drop oppIntent
+    content.__resetEngine();
+    const dom3 = createDom();
+    const clock3 = createClock();
+    globalThis.MutationObserver = dom3.MutationObserver;
+    const s3 = makeStorage({ [COACHING_MODE_KEY]: 'point', [MODE_KEY]: 'orthodox', [BLUNDER_KEY]: false });
+    globalThis.chrome = s3.api;
+    const { page: page3, loc: loc3 } = setupLiveBoard(dom3, {
+      pathname: '/game/live/10303',
+      orient: 'w',
+      moves: ['Ke1'],
+      fen: customBeforeOpp,
+    });
+    const w3 = content.start(dom3.doc, {
+      setTimer: clock3.setTimer, clearTimer: clock3.clearTimer, now: clock3.now,
+      loc: loc3, chromeApi: s3.api, storage: s3.storage,
+    });
+    await settle(clock3, 400);
+    const panel3 = findPanel(dom3.doc);
+
+    // Tick 1: board updates 1 tick BEFORE move list (gap === 0, placement changed)
+    dom3.movePiece('h8', 'h1');
+    await settle(clock3, 200);
+    const oppRow3 = () => panel3.querySelector('[data-chessmate-opp-intent]');
+    assert.ok(!oppRow3() || oppRow3().style.display === 'none', 'half-updated tick keeps oppIntent hidden');
+
+    // Tick 2: move list catches up (gap === 1) -> oppIntent must attribute Rh1+ cleanly!
+    page3.addMove('Rh1+');
+    await settle(clock3, 200);
+    assert.equal(oppRow3()?.style.display, 'block');
+    assert.match(oppRow3()?.textContent || '', /^Opp played Rh1\+ — checks your king/);
+
+    // Subsequent user move with board-before-movelist lag clears oppIntent, then movelist-before-board lag on opp reply attributes cleanly
+    dom3.movePiece('e1', 'd2');
+    await settle(clock3, 200);
+    assert.equal(oppRow3()?.style.display, 'none', 'user move on board clears oppIntent immediately');
+    page3.addMove('Kd2');
+    await settle(clock3, 200);
+    assert.equal(oppRow3()?.style.display, 'none');
+
+    page3.addMove('Rf1'); // movelist updates 1 tick before board
+    await settle(clock3, 200);
+    assert.equal(oppRow3()?.style.display, 'none');
+    dom3.movePiece('h1', 'f1');
+    await settle(clock3, 200);
+    assert.equal(oppRow3()?.style.display, 'block');
+    assert.match(oppRow3()?.textContent || '', /^Opp played Rf1 — /);
+    w3.stop();
   } finally {
     globalThis.chrome = prevChrome;
     globalThis.fetch = prevFetch;

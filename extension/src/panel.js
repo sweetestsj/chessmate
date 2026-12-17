@@ -337,6 +337,7 @@ export function createPanel({
   const isFullCoaching = () => activeCoachingMode === 'full' || activeCoachingMode === 'mastermind';
   const isHintAllowed = () => activeCoachingMode === 'full' || activeCoachingMode === 'mastermind' || activeCoachingMode === 'point';
   const isDisabledCoaching = () => activeCoachingMode === 'disabled';
+  const isPostGameCoaching = () => activeCoachingMode === 'post_game';
   const isPointHintShown = () => activeCoachingMode === 'point' && pointHintVisible && !collapsed;
   const isFullHintSelected = () => !isFullCoaching() || ((activeHintLevel ?? getHintLevel() ?? 'full') === 'full');
   const isTacticShown = () => isHintAllowed() && !mateSeq && !!tacticSeq && isFullHintSelected();
@@ -1260,9 +1261,10 @@ export function createPanel({
   }
 
   function setOppIntent(spec) {
-    const next = normalizeOppIntentSpec(spec);
+    const modeAllowed = isOppIntentAllowed() && !isDisabledCoaching() && !isPostGameCoaching();
+    const next = modeAllowed ? normalizeOppIntentSpec(spec) : null;
     const sig = (s) => (s ? `${s.fenBefore || ''}|${s.uci || ''}|${s.san || ''}|${s.text || ''}` : '');
-    const allow = isOppIntentAllowed() && !isDisabledCoaching() && !collapsed;
+    const allow = modeAllowed && !collapsed;
     const showSug = isHintAllowed() && hasSuggestion;
     const nextShown = !!next && allow;
     const expectedDisp = showSug ? (useFlex() ? 'flex' : 'block') : idleDisplay();
